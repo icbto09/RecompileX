@@ -36,6 +36,7 @@ git -C "$vcpkg" clean -fdq ports/ffmpeg
 git -C "$vcpkg" apply "$core/ffmpeg.patch"
 
 "$vcpkg/bootstrap-vcpkg.sh" -disableMetrics
+cd "$work"
 "$vcpkg/vcpkg" install "ffmpeg[core,avcodec,avformat,avfilter,swresample,swscale]:$triplet" \
     --overlay-triplets="$root/tools/ios/triplets"
 

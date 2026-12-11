@@ -51,7 +51,7 @@ jobs:
           echo "xcode=$(xcodebuild -version | head -n 1 | tr ' ' '-')" >> "$GITHUB_OUTPUT"
 
       - name: Build the host tools
-        run: tools/ios/build-host-tools.sh "$HOST_TOOLS"
+        run: bash tools/ios/build-host-tools.sh "$HOST_TOOLS"
 
       - id: ffmpeg-cache
         uses: actions/cache@v6
@@ -61,7 +61,7 @@ jobs:
 
       - name: Build FFmpeg for iOS
         if: steps.ffmpeg-cache.outputs.cache-hit != 'true'
-        run: tools/ios/build-ffmpeg.sh "$FFMPEG_IOS" "$RUNNER_TEMP/ffmpeg-work"
+        run: bash tools/ios/build-ffmpeg.sh "$FFMPEG_IOS" "$RUNNER_TEMP/ffmpeg-work"
 
       - uses: actions/cache@v6
         with:
