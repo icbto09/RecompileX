@@ -3,6 +3,9 @@ if(CMAKE_HOST_APPLE AND NOT ANYPS5_RELINKER_ONLY AND NOT CMAKE_SYSTEM_NAME STREQ
     set(CMAKE_APPLE_SILICON_PROCESSOR x86_64 CACHE STRING "Host processor CMake reports on Apple silicon")
     set(CMAKE_OSX_ARCHITECTURES x86_64 CACHE STRING "Architectures built on macOS")
 endif()
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS" AND NOT CMAKE_SYSTEM_PROCESSOR)
+    set(CMAKE_SYSTEM_PROCESSOR arm64)
+endif()
 project(Relinker CXX)
 
 set(anyps5TestOutputRoot "${CMAKE_BINARY_DIR}/tests")
