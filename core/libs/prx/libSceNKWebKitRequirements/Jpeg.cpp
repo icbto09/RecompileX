@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <cerrno>
+#include <csetjmp>
 #include <stdexcept>
 #include <cstddef>
 #include <cstdint>
@@ -33,7 +34,11 @@ struct JpegBinding {
     std::deque<NKWebKit::GuestJpegMarker> guest_markers;
     jpeg_saved_marker_ptr synced_marker_head = nullptr;
     jpeg_saved_marker_ptr synced_marker_tail = nullptr;
+#if defined(__x86_64__)
     void** jump = nullptr;
+#else
+    std::jmp_buf* jump = nullptr;
+#endif
 };
 
 static std::mutex g_jpegMutex;
@@ -43,11 +48,16 @@ static std::atomic<std::uint64_t> g_jpegGeneration{1};
 [[noreturn]] static void HostErrorExit(j_common_ptr cinfo) {
     auto* b = static_cast<JpegBinding*>(cinfo->client_data);
     if (!b || !b->jump) std::abort();
+#if defined(__x86_64__)
     __builtin_longjmp(b->jump, 1);
+#else
+    std::longjmp(*b->jump, 1);
+#endif
 }
 
 template <typename Call>
 static bool RunGuarded(JpegBinding* b, Call call) {
+#if defined(__x86_64__)
     void* buffer[5]{};
     void** const previous = b->jump;
     if (__builtin_setjmp(buffer) != 0) {
@@ -55,6 +65,15 @@ static bool RunGuarded(JpegBinding* b, Call call) {
         return false;
     }
     b->jump = buffer;
+#else
+    std::jmp_buf buffer;
+    std::jmp_buf* const previous = b->jump;
+    if (setjmp(buffer) != 0) {
+        b->jump = previous;
+        return false;
+    }
+    b->jump = &buffer;
+#endif
     call();
     b->jump = previous;
     return true;

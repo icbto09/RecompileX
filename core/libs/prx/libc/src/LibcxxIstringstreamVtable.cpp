@@ -10,9 +10,9 @@
 #include <stdexcept>
 
 extern "C" {
-extern const void* const _ZTVN10__cxxabiv117__class_type_infoE_nid_postfix[];
-extern const void* const _ZTVN10__cxxabiv120__si_class_type_infoE_nid_postfix[];
-extern const void* const _ZTVN10__cxxabiv121__vmi_class_type_infoE_nid_postfix[];
+extern const void* const _ZTVN10__cxxabiv117__class_type_infoE_nid_postfix[3];
+extern const void* const _ZTVN10__cxxabiv120__si_class_type_infoE_nid_postfix[3];
+extern const void* const _ZTVN10__cxxabiv121__vmi_class_type_infoE_nid_postfix[3];
 }
 
 namespace {
