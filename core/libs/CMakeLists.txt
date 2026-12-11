@@ -17,23 +17,27 @@ else()
     set(ANYPS5_PRX_RPATH "$ORIGIN")
 endif()
 
-add_executable(nid_patcher
-        ${CMAKE_CURRENT_SOURCE_DIR}/nid/src/Sha1.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/nid/src/NidCompute.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/nid/src/NidResolver.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/nid/src/ExportExclusions.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/nid/src/ElfNidPatcher.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/nid/src/PeNidPatcher.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/nid/src/MachONidPatcher.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/nid/src/BinaryPatcherFactory.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/nid/src/main.cpp
-)
+if(NOT CMAKE_CROSSCOMPILING)
+    add_executable(nid_patcher
+            ${CMAKE_CURRENT_SOURCE_DIR}/nid/src/Sha1.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/nid/src/NidCompute.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/nid/src/NidResolver.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/nid/src/ExportExclusions.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/nid/src/ElfNidPatcher.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/nid/src/PeNidPatcher.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/nid/src/MachONidPatcher.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/nid/src/BinaryPatcherFactory.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/nid/src/main.cpp
+    )
 
-target_include_directories(nid_patcher PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/nid/include)
-target_compile_features(nid_patcher PRIVATE cxx_std_20)
+    target_include_directories(nid_patcher PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/nid/include)
+    target_compile_features(nid_patcher PRIVATE cxx_std_20)
+endif()
 
 if(MINGW)
-    target_link_options(nid_patcher PRIVATE -municode -static -static-libgcc -static-libstdc++)
+    if(NOT CMAKE_CROSSCOMPILING)
+        target_link_options(nid_patcher PRIVATE -municode -static -static-libgcc -static-libstdc++)
+    endif()
     include(CheckCXXSourceCompiles)
     set(CMAKE_REQUIRED_FLAGS -fno-asynchronous-unwind-tables)
     check_cxx_source_compiles("#ifdef __USING_SJLJ_EXCEPTIONS__\n#error\n#endif\nint main() { return 0; }" ANYPS5_MINGW_DWARF_EXCEPTIONS)

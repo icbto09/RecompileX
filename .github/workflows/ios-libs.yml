@@ -1,0 +1,120 @@
+name: iOS libraries
+
+on:
+  workflow_dispatch:
+    inputs:
+      targets:
+        description: "Build targets, separated by spaces (libs builds every library)"
+        default: "libs"
+        required: true
+      keep_going:
+        description: "Keep building after errors, to list every failure in one run"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-libs-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ios-libs:
+    runs-on: macos-15
+    timeout-minutes: 360
+    defaults:
+      run:
+        shell: bash
+    env:
+      HOST_TOOLS: ${{ github.workspace }}/../host-tools
+      FFMPEG_IOS: ${{ github.workspace }}/../ffmpeg-ios
+      CCACHE_DIR: ${{ github.workspace }}/../ccache
+      CCACHE_MAXSIZE: 4G
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Install build tools
+        run: |
+          brew install ninja ccache pkg-config
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - id: keys
+        name: Key the caches on the submodule commits
+        run: |
+          echo "ffmpeg=$(git -C 3rdparty/ffmpeg-core rev-parse HEAD)-$(cat tools/ios/build-ffmpeg.sh tools/ios/triplets/*.cmake | shasum | cut -c1-12)" >> "$GITHUB_OUTPUT"
+          echo "xcode=$(xcodebuild -version | head -n 1 | tr ' ' '-')" >> "$GITHUB_OUTPUT"
+
+      - name: Build the host tools
+        run: tools/ios/build-host-tools.sh "$HOST_TOOLS"
+
+      - id: ffmpeg-cache
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.FFMPEG_IOS }}
+          key: ffmpeg-ios-${{ steps.keys.outputs.xcode }}-${{ steps.keys.outputs.ffmpeg }}
+
+      - name: Build FFmpeg for iOS
+        if: steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        run: tools/ios/build-ffmpeg.sh "$FFMPEG_IOS" "$RUNNER_TEMP/ffmpeg-work"
+
+      - uses: actions/cache@v6
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-ios-${{ steps.keys.outputs.xcode }}-${{ github.sha }}
+          restore-keys: ccache-ios-${{ steps.keys.outputs.xcode }}-
+
+      - name: Configure
+        run: |
+          set -o pipefail
+          cmake -S . -B build-ios -G Ninja \
+            -DCMAKE_SYSTEM_NAME=iOS \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=18.0 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_TESTING=OFF \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DANYPS5_HOST_TOOLS_DIR="$HOST_TOOLS" \
+            -DFFMPEG_PREBUILT_DIR="$FFMPEG_IOS" 2>&1 | tee configure.log
+
+      - id: build
+        name: Build
+        env:
+          TARGETS: ${{ inputs.targets }}
+          KEEP_GOING: ${{ inputs.keep_going }}
+        run: |
+          set +e -o pipefail
+          read -ra targets <<< "$TARGETS"
+          keep=()
+          if [ "$KEEP_GOING" = "true" ]; then keep=(-- -k 0); fi
+          cmake --build build-ios --target "${targets[@]}" "${keep[@]}" 2>&1 | tee build.log
+          echo "status=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
+          ccache --show-stats || true
+
+      - name: Summarize
+        if: ${{ !cancelled() }}
+        run: |
+          [ -f build.log ] || exit 0
+          python3 tools/ios/summarize_build.py build.log --built build-ios/core/libs/libs --root "$GITHUB_WORKSPACE" > ios-build-summary.md
+          head -c 900000 ios-build-summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: ios-libs-${{ github.run_number }}
+          if-no-files-found: ignore
+          path: |
+            configure.log
+            build.log
+            ios-build-summary.md
+            build-ios/core/libs/libs/*.prx
+
+      - name: Fail when the build failed
+        if: ${{ steps.build.outputs.status != '0' }}
+        run: exit 1

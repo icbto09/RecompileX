@@ -39,7 +39,9 @@ constexpr std::uint32_t kImportFormatPlain = 1;
 constexpr std::uint32_t kImportFormatAddend = 2;
 constexpr std::uint32_t kImportFormatAddend64 = 3;
 
+constexpr std::uint32_t kCpuTypeArm64 = 0x0100000cu;
 constexpr std::uint64_t kPageSize = 0x1000;
+constexpr std::uint64_t kArm64PageSize = 0x4000;
 constexpr std::size_t kDylibCommandSize = 24;
 
 struct MachHeader64 {
@@ -423,7 +425,8 @@ void WriteLinkeditData(std::vector<std::uint8_t>& binary, const Image& image, co
     binary.insert(binary.end(), trie.begin(), trie.end());
     std::fill(binary.begin() + oldOffset, binary.begin() + oldOffset + oldSize, 0);
     segment.FileSize = binary.size() - segment.FileOffset;
-    segment.VmSize = std::max(segment.VmSize, (segment.FileSize + kPageSize - 1) & ~(kPageSize - 1));
+    const auto pageSize = image.Header.CpuType == kCpuTypeArm64 ? kArm64PageSize : kPageSize;
+    segment.VmSize = std::max(segment.VmSize, (segment.FileSize + pageSize - 1) & ~(pageSize - 1));
     Write(binary, *linkedit, segment);
     Write(binary, location.OffsetField, static_cast<std::uint32_t>(newOffset));
     Write(binary, location.SizeField, static_cast<std::uint32_t>(trie.size()));

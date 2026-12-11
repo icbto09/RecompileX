@@ -1,0 +1,21 @@
+function(anyps5_host_tool target file)
+    set(toolPath "${ANYPS5_HOST_TOOLS_DIR}/${file}")
+    if(NOT EXISTS "${toolPath}")
+        message(FATAL_ERROR "${toolPath} is missing; build the host tools with tools/ios/build-host-tools.sh")
+    endif()
+    add_executable(${target} IMPORTED GLOBAL)
+    set_target_properties(${target} PROPERTIES IMPORTED_LOCATION "${toolPath}")
+endfunction()
+
+if(NOT CMAKE_CROSSCOMPILING)
+    return()
+endif()
+
+set(ANYPS5_HOST_TOOLS_DIR "" CACHE PATH "Directory holding nid_patcher, glslang, lemon, mkkeywordhash, mksourceid and jimsh built for the build machine")
+if(NOT ANYPS5_HOST_TOOLS_DIR)
+    message(FATAL_ERROR "A cross build runs its code generators on the build machine and needs ANYPS5_HOST_TOOLS_DIR; tools/ios/build-host-tools.sh makes that directory")
+endif()
+cmake_path(ABSOLUTE_PATH ANYPS5_HOST_TOOLS_DIR)
+
+anyps5_host_tool(nid_patcher nid_patcher)
+anyps5_host_tool(glslang-standalone glslang)
