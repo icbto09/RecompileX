@@ -25,7 +25,7 @@ if [ ! -d "$vcpkg/.git" ]; then
 fi
 
 commit=$(git -C "$vcpkg" log --format='commit %H' --raw --abbrev=40 --no-renames -- ports/ffmpeg/portfile.cmake |
-    awk -v blob="$blob" '/^commit /{current=$2} /^:/ && index($4, blob) == 1 {print current; exit}')
+    awk -v blob="$blob" '/^commit /{current=$2} /^:/ && found == "" && index($4, blob) == 1 {found=current} END {print found}')
 if [ -z "$commit" ]; then
     echo "No vcpkg commit has the FFmpeg portfile ($blob) that ffmpeg.patch was made for" >&2
     exit 1
