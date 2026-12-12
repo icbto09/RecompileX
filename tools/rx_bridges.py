@@ -271,11 +271,24 @@ def scan_declarations(text, path):
     return declarations
 
 
-def defined_names(library):
+def compiled_sources(listing, skip):
+    lines = [line.strip() for line in listing.read_text().splitlines() if line.strip()]
+    root = pathlib.Path(lines[0])
+    sources = []
+    for line in lines[1:]:
+        path = pathlib.Path(line)
+        if not path.is_absolute():
+            path = root / path
+        if path.suffix in (".cpp", ".cc", ".c") and path.exists() and path.resolve() not in skip:
+            sources.append(path)
+    return sources
+
+
+def defined_names(library, sources=None):
     names = set()
-    for path in library.rglob("*.cpp"):
-        if "tests" in path.relative_to(library).parts:
-            continue
+    if sources is None:
+        sources = [path for path in library.rglob("*.cpp") if "tests" not in path.relative_to(library).parts]
+    for path in sources:
         text = strip_comments(path.read_text(errors="ignore"))
         names.update(match.group(2) for match in DECLARATION.finditer(text))
     return names
@@ -430,9 +443,9 @@ def probe_classes(command, source, work):
     return classify_ir(ll.read_text(errors="ignore"))
 
 
-def generate(library, include_root, probe_command=None, work=None):
+def generate(library, include_root, probe_command=None, work=None, sources=None):
     headers = sorted(path for path in library.rglob("*") if path.suffix in (".hpp", ".h") and "tests" not in path.relative_to(library).parts)
-    defined = defined_names(library)
+    defined = defined_names(library, sources)
     declarations = {}
     for header in headers:
         for declaration in scan_declarations(header.read_text(errors="ignore"), header):
@@ -492,8 +505,13 @@ def main():
     parser.add_argument("--report", type=pathlib.Path, help="JSON report of the counts and of exports with no header declaration")
     parser.add_argument("--probe-command", help="compiler command line that builds the library's headers for x86-64, used to classify structs passed by value")
     parser.add_argument("--work", type=pathlib.Path, help="directory for the probe's files")
+    parser.add_argument("--sources", type=pathlib.Path, help="file whose first line is the library's source directory and whose other lines are the sources it compiles; exports are only bridged when one of them defines them")
     arguments = parser.parse_args()
-    source, counts, undeclared = generate(arguments.library, arguments.include_root, arguments.probe_command, arguments.work)
+    sources = None
+    if arguments.sources:
+        skip = {arguments.output.resolve()} if arguments.output else set()
+        sources = compiled_sources(arguments.sources, skip)
+    source, counts, undeclared = generate(arguments.library, arguments.include_root, arguments.probe_command, arguments.work, sources)
     if arguments.output:
         arguments.output.parent.mkdir(parents=True, exist_ok=True)
         if not arguments.output.exists() or arguments.output.read_text() != source:

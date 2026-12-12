@@ -30,6 +30,8 @@ function(anyps5_rx_bridges target libraryDir)
     set(definitions "$<TARGET_PROPERTY:${target},COMPILE_DEFINITIONS>")
     file(GENERATE OUTPUT ${output}/probe.rsp CONTENT
         "-std=c++20\n${RX_PROBE_FLAGS}\n$<$<BOOL:${includes}>:\"-I$<JOIN:${includes},\"\n\"-I>\"\n>$<$<BOOL:${definitions}>:\"-D$<JOIN:${definitions},\"\n\"-D>\"\n>\"-I${CMAKE_SOURCE_DIR}/core/recompiler/include\"\n")
+    file(GENERATE OUTPUT ${output}/sources.txt CONTENT
+        "$<TARGET_PROPERTY:${target},SOURCE_DIR>\n$<JOIN:$<TARGET_PROPERTY:${target},SOURCES>,\n>\n")
     add_custom_command(
         OUTPUT ${output}/Bridges.cpp ${output}/report.json
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/rx_bridges.py
@@ -37,9 +39,10 @@ function(anyps5_rx_bridges target libraryDir)
             --include-root ${CMAKE_SOURCE_DIR}/core/libs
             --probe-command "\"${CMAKE_CXX_COMPILER}\" @${output}/probe.rsp"
             --work ${output}
+            --sources ${output}/sources.txt
             --output ${output}/Bridges.cpp
             --report ${output}/report.json
-        DEPENDS ${CMAKE_SOURCE_DIR}/tools/rx_bridges.py ${inputs} ${output}/probe.rsp
+        DEPENDS ${CMAKE_SOURCE_DIR}/tools/rx_bridges.py ${inputs} ${output}/probe.rsp ${output}/sources.txt
         COMMENT "Generating rx bridges for ${target}"
         VERBATIM)
     add_custom_target(${target}_rx_bridges DEPENDS ${output}/Bridges.cpp ${output}/report.json)
