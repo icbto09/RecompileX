@@ -31,6 +31,10 @@ TARGET_DEFINES = {
     "__i386__": 0,
     "_M_X64": 0,
     "__FreeBSD__": 0,
+    "_LIBCPP_VERSION": 1,
+    "__GLIBCXX__": 0,
+    "APS5_MQUEUE_TESTING": 0,
+    "APS5_SLEEP_HOLD_TESTING": 0,
 }
 
 COUNTERPART_OVERRIDES = {
