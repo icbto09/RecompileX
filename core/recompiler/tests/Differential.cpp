@@ -5,6 +5,7 @@
 #include <cinttypes>
 #include <cstdint>
 #include <cstdio>
+#include <algorithm>
 #include <cstring>
 #include <random>
 #include <string>
@@ -66,13 +67,41 @@ std::uint64_t RunRecompiled(rx::GuestFunction function, std::uint64_t a, std::ui
 
 }
 
+bool Supported(const std::string& feature) {
+    __builtin_cpu_init();
+    if (feature == "avx2") return __builtin_cpu_supports("avx2");
+    if (feature == "fma") return __builtin_cpu_supports("fma");
+    if (feature == "f16c") return __builtin_cpu_supports("f16c");
+    if (feature == "bmi2") return __builtin_cpu_supports("bmi2");
+    if (feature == "sse4.2") return __builtin_cpu_supports("sse4.2");
+    return false;
+}
+
+constexpr int Skipped = 77;
+
 int main(int argc, char** argv) {
     if (argc < 3) {
         std::fprintf(stderr, "usage: %s <functions.so> <function[:bytes|:floats|:pointers]>...\n", argv[0]);
         return 2;
     }
     std::vector<Case> cases;
-    for (int index = 2; index < argc; ++index) cases.push_back(ParseCase(argv[index]));
+    for (int index = 2; index < argc; ++index) {
+        const std::string argument = argv[index];
+        if (argument.starts_with("--require=")) {
+            std::size_t start = 10;
+            while (start <= argument.size()) {
+                const std::size_t comma = std::min(argument.find(',', start), argument.size());
+                const std::string feature = argument.substr(start, comma - start);
+                if (!Supported(feature)) {
+                    std::printf("skipped: this CPU has no %s\n", feature.c_str());
+                    return Skipped;
+                }
+                start = comma + 1;
+            }
+            continue;
+        }
+        cases.push_back(ParseCase(argument));
+    }
     void* library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
     if (library == nullptr) {
         std::fprintf(stderr, "cannot load %s: %s\n", argv[1], dlerror());

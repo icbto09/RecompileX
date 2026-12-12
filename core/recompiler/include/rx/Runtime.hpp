@@ -45,6 +45,16 @@ template <typename T>
     std::memcpy(context->vector[index], &value, sizeof(value));
 }
 
+[[gnu::always_inline]] inline V128 ContextUpper(const GuestContext* context, int index) {
+    V128 value;
+    std::memcpy(&value, context->vector[index] + 16, sizeof(value));
+    return value;
+}
+
+[[gnu::always_inline]] inline void SetContextUpper(GuestContext* context, int index, V128 value) {
+    std::memcpy(context->vector[index] + 16, &value, sizeof(value));
+}
+
 [[gnu::always_inline]] inline bool EvenParity(std::uint64_t value) {
     return (__builtin_popcount(static_cast<unsigned>(value & 0xFF)) & 1) == 0;
 }

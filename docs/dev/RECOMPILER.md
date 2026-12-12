@@ -46,6 +46,19 @@ SSE through SSE4.2 in its legacy (non-VEX) encoding, with the helpers in `includ
 
 Where x86 and ARM disagree, the helpers do what x86 does: `minps`/`maxps` return the second operand when either is NaN or both are zero, and a float-to-integer conversion that is NaN or out of range gives the x86 "integer indefinite" (the smallest signed value) instead of ARM's saturated result. The recompiled code is built with `-ffp-contract=off`, because a compiler that fuses a multiply and an add into one ARM `fmadd` rounds once instead of twice and gives a different result from the console.
 
+AVX, AVX2, FMA, F16C, BMI1 and BMI2, the VEX-encoded extensions the PS5's Zen 2 CPU has:
+
+- every SSE instruction above in its VEX form, with three operands and on 256-bit `ymm` registers. The two 128-bit halves are computed separately with the same helpers, because almost every 256-bit instruction works on each half on its own;
+- the instructions that cross the halves: `vperm2f128`/`vperm2i128`, `vpermq`, `vpermpd`, `vpermd`, `vpermps`, `vinsertf128`/`vinserti128`, `vextractf128`/`vextracti128`, the broadcasts, the widening conversions (`vpmovzx*`, `vpmovsx*`, `vcvtps2pd`, `vcvtdq2pd`) and the narrowing ones (`vcvtpd2ps`, `vcvtpd2dq`, `vcvttpd2dq`);
+- `vpermilps`, `vpermilpd`, `vpblendd`, the variable shifts (`vpsllv*`, `vpsrlv*`, `vpsravd`), masked loads and stores (`vmaskmov*`, `vpmaskmov*`, which touch only the selected lanes, as on the CPU), `vptest`, `vtestps`, `vtestpd`, `vzeroupper` and `vzeroall`;
+- all FMA forms (`vfmadd`, `vfmsub`, `vfnmadd`, `vfnmsub`, `vfmaddsub`, `vfmsubadd`, with the `132`, `213` and `231` operand orders), computed with `std::fma`, which rounds once like the CPU and compiles to ARM's `fmadd`;
+- F16C (`vcvtph2ps`, `vcvtps2ph` with all four rounding modes), done in software so the result is exact on any host;
+- BMI1 and BMI2 (`andn`, `bextr`, `blsi`, `blsmsk`, `blsr`, `bzhi`, `mulx`, `pdep`, `pext`, `rorx`, `sarx`, `shlx`, `shrx`) with their flags.
+
+The upper half of each `ymm` register lives in its own local (`h0` … `h15`) next to `v0` … `v15`. A function only gets these locals when it uses VEX instructions; plain SSE code leaves the upper halves alone, exactly as the CPU does. A VEX instruction that writes an `xmm` register clears the upper half, as on the CPU.
+
+Not translated yet: the gathers (`vgather*`, `vpgather*`), whose memory operand indexes with a vector register, `vmpsadbw`, `phminposuw`, the SSE4.2 string instructions (`pcmpestri` and relatives) and `crc32`.
+
 Anything else becomes a call to `rx::Unimplemented`, which stops with the instruction's text, and `rx --report` counts them by mnemonic.
 
 Not modelled yet: the MXCSR rounding mode and its flush-to-zero and denormals-are-zero bits (everything runs round-to-nearest), floating-point exception flags, and the exact results of `rcpps`, `rcpss`, `rsqrtps` and `rsqrtss`. These four are approximations whose last bits differ between CPU models; `rx` returns the exact reciprocal for now. Code that refines them with a Newton step can end one bit away from the console's result.
@@ -56,9 +69,10 @@ Three sets of C functions cover the translated instructions:
 
 - `tests/Functions.c`: arithmetic in every width, loops, signed and unsigned division, 128-bit products and sums, shifts, a `switch` compiled to a jump table, recursion, calls, comparisons, bit scans, arrays, structs, strings and a linked list;
 - `tests/Floats.c`: float and double arithmetic, every comparison including NaN, conversions both ways, `min` and `max` with NaN and signed zeros, square roots, polynomials and rounding;
-- `tests/Vectors.c`: loops that the compiler vectorizes (`-O3 -ftree-vectorize -msse4.2`) over floats, doubles and 8-, 16- and 32-bit integers, with saturation, averages, conversions, widening sums and reversed copies.
+- `tests/Vectors.c`: loops that the compiler vectorizes (`-O3 -ftree-vectorize -msse4.2`) over floats, doubles and 8-, 16- and 32-bit integers, with saturation, averages, conversions, widening sums and reversed copies;
+- `tests/Avx.c`: the same kinds of loops vectorized for AVX2, plus functions written with intrinsics so that each cross-half permute, broadcast, insert, extract, variable shift, masked load and store, FMA form, F16C conversion and BMI instruction runs at least once.
 
-The test builds each set as an x86-64 shared library, recompiles that library with `rx`, then runs each function both natively and recompiled with the same 400 inputs (random values and edge cases such as 0, -1 and the smallest signed values) and compares the results, the memory each one changed, `rsp` and the callee-saved registers. The harness takes the functions to run on its command line; a `:bytes`, `:floats` or `:pointers` suffix gives the function a buffer filled with random bytes or floats. It needs an x86-64 Linux machine, where the native run is possible:
+The test builds each set as an x86-64 shared library, recompiles that library with `rx`, then runs each function both natively and recompiled with the same 400 inputs (random values and edge cases such as 0, -1 and the smallest signed values) and compares the results, the memory each one changed, `rsp` and the callee-saved registers. The harness takes the functions to run on its command line; a `:bytes`, `:floats` or `:pointers` suffix gives the function a buffer filled with random bytes or floats, and `--require=avx2,fma,f16c,bmi2` skips the test (exit code 77, which CTest reports as skipped) on a CPU without those features. It needs an x86-64 Linux machine, where the native run is possible:
 
 ```
 cmake -S core/recompiler -B build-rx -G Ninja
@@ -66,12 +80,12 @@ cmake --build build-rx
 ctest --test-dir build-rx
 ```
 
-All 35 functions match in every run with the test libraries built at each of `-O0`, `-O1`, `-O2`, `-O3` and `-Os`, with both `-msse2` and `-msse4.2`. (With only SSE2, `floor`, `ceil` and `nearbyint` become calls into libm, which needs the library bridges in step 3, so `rx_f_round` runs only with SSE4.1 or later.) Measured on x86-64, a loop with no calls runs at about native speed (1.0–1.1× native time), and a recursive function takes about 5× native time, because of the register writes and reloads at every call.
+All 47 functions match in every run with the test libraries built at each of `-O0`, `-O1`, `-O2`, `-O3` and `-Os`, with `-msse2`, with `-msse4.2`, and with `-mavx2 -mfma -mf16c -mbmi2`. The last makes the compiler use the VEX forms for all the integer, float and SSE tests too, so each instruction is checked in both encodings. The generated C++ also compiles for ARM64 (`clang --target=aarch64`). (With only SSE2, `floor`, `ceil` and `nearbyint` become calls into libm, which needs the library bridges in step 3, so `rx_f_round` runs only with SSE4.1 or later.) Measured on x86-64, a loop with no calls runs at about native speed (1.0–1.1× native time), and a recursive function takes about 5× native time, because of the register writes and reloads at every call.
 
 ## Next
 
-1. **AVX and AVX2**: the VEX encodings with three operands, the 256-bit registers (and zeroing the upper half on every VEX write to an `xmm` register), FMA, F16C and BMI, which PS5 games use heavily. The PS5's Zen 2 CPU has no AVX-512, so EVEX stays out. MXCSR rounding modes and flush-to-zero come with this step.
-2. **Atomics**: `lock`-prefixed instructions, `xadd`, `cmpxchg`, `cmpxchg16b`, with the barriers x86's memory ordering needs on ARM.
-3. **Calls into the system libraries**: a bridge per library export that reads its arguments from the guest context (System V x86-64) and calls the native ARM64 function (AAPCS64), and the reverse for callbacks.
-4. **Faster calls**: pass the argument and return registers in host registers instead of through the context.
-5. **Relinked PS5 executables as input**: the relinker's output in place of a test ELF, functions from `.eh_frame`, and a report of what Dreaming Sarah needs.
+1. **Atomics**: `lock`-prefixed instructions, `xadd`, `cmpxchg`, `cmpxchg16b`, with the barriers x86's memory ordering needs on ARM.
+2. **Calls into the system libraries**: a bridge per library export that reads its arguments from the guest context (System V x86-64) and calls the native ARM64 function (AAPCS64), and the reverse for callbacks.
+3. **Faster calls**: pass the argument and return registers in host registers instead of through the context.
+4. **Relinked PS5 executables as input**: the relinker's output in place of a test ELF, functions from `.eh_frame`, and a report of what Dreaming Sarah needs.
+5. **The remaining vector gaps**, when a game needs them: gathers, MXCSR rounding modes and flush-to-zero, and the SSE4.2 string instructions.

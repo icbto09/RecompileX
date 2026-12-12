@@ -53,6 +53,7 @@ function(rx_differential_test name source)
     set_source_files_properties(${generated} PROPERTIES COMPILE_OPTIONS "-O2;-w")
     add_dependencies(rx_${name}_differential rx_${name}_functions)
     add_test(NAME rx_${name} COMMAND rx_${name}_differential $<TARGET_FILE:rx_${name}_functions> ${test_CASES})
+    set_tests_properties(rx_${name} PROPERTIES SKIP_RETURN_CODE 77)
 endfunction()
 
 if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" AND UNIX AND NOT APPLE)
@@ -67,4 +68,8 @@ if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING AND CMAKE_SYSTEM_PROCESSOR MATCHES
         OPTIONS -O3 -ftree-vectorize -ffast-math -mno-recip -msse4.2
         CASES rx_v_saxpy:floats rx_v_int32:bytes rx_v_bytes:bytes rx_v_int16:bytes rx_v_float_math:floats rx_v_convert:bytes rx_v_widen:bytes
             rx_v_reverse:bytes rx_v_double:floats)
+    rx_differential_test(avx Avx.c
+        OPTIONS -O3 -ftree-vectorize -ffast-math -mno-recip -mavx2 -mfma -mf16c -mbmi -mbmi2 -mlzcnt
+        CASES --require=avx2,fma,f16c,bmi2 rx_avx_saxpy:floats rx_avx_int:bytes rx_avx_bytes:bytes rx_avx_double:floats rx_avx_convert:bytes
+            rx_avx_shuffles:bytes rx_avx_integer_ops:bytes rx_avx_float_ops:floats rx_avx_masked:bytes rx_avx_halves:floats rx_avx_bmi rx_avx_bmi_flags)
 endif()

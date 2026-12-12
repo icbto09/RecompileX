@@ -274,6 +274,52 @@ template <typename T>
     }
 }
 
+template <typename T>
+[[gnu::always_inline]] inline T BitExtract(T source, unsigned start, unsigned length) {
+    constexpr unsigned bits = sizeof(T) * 8;
+    if (start >= bits) return 0;
+    const T shifted = static_cast<T>(source >> start);
+    if (length >= bits) return shifted;
+    return static_cast<T>(shifted & ((T{1} << length) - 1));
+}
+
+template <typename T>
+[[gnu::always_inline]] inline T ZeroHighBits(T source, unsigned index) {
+    constexpr unsigned bits = sizeof(T) * 8;
+    if (index >= bits) return source;
+    return static_cast<T>(source & ((T{1} << index) - 1));
+}
+
+template <typename T>
+[[gnu::always_inline]] inline T Deposit(T source, T mask) {
+    T result = 0;
+    for (T bit = 1; mask != 0; bit = static_cast<T>(bit << 1)) {
+        const T lowest = static_cast<T>(mask & (0 - mask));
+        if (source & bit) result = static_cast<T>(result | lowest);
+        mask = static_cast<T>(mask & (mask - 1));
+    }
+    return result;
+}
+
+template <typename T>
+[[gnu::always_inline]] inline T Extract(T source, T mask) {
+    T result = 0;
+    for (T bit = 1; mask != 0; bit = static_cast<T>(bit << 1)) {
+        const T lowest = static_cast<T>(mask & (0 - mask));
+        if (source & lowest) result = static_cast<T>(result | bit);
+        mask = static_cast<T>(mask & (mask - 1));
+    }
+    return result;
+}
+
+template <typename T>
+[[gnu::always_inline]] inline T RotateRight(T value, unsigned count) {
+    constexpr unsigned bits = sizeof(T) * 8;
+    count &= bits - 1;
+    if (count == 0) return value;
+    return static_cast<T>((value >> count) | (value << (bits - count)));
+}
+
 }
 
 #endif
