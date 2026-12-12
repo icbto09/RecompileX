@@ -131,6 +131,34 @@ template <typename T>
 }
 
 template <typename T>
+[[gnu::always_inline]] inline T ShiftLeftDouble(Flags& flags, T value, T fill, std::uint8_t rawCount) {
+    const unsigned count = ShiftCount<T>(rawCount);
+    if (count == 0) return value;
+    using Wide = std::conditional_t<(sizeof(T) < 8), std::uint64_t, unsigned __int128>;
+    const Wide combined = (static_cast<Wide>(value) << Bits<T>) | fill;
+    const T result = static_cast<T>((combined << count) >> Bits<T>);
+    flags.cf = ((combined >> (2 * Bits<T> - count)) & 1) != 0;
+    flags.of = Msb(result) != Msb(value);
+    flags.af = false;
+    ResultFlags(flags, result);
+    return result;
+}
+
+template <typename T>
+[[gnu::always_inline]] inline T ShiftRightDouble(Flags& flags, T value, T fill, std::uint8_t rawCount) {
+    const unsigned count = ShiftCount<T>(rawCount);
+    if (count == 0) return value;
+    using Wide = std::conditional_t<(sizeof(T) < 8), std::uint64_t, unsigned __int128>;
+    const Wide combined = (static_cast<Wide>(fill) << Bits<T>) | value;
+    const T result = static_cast<T>(combined >> count);
+    flags.cf = ((combined >> (count - 1)) & 1) != 0;
+    flags.of = Msb(result) != Msb(value);
+    flags.af = false;
+    ResultFlags(flags, result);
+    return result;
+}
+
+template <typename T>
 [[gnu::always_inline]] inline T Shr(Flags& flags, T value, std::uint8_t rawCount) {
     const unsigned count = ShiftCount<T>(rawCount);
     if (count == 0) return value;

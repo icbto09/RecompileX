@@ -31,11 +31,24 @@ A jump to another function's start becomes a tail call. A jump or call to an add
 
 ### Memory
 
-Guest addresses are host addresses: the game's data is mapped at its load address in the app, and recompiled code reads and writes it directly (`rx::Load<T>`, `rx::Store<T>`, through `memcpy` because x86 allows unaligned access). Addresses relative to `rip` become `rx_module_base + <offset>`. Pointers can therefore pass between the game and the native libraries unchanged, as they do on PC.
+Guest addresses are host addresses: the game's data is mapped at its load address in the app, and recompiled code reads and writes it directly. Addresses relative to `rip` become `rx_module_base + <offset>`. Pointers can therefore pass between the game and the native libraries unchanged, as they do on PC.
+
+### Memory ordering and atomics
+
+x86 promises that other threads see a thread's loads and stores in program order (except that a later load may pass an earlier store). ARM does not, and code written for x86 relies on the difference: a spinlock is released with a plain `mov` store, and a flag written after some data is trusted to arrive after it. `rx` therefore emits:
+
+- `rx::LoadShared` and `rx::StoreShared` for integer loads and stores to memory: an acquire load and a release store when the address is aligned, which ARM's `ldapr` and `stlr` provide with exactly x86's ordering, and a plain access with a fence when it is not;
+- plain `rx::Load` and `rx::Store` for accesses relative to `rsp`, because a thread's stack is its own, and for vector and floating-point accesses. Those never synchronise threads by themselves, and the acquire and release accesses around them keep them in order;
+- a real atomic operation for every `lock`-prefixed instruction, `xchg` with memory, `xadd`, `cmpxchg`, `cmpxchg8b` and `cmpxchg16b` (`include/rx/Atomic.hpp`), sequentially consistent like the CPU's, with the flags computed from the value the operation saw. `lock add`, `sub`, `and`, `or`, `xor`, `inc`, `dec`, `bts`, `btr` and `btc` become single fetch-and-operate instructions; `neg`, `not`, `adc` and `sbb` use a compare-and-swap loop;
+- `mfence` as a full fence, `lfence` as an acquire fence and `sfence` as a release fence.
+
+ARM's atomic instructions need aligned addresses. x86 allows a locked access that crosses a cache line (a "split lock"); `rx` performs those under one global lock instead, which is atomic against other split locks but not against an aligned atomic on overlapping memory. Games almost never do this, because split locks are very slow on x86 too.
+
+Built with `-mcpu=apple-a12` or newer, the iOS target for iOS 18, clang turns all of this into single instructions: `ldapr`, `stlr`, `casal`, `ldaddal`, `ldsetal`, `swpal`, and `caspal` for `cmpxchg16b`. Without it the compiler falls back to exclusive-load and store loops. Defining `RX_RELAXED_MEMORY` makes shared loads and stores plain, which is faster but only safe for code that synchronises with locked instructions alone. It exists to measure the cost of ordering, not for shipping.
 
 ### What is translated so far
 
-Integer moves (`mov`, `movzx`, `movsx`, `movsxd`, `lea`, `xchg`, `bswap`, `cbw` … `cqo`), arithmetic and logic with their flags (`add`, `adc`, `sub`, `sbb`, `cmp`, `and`, `or`, `xor`, `test`, `not`, `neg`, `inc`, `dec`), shifts and rotates, all multiplies and divides (a divide by zero raises the guest's divide error instead of returning ARM's 0), `push`, `pop`, `leave`, `call`, `ret`, `jmp`, every `jcc`, `setcc` and `cmovcc`, `bt`, `bts`, `btr`, `btc`, `bsf`, `bsr`, `tzcnt`, `lzcnt` and `popcnt`.
+Integer moves (`mov`, `movzx`, `movsx`, `movsxd`, `lea`, `xchg`, `bswap`, `cbw` … `cqo`), arithmetic and logic with their flags (`add`, `adc`, `sub`, `sbb`, `cmp`, `and`, `or`, `xor`, `test`, `not`, `neg`, `inc`, `dec`), shifts and rotates, all multiplies and divides (a divide by zero raises the guest's divide error instead of returning ARM's 0), `shld`, `shrd`, `clc`, `stc`, `cmc`, `push`, `pop`, `leave`, `call`, `ret`, `jmp`, every `jcc`, `setcc` and `cmovcc`, `bt`, `bts`, `btr`, `btc`, `bsf`, `bsr`, `tzcnt`, `lzcnt` and `popcnt`.
 
 SSE through SSE4.2 in its legacy (non-VEX) encoding, with the helpers in `include/rx/Vector.hpp`:
 
@@ -70,9 +83,10 @@ Three sets of C functions cover the translated instructions:
 - `tests/Functions.c`: arithmetic in every width, loops, signed and unsigned division, 128-bit products and sums, shifts, a `switch` compiled to a jump table, recursion, calls, comparisons, bit scans, arrays, structs, strings and a linked list;
 - `tests/Floats.c`: float and double arithmetic, every comparison including NaN, conversions both ways, `min` and `max` with NaN and signed zeros, square roots, polynomials and rounding;
 - `tests/Vectors.c`: loops that the compiler vectorizes (`-O3 -ftree-vectorize -msse4.2`) over floats, doubles and 8-, 16- and 32-bit integers, with saturation, averages, conversions, widening sums and reversed copies;
+- `tests/Atomics.c`: every atomic builtin in every width, compare-and-swap that succeeds and fails, `cmpxchg16b`, fences, and inline assembly for the locked forms compilers rarely emit (`lock inc`, `neg`, `not`, `adc`, `sbb`, `xadd`, `bts`, `cmpxchg8b`, a split lock). `rx_atomic_threads` runs on four threads at once, natively and then recompiled, incrementing shared counters with locked instructions, compare-and-swap loops and a 128-bit compare-and-swap, and updating plain data under a spinlock released with an ordinary store. The final memory must match. With the atomics replaced by plain read-modify-write, the test fails at the first counter;
 - `tests/Avx.c`: the same kinds of loops vectorized for AVX2, plus functions written with intrinsics so that each cross-half permute, broadcast, insert, extract, variable shift, masked load and store, FMA form, F16C conversion and BMI instruction runs at least once.
 
-The test builds each set as an x86-64 shared library, recompiles that library with `rx`, then runs each function both natively and recompiled with the same 400 inputs (random values and edge cases such as 0, -1 and the smallest signed values) and compares the results, the memory each one changed, `rsp` and the callee-saved registers. The harness takes the functions to run on its command line; a `:bytes`, `:floats` or `:pointers` suffix gives the function a buffer filled with random bytes or floats, and `--require=avx2,fma,f16c,bmi2` skips the test (exit code 77, which CTest reports as skipped) on a CPU without those features. It needs an x86-64 Linux machine, where the native run is possible:
+The test builds each set as an x86-64 shared library, recompiles that library with `rx`, then runs each function both natively and recompiled with the same 400 inputs (random values and edge cases such as 0, -1 and the smallest signed values) and compares the results, the memory each one changed, `rsp` and the callee-saved registers. The harness takes the functions to run on its command line; a `:bytes`, `:floats` or `:pointers` suffix gives the function a buffer filled with random bytes or floats, `:threads` runs it on four threads sharing one zeroed buffer, and `--require=avx2,fma,f16c,bmi2` skips the test (exit code 77, which CTest reports as skipped) on a CPU without those features. It needs an x86-64 Linux machine, where the native run is possible:
 
 ```
 cmake -S core/recompiler -B build-rx -G Ninja
@@ -80,12 +94,11 @@ cmake --build build-rx
 ctest --test-dir build-rx
 ```
 
-All 47 functions match in every run with the test libraries built at each of `-O0`, `-O1`, `-O2`, `-O3` and `-Os`, with `-msse2`, with `-msse4.2`, and with `-mavx2 -mfma -mf16c -mbmi2`. The last makes the compiler use the VEX forms for all the integer, float and SSE tests too, so each instruction is checked in both encodings. The generated C++ also compiles for ARM64 (`clang --target=aarch64`). (With only SSE2, `floor`, `ceil` and `nearbyint` become calls into libm, which needs the library bridges in step 3, so `rx_f_round` runs only with SSE4.1 or later.) Measured on x86-64, a loop with no calls runs at about native speed (1.0–1.1× native time), and a recursive function takes about 5× native time, because of the register writes and reloads at every call.
+All 53 functions match in every run with the test libraries built at each of `-O0`, `-O1`, `-O2`, `-O3` and `-Os`, with `-msse2`, with `-msse4.2`, and with `-mavx2 -mfma -mf16c -mbmi2`. The last makes the compiler use the VEX forms for all the integer, float and SSE tests too, so each instruction is checked in both encodings. The generated C++ also compiles for ARM64 (`clang --target=aarch64`). (With only SSE2, `floor`, `ceil` and `nearbyint` become calls into libm, which needs the library bridges in step 3, so `rx_f_round` runs only with SSE4.1 or later.) Measured on x86-64, a loop with no calls runs at about native speed (1.0–1.1× native time), and a recursive function takes about 5× native time, because of the register writes and reloads at every call.
 
 ## Next
 
-1. **Atomics**: `lock`-prefixed instructions, `xadd`, `cmpxchg`, `cmpxchg16b`, with the barriers x86's memory ordering needs on ARM.
-2. **Calls into the system libraries**: a bridge per library export that reads its arguments from the guest context (System V x86-64) and calls the native ARM64 function (AAPCS64), and the reverse for callbacks.
-3. **Faster calls**: pass the argument and return registers in host registers instead of through the context.
-4. **Relinked PS5 executables as input**: the relinker's output in place of a test ELF, functions from `.eh_frame`, and a report of what Dreaming Sarah needs.
-5. **The remaining vector gaps**, when a game needs them: gathers, MXCSR rounding modes and flush-to-zero, and the SSE4.2 string instructions.
+1. **Calls into the system libraries**: a bridge per library export that reads its arguments from the guest context (System V x86-64) and calls the native ARM64 function (AAPCS64), and the reverse for callbacks.
+2. **Faster calls**: pass the argument and return registers in host registers instead of through the context.
+3. **Relinked PS5 executables as input**: the relinker's output in place of a test ELF, functions from `.eh_frame`, and a report of what Dreaming Sarah needs.
+4. **The remaining vector gaps**, when a game needs them: gathers, MXCSR rounding modes and flush-to-zero, and the SSE4.2 string instructions.

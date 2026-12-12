@@ -49,18 +49,19 @@ function(rx_differential_test name source)
         COMMENT "Recompiling the x86-64 ${name} test functions"
         VERBATIM)
     add_executable(rx_${name}_differential tests/Differential.cpp ${generated})
-    target_link_libraries(rx_${name}_differential PRIVATE rx_runtime ${CMAKE_DL_LIBS})
-    set_source_files_properties(${generated} PROPERTIES COMPILE_OPTIONS "-O2;-w")
+    target_link_libraries(rx_${name}_differential PRIVATE rx_runtime Threads::Threads ${CMAKE_DL_LIBS})
+    set_source_files_properties(${generated} PROPERTIES COMPILE_OPTIONS "-O2;-w;-mcx16")
     add_dependencies(rx_${name}_differential rx_${name}_functions)
     add_test(NAME rx_${name} COMMAND rx_${name}_differential $<TARGET_FILE:rx_${name}_functions> ${test_CASES})
     set_tests_properties(rx_${name} PROPERTIES SKIP_RETURN_CODE 77)
 endfunction()
 
 if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" AND UNIX AND NOT APPLE)
+    find_package(Threads REQUIRED)
     rx_differential_test(integer Functions.c
         OPTIONS -O2 -fno-tree-vectorize
         CASES rx_arithmetic rx_mixed_widths rx_loop_sum rx_gcd rx_signed_division rx_wide_multiply rx_shifts rx_switch rx_fibonacci rx_calls
-            rx_compare rx_bits rx_array_sum:bytes rx_records:bytes rx_string_length:bytes rx_linked_list:pointers rx_struct_copy:bytes rx_carry_chain)
+            rx_compare rx_bits rx_array_sum:bytes rx_records:bytes rx_string_length:bytes rx_linked_list:pointers rx_struct_copy:bytes rx_carry_chain rx_double_shift)
     rx_differential_test(float Floats.c
         OPTIONS -O2 -fno-tree-vectorize -fno-math-errno -msse4.1
         CASES rx_f_arithmetic rx_f_compare rx_f_convert rx_f_min_max rx_f_sqrt_abs rx_f_polynomial rx_f_round rx_f_mixed)
@@ -72,4 +73,7 @@ if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING AND CMAKE_SYSTEM_PROCESSOR MATCHES
         OPTIONS -O3 -ftree-vectorize -ffast-math -mno-recip -mavx2 -mfma -mf16c -mbmi -mbmi2 -mlzcnt
         CASES --require=avx2,fma,f16c,bmi2 rx_avx_saxpy:floats rx_avx_int:bytes rx_avx_bytes:bytes rx_avx_double:floats rx_avx_convert:bytes
             rx_avx_shuffles:bytes rx_avx_integer_ops:bytes rx_avx_float_ops:floats rx_avx_masked:bytes rx_avx_halves:floats rx_avx_bmi rx_avx_bmi_flags)
+    rx_differential_test(atomic Atomics.c
+        OPTIONS -O2 -mcx16 -msse2
+        CASES rx_atomic_fetch:bytes rx_atomic_exchange:bytes rx_atomic_bits:bytes rx_atomic_asm:bytes rx_atomic_threads:threads)
 endif()

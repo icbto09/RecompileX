@@ -199,3 +199,27 @@ TEST uint64_t rx_carry_chain(uint64_t a, uint64_t b, uint64_t c) {
     const unsigned __int128 difference = left - right;
     return (uint64_t)(sum >> 64) ^ (uint64_t)sum ^ (uint64_t)(difference >> 64) ^ (uint64_t)difference;
 }
+
+TEST uint64_t rx_double_shift(uint64_t a, uint64_t b, uint64_t c) {
+    uint64_t wide = a;
+    uint32_t narrow = (uint32_t)a;
+    uint16_t small = (uint16_t)a;
+    char carry;
+    char zero;
+    char sign;
+    char overflow;
+    uint64_t result = 0;
+    __asm__("test %4, %4\n\tshldq %%cl, %4, %0" : "+r"(wide), "=@ccc"(carry), "=@ccz"(zero), "=@ccs"(sign) : "r"(b), "c"((uint8_t)c) : "cc");
+    result ^= wide ^ ((uint64_t)(carry | (zero << 1) | (sign << 2)) << 60);
+    __asm__("test %4, %4\n\tshrdl %%cl, %4, %0" : "+r"(narrow), "=@ccc"(carry), "=@ccz"(zero), "=@ccs"(sign) : "r"((uint32_t)b), "c"((uint8_t)(c >> 8)) : "cc");
+    result += narrow ^ ((uint64_t)(carry | (zero << 1) | (sign << 2)) << 40);
+    __asm__("shrdq $1, %3, %0" : "+r"(wide), "=@ccc"(carry), "=@cco"(overflow) : "r"(c) : "cc");
+    result ^= wide ^ ((uint64_t)(carry | (overflow << 1)) << 50);
+    __asm__("shldl $1, %3, %0" : "+r"(narrow), "=@ccc"(carry), "=@cco"(overflow) : "r"((uint32_t)c) : "cc");
+    result += narrow ^ ((uint64_t)(carry | (overflow << 1)) << 30);
+    __asm__("shldw $7, %3, %0" : "+r"(small), "=@ccc"(carry), "=@ccz"(zero) : "r"((uint16_t)b) : "cc");
+    result ^= ((uint64_t)small << 8) ^ ((uint64_t)(carry | (zero << 1)) << 20);
+    __asm__("shrdq $63, %3, %0" : "+r"(wide), "=@ccc"(carry), "=@ccs"(sign) : "r"(b) : "cc");
+    result += wide ^ ((uint64_t)(carry | (sign << 1)) << 24);
+    return result;
+}

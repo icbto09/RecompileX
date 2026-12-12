@@ -25,6 +25,32 @@ template <typename T>
     std::memcpy(reinterpret_cast<void*>(address), &value, sizeof(value));
 }
 
+template <typename T>
+[[gnu::always_inline]] inline T LoadShared(std::uint64_t address) {
+#if defined(RX_RELAXED_MEMORY)
+    return Load<T>(address);
+#else
+    if ((address & (sizeof(T) - 1)) == 0) return __atomic_load_n(reinterpret_cast<const T*>(address), __ATOMIC_ACQUIRE);
+    const T value = Load<T>(address);
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    return value;
+#endif
+}
+
+template <typename T>
+[[gnu::always_inline]] inline void StoreShared(std::uint64_t address, T value) {
+#if defined(RX_RELAXED_MEMORY)
+    Store<T>(address, value);
+#else
+    if ((address & (sizeof(T) - 1)) == 0) {
+        __atomic_store_n(reinterpret_cast<T*>(address), value, __ATOMIC_RELEASE);
+        return;
+    }
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    Store<T>(address, value);
+#endif
+}
+
 [[gnu::always_inline]] inline V128 LoadVector(std::uint64_t address) {
     V128 value;
     std::memcpy(&value, reinterpret_cast<const void*>(address), sizeof(value));

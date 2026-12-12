@@ -2,6 +2,7 @@
 #define CORE_RECOMPILER_INCLUDE_RX_VECTOR_HPP
 
 #include "rx/Arithmetic.hpp"
+#include "rx/Atomic.hpp"
 
 #include <bit>
 #include <cmath>

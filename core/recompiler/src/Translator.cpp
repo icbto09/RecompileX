@@ -335,12 +335,16 @@ private:
         return std::format("static_cast<{}>({})", Unsigned(bits), Literal(value & Mask(bits)));
     }
 
+    static bool IsStack(const ZydisDecodedOperand& operand) {
+        return operand.mem.base == ZYDIS_REGISTER_RSP && operand.mem.segment != ZYDIS_REGISTER_FS && operand.mem.segment != ZYDIS_REGISTER_GS;
+    }
+
     std::string Read(const ZydisDecodedOperand& operand, unsigned bits) const {
         switch (operand.type) {
         case ZYDIS_OPERAND_TYPE_REGISTER:
             return std::format("static_cast<{}>({})", Unsigned(bits), ReadGpr(operand.reg.value));
         case ZYDIS_OPERAND_TYPE_MEMORY:
-            return std::format("rx::Load<{}>(ea)", Unsigned(bits));
+            return std::format("rx::{}<{}>(ea)", IsStack(operand) ? "Load" : "LoadShared", Unsigned(bits));
         case ZYDIS_OPERAND_TYPE_IMMEDIATE:
             return Immediate(operand, bits);
         default:
@@ -353,7 +357,7 @@ private:
         case ZYDIS_OPERAND_TYPE_REGISTER:
             return WriteGpr(operand.reg.value, value);
         case ZYDIS_OPERAND_TYPE_MEMORY:
-            return std::format("rx::Store<{}>(ea, static_cast<{}>({}));", Unsigned(bits), Unsigned(bits), value);
+            return std::format("rx::{}<{}>(ea, static_cast<{}>({}));", IsStack(operand) ? "Store" : "StoreShared", Unsigned(bits), Unsigned(bits), value);
         default:
             throw std::logic_error("unwritable operand");
         }
@@ -525,6 +529,124 @@ private:
             type, type, Read(decoded.Op(0), bits), WriteGpr(RegisterOf(0, bits), "result.low"), WriteGpr(RegisterOf(2, bits), "result.high")));
     }
 
+    static bool IsAtomic(const Decoded& decoded) {
+        if ((decoded.instruction.attributes & ZYDIS_ATTRIB_HAS_LOCK) != 0) return true;
+        switch (decoded.instruction.mnemonic) {
+        case ZYDIS_MNEMONIC_XADD:
+        case ZYDIS_MNEMONIC_CMPXCHG:
+        case ZYDIS_MNEMONIC_CMPXCHG8B:
+        case ZYDIS_MNEMONIC_CMPXCHG16B:
+            return true;
+        default:
+            return false;
+        }
+    }
+
+    bool EmitAtomic(const Decoded& decoded) {
+        const auto mnemonic = decoded.instruction.mnemonic;
+        const auto& op0 = decoded.Op(0);
+        const auto& op1 = decoded.Op(1);
+        const unsigned w = op0.size;
+        const std::string type = w <= 64 ? Unsigned(w) : std::string{};
+        const bool memory = IsMemory(op0);
+        const auto fetch = [&](std::string_view op, const std::string& value, const std::string& flagsLine) {
+            Line(std::format("{{ const {0} value = {1}; const {0} old = rx::AtomicFetch<{0}, rx::AtomicOp::{2}>(ea, value); {3} }}", type, value, op, flagsLine));
+        };
+        const auto update = [&](const std::string& body, bool carry) {
+            Line(std::format("{{ {0}rx::AtomicUpdate<{1}>(ea, [&]({1} value) {{ {2}return static_cast<{1}>({3}); }}); }}", carry ? "const bool carry = flags.cf; " : "", type,
+                carry ? "flags.cf = carry; " : "", body));
+        };
+        switch (mnemonic) {
+        case ZYDIS_MNEMONIC_ADD:
+            if (!memory) return false;
+            fetch("Add", Read(op1, w), std::format("rx::Add<{}>(flags, old, value);", type));
+            return true;
+        case ZYDIS_MNEMONIC_SUB:
+            if (!memory) return false;
+            fetch("Sub", Read(op1, w), std::format("rx::Sub<{}>(flags, old, value);", type));
+            return true;
+        case ZYDIS_MNEMONIC_AND:
+        case ZYDIS_MNEMONIC_OR:
+        case ZYDIS_MNEMONIC_XOR: {
+            if (!memory) return false;
+            const std::string op = mnemonic == ZYDIS_MNEMONIC_AND ? "And" : mnemonic == ZYDIS_MNEMONIC_OR ? "Or" : "Xor";
+            const std::string symbol = mnemonic == ZYDIS_MNEMONIC_AND ? "&" : mnemonic == ZYDIS_MNEMONIC_OR ? "|" : "^";
+            fetch(op, Read(op1, w), std::format("rx::Logic<{0}>(flags, static_cast<{0}>(old {1} value));", type, symbol));
+            return true;
+        }
+        case ZYDIS_MNEMONIC_INC:
+            if (!memory) return false;
+            fetch("Add", "1", std::format("rx::Inc<{}>(flags, old);", type));
+            return true;
+        case ZYDIS_MNEMONIC_DEC:
+            if (!memory) return false;
+            fetch("Sub", "1", std::format("rx::Dec<{}>(flags, old);", type));
+            return true;
+        case ZYDIS_MNEMONIC_NEG:
+            if (!memory) return false;
+            update(std::format("rx::Neg<{}>(flags, value)", type), false);
+            return true;
+        case ZYDIS_MNEMONIC_NOT:
+            if (!memory) return false;
+            update("~value", false);
+            return true;
+        case ZYDIS_MNEMONIC_ADC:
+        case ZYDIS_MNEMONIC_SBB: {
+            if (!memory) return false;
+            Line(std::format("{{ const {0} operand = {1};", type, Read(op1, w)));
+            update(std::format("rx::{}<{}>(flags, value, operand)", mnemonic == ZYDIS_MNEMONIC_ADC ? "Adc" : "Sbb", type), true);
+            Line("}");
+            return true;
+        }
+        case ZYDIS_MNEMONIC_BTS:
+        case ZYDIS_MNEMONIC_BTR:
+        case ZYDIS_MNEMONIC_BTC: {
+            if (!memory || op1.type != ZYDIS_OPERAND_TYPE_IMMEDIATE) return false;
+            const std::string mask = std::format("static_cast<{0}>({0}{{1}} << {1})", type, op1.imm.value.u & (w - 1));
+            const std::string op = mnemonic == ZYDIS_MNEMONIC_BTS ? "Or" : mnemonic == ZYDIS_MNEMONIC_BTR ? "And" : "Xor";
+            const std::string value = mnemonic == ZYDIS_MNEMONIC_BTR ? std::format("static_cast<{}>(~{})", type, mask) : mask;
+            fetch(op, value, std::format("flags.cf = (old & {}) != 0;", mask));
+            return true;
+        }
+        case ZYDIS_MNEMONIC_XCHG:
+            EmitBody(decoded);
+            return true;
+        case ZYDIS_MNEMONIC_XADD:
+            if (memory) {
+                fetch("Add", Read(op1, w), std::format("rx::Add<{}>(flags, old, value); {}", type, Write(op1, w, "old")));
+            } else {
+                Line(std::format("{{ const {0} destination = {1}; const {0} sum = rx::Add<{0}>(flags, destination, {2}); {3} {4} }}", type, Read(op0, w), Read(op1, w),
+                    Write(op1, w, "destination"), Write(op0, w, "sum")));
+            }
+            return true;
+        case ZYDIS_MNEMONIC_CMPXCHG: {
+            const ZydisRegister accumulator = w == 8 ? ZYDIS_REGISTER_AL : RegisterOf(0, w);
+            const std::string expected = ReadGpr(accumulator);
+            if (memory) {
+                Line(std::format("{{ const {0} expected = {1}; const {0} observed = rx::AtomicCompareExchange<{0}>(ea, expected, {2}); rx::Sub<{0}>(flags, expected, observed); "
+                                 "if (!flags.zf) {{ {3} }} }}",
+                    type, expected, Read(op1, w), WriteGpr(accumulator, "observed")));
+            } else {
+                Line(std::format("{{ const {0} expected = {1}; const {0} current = {2}; rx::Sub<{0}>(flags, expected, current); if (flags.zf) {{ {3} }} else {{ {4} {5} }} }}",
+                    type, expected, Read(op0, w), Write(op0, w, Read(op1, w)), WriteGpr(accumulator, "current"), Write(op0, w, "current")));
+            }
+            return true;
+        }
+        case ZYDIS_MNEMONIC_CMPXCHG8B:
+            Line("{ const std::uint64_t expected = (r2 << 32) | static_cast<std::uint32_t>(r0); const std::uint64_t desired = (r1 << 32) | static_cast<std::uint32_t>(r3); "
+                 "const std::uint64_t observed = rx::AtomicCompareExchange<std::uint64_t>(ea, expected, desired); flags.zf = observed == expected; "
+                 "if (!flags.zf) { r0 = static_cast<std::uint32_t>(observed); r2 = observed >> 32; } }");
+            return true;
+        case ZYDIS_MNEMONIC_CMPXCHG16B:
+            Line("{ const unsigned __int128 expected = (static_cast<unsigned __int128>(r2) << 64) | r0; const unsigned __int128 desired = (static_cast<unsigned __int128>(r1) << 64) | r3; "
+                 "const unsigned __int128 observed = rx::AtomicCompareExchange16(ea, expected, desired); flags.zf = observed == expected; "
+                 "if (!flags.zf) { r0 = static_cast<std::uint64_t>(observed); r2 = static_cast<std::uint64_t>(observed >> 64); } }");
+            return true;
+        default:
+            return false;
+        }
+    }
+
     static ZydisRegister RegisterOf(int index, unsigned bits) {
         switch (bits) {
         case 16: return ZydisRegisterEncode(ZYDIS_REGCLASS_GPR16, static_cast<ZyanU8>(index));
@@ -540,10 +662,6 @@ private:
             Unsupported(decoded, "operands");
             return;
         }
-        if ((instruction.attributes & ZYDIS_ATTRIB_HAS_LOCK) != 0) {
-            Unsupported(decoded, "lock");
-            return;
-        }
         const bool vex = instruction.encoding == ZYDIS_INSTRUCTION_ENCODING_VEX;
         if (!vex && instruction.encoding != ZYDIS_INSTRUCTION_ENCODING_LEGACY) {
             Unsupported(decoded, "encoding");
@@ -557,8 +675,13 @@ private:
                 break;
             }
         }
-        if (!vex) EmitBody(decoded);
-        else if (!EmitAvx(decoded)) Unsupported(decoded);
+        if (vex) {
+            if (!EmitAvx(decoded)) Unsupported(decoded);
+        } else if (IsAtomic(decoded)) {
+            if (!EmitAtomic(decoded)) Unsupported(decoded, "lock");
+        } else {
+            EmitBody(decoded);
+        }
         out_ << "    }\n";
     }
 
@@ -581,6 +704,18 @@ private:
             return;
         }
         switch (mnemonic) {
+        case ZYDIS_MNEMONIC_CLC: Line("flags.cf = false;"); return;
+        case ZYDIS_MNEMONIC_STC: Line("flags.cf = true;"); return;
+        case ZYDIS_MNEMONIC_CMC: Line("flags.cf = !flags.cf;"); return;
+        case ZYDIS_MNEMONIC_MFENCE:
+            Line("rx::Fence();");
+            return;
+        case ZYDIS_MNEMONIC_LFENCE:
+            Line("rx::FenceAcquire();");
+            return;
+        case ZYDIS_MNEMONIC_SFENCE:
+            Line("rx::FenceRelease();");
+            return;
         case ZYDIS_MNEMONIC_NOP:
         case ZYDIS_MNEMONIC_ENDBR64:
         case ZYDIS_MNEMONIC_PAUSE:
@@ -622,6 +757,11 @@ private:
         case ZYDIS_MNEMONIC_INC: EmitUnary(decoded, "Inc"); return;
         case ZYDIS_MNEMONIC_DEC: EmitUnary(decoded, "Dec"); return;
         case ZYDIS_MNEMONIC_SHL: EmitShift(decoded, "Shl"); return;
+        case ZYDIS_MNEMONIC_SHLD:
+        case ZYDIS_MNEMONIC_SHRD:
+            Line(Write(op0, width, std::format("rx::{}<{}>(flags, {}, {}, {})", mnemonic == ZYDIS_MNEMONIC_SHLD ? "ShiftLeftDouble" : "ShiftRightDouble", Unsigned(width),
+                Read(op0, width), Read(decoded.Op(1), width), Read(decoded.Op(2), 8))));
+            return;
         case ZYDIS_MNEMONIC_SHR: EmitShift(decoded, "Shr"); return;
         case ZYDIS_MNEMONIC_SAR: EmitShift(decoded, "Sar"); return;
         case ZYDIS_MNEMONIC_ROL: EmitShift(decoded, "Rol"); return;
@@ -666,8 +806,7 @@ private:
             const auto& op1 = decoded.Op(1);
             if (IsMemory(op0) || IsMemory(op1)) {
                 const auto& reg = IsMemory(op0) ? op1 : op0;
-                Line(std::format("{{ const {0} old = __atomic_exchange_n(reinterpret_cast<{0}*>(ea), {1}, __ATOMIC_SEQ_CST); {2} }}", Unsigned(width),
-                    Read(reg, width), Write(reg, width, "old")));
+                Line(std::format("{{ const {0} old = rx::AtomicExchange<{0}>(ea, {1}); {2} }}", Unsigned(width), Read(reg, width), Write(reg, width, "old")));
             } else {
                 Line(std::format("{{ const {} left = {}; {} {} }}", Unsigned(width), Read(op0, width), Write(op0, width, Read(op1, width)),
                     Write(op1, width, "left")));

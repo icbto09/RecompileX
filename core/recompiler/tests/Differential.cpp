@@ -9,13 +9,14 @@
 #include <cstring>
 #include <random>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
 
 using Native = std::uint64_t (*)(std::uint64_t, std::uint64_t, std::uint64_t);
 
-enum class Input { Scalars, Bytes, Floats, Pointers };
+enum class Input { Scalars, Bytes, Floats, Pointers, Threads };
 
 struct Case {
     std::string name;
@@ -30,6 +31,7 @@ Case ParseCase(const std::string& argument) {
     if (kind == "bytes") test.input = Input::Bytes;
     else if (kind == "floats") test.input = Input::Floats;
     else if (kind == "pointers") test.input = Input::Pointers;
+    else if (kind == "threads") test.input = Input::Threads;
     return test;
 }
 
@@ -124,6 +126,41 @@ int main(int argc, char** argv) {
         if (native == nullptr || recompiled == nullptr) {
             std::fprintf(stderr, "FAIL %s: missing %s\n", test.name.c_str(), native == nullptr ? "native function" : "translation");
             ++failures;
+            continue;
+        }
+        if (test.input == Input::Threads) {
+            constexpr int ThreadCount = 4;
+            constexpr std::uint64_t Iterations = 20000;
+            bool ok = true;
+            for (int round = 0; round < 3 && ok; ++round) {
+                std::vector<std::uint8_t> nativeBuffer(BufferSize, 0);
+                std::vector<std::uint8_t> recompiledBuffer(BufferSize, 0);
+                std::vector<std::thread> threads;
+                for (int index = 0; index < ThreadCount; ++index) {
+                    threads.emplace_back([&, index] { native(reinterpret_cast<std::uint64_t>(nativeBuffer.data()), Iterations, static_cast<std::uint64_t>(index)); });
+                }
+                for (auto& thread : threads) thread.join();
+                threads.clear();
+                bool stacksOk[ThreadCount] = {};
+                for (int index = 0; index < ThreadCount; ++index) {
+                    threads.emplace_back([&, index] {
+                        std::vector<std::uint8_t> threadStack(1 << 20);
+                        RunRecompiled(recompiled, reinterpret_cast<std::uint64_t>(recompiledBuffer.data()), Iterations, static_cast<std::uint64_t>(index), threadStack,
+                            stacksOk[index]);
+                    });
+                }
+                for (auto& thread : threads) thread.join();
+                ++runs;
+                for (const bool stackOk : stacksOk) ok = ok && stackOk;
+                if (!ok || nativeBuffer != recompiledBuffer) {
+                    std::size_t offset = 0;
+                    while (offset < BufferSize && nativeBuffer[offset] == recompiledBuffer[offset]) ++offset;
+                    std::fprintf(stderr, "FAIL %s with %d threads: %s at byte %zu\n", test.name.c_str(), ThreadCount, ok ? "memory differs" : "stack differs", offset);
+                    ok = false;
+                }
+            }
+            if (ok) std::printf("ok   %s (%d threads)\n", test.name.c_str(), ThreadCount);
+            else ++failures;
             continue;
         }
         int caseFailures = 0;
