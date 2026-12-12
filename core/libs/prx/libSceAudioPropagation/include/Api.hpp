@@ -6,6 +6,7 @@
 extern "C" {
 
 int APS5_VABI sceAudioPropagationReportApi(std::uint32_t category, AudioPropagationHandle handle, std::int32_t result, std::int32_t operation, const char* function, const char* format, ...);
+int APS5_VABI AudioPropagationReportApiV_nid_no_patch(std::uint32_t category, AudioPropagationHandle handle, std::int32_t result, std::int32_t operation, const char* function, const char* format, VaList* arguments);
 int APS5_VABI sceAudioPropagationResetAttributes(AudioPropagation::Attribute* attributes, std::uint32_t count);
 int APS5_VABI sceAudioPropagationSourceQueryInfo(AudioPropagationHandle source, AudioPropagation::SourceInfo* info);
 int APS5_VABI sceAudioPropagationSystemLock(AudioPropagationHandle system);

@@ -1,3 +1,4 @@
+#include "prx/libc/include/HostVaList.hpp"
 #include "prx/libc/include/Api.hpp"
 #include "prx/libc/include/ApplicationHeap.hpp"
 #include "prx/libc/include/General.hpp"
@@ -79,7 +80,7 @@ int APS5_VABI asprintf_nid_postfix(char** destination, const char* format, ...) 
     std::va_list args;
     va_start(args, format);
 #endif
-    const int result = vasprintf_nid_postfix(destination, format, reinterpret_cast<VaList*>(args));
+    const int result = vasprintf_nid_postfix(destination, format, GuestVaListFromHost(args, __func__));
 #ifdef _WIN32
     __builtin_sysv_va_end(args);
 #else
@@ -145,7 +146,7 @@ int APS5_VABI dprintf_nid_postfix(int descriptor, const char* format, ...) {
     std::va_list args;
     va_start(args, format);
 #endif
-    const int result = vdprintf_nid_postfix(descriptor, format, reinterpret_cast<VaList*>(args));
+    const int result = vdprintf_nid_postfix(descriptor, format, GuestVaListFromHost(args, __func__));
 #ifdef _WIN32
     __builtin_sysv_va_end(args);
 #else

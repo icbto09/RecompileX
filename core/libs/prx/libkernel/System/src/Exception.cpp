@@ -1,3 +1,6 @@
+#if !defined(__x86_64__) && !defined(_WIN32)
+#include "rx/Runtime.hpp"
+#endif
 #include "prx/libkernel/include/Api.hpp"
 #include <cstdint>
 #include <cstddef>
@@ -1074,7 +1077,7 @@ void InstallFaultDelivery() {
 constexpr int HostSignal = SIGUSR1;
 constexpr std::size_t FxsaveRegisterBytes = 416;
 
-#ifdef __APPLE__
+#if defined(__APPLE__) && defined(__x86_64__)
 using HostFloatState = decltype(std::declval<mcontext_t>()->__fs);
 
 constexpr std::size_t FxsaveImageOffset = offsetof(HostFloatState, __fpu_fcw);
@@ -1130,6 +1133,83 @@ void ToHost(const GuestMcontext& m, mcontext_t& host) {
     g.__rsp = m.rsp;
     g.__rflags = m.rflags;
     std::memcpy(reinterpret_cast<unsigned char*>(&host->__fs) + FxsaveImageOffset, m.fpstate, FxsaveRegisterBytes);
+}
+#elif !defined(__x86_64__)
+constexpr std::size_t FxsaveImageBytes = 512;
+
+void FromHost(const mcontext_t&, GuestMcontext& m) {
+    const rx::GuestContext* guest = rx::CurrentContext();
+    m.rdi = guest->gpr[rx::Rdi];
+    m.rsi = guest->gpr[rx::Rsi];
+    m.rdx = guest->gpr[rx::Rdx];
+    m.rcx = guest->gpr[rx::Rcx];
+    m.r8 = guest->gpr[rx::R8];
+    m.r9 = guest->gpr[rx::R9];
+    m.rax = guest->gpr[rx::Rax];
+    m.rbx = guest->gpr[rx::Rbx];
+    m.rbp = guest->gpr[rx::Rbp];
+    m.r10 = guest->gpr[rx::R10];
+    m.r11 = guest->gpr[rx::R11];
+    m.r12 = guest->gpr[rx::R12];
+    m.r13 = guest->gpr[rx::R13];
+    m.r14 = guest->gpr[rx::R14];
+    m.r15 = guest->gpr[rx::R15];
+    m.rip = guest->rip;
+    m.rsp = guest->gpr[rx::Rsp];
+    m.rflags = guest->rflags;
+    m.cs = 0x43;
+    m.ss = 0x3b;
+    m.len = sizeof(GuestMcontext);
+    m.fsbase = guest->fsBase;
+    m.gsbase = guest->gsBase;
+    unsigned char image[FxsaveImageBytes] = {};
+    const std::uint16_t status = static_cast<std::uint16_t>((guest->x87Status & ~0x3800u) | ((guest->x87Top & 7u) << 11));
+    std::uint8_t abridgedTag = 0;
+    for (unsigned index = 0; index < 8; ++index) {
+        if (((guest->x87Tag >> (2 * index)) & 3u) != 3u) abridgedTag = static_cast<std::uint8_t>(abridgedTag | (1u << index));
+    }
+    const std::uint32_t mxcsrMask = 0x2ffffu;
+    std::memcpy(image, &guest->x87Control, sizeof(guest->x87Control));
+    std::memcpy(image + 2, &status, sizeof(status));
+    image[4] = abridgedTag;
+    std::memcpy(image + 24, &guest->mxcsr, sizeof(guest->mxcsr));
+    std::memcpy(image + 28, &mxcsrMask, sizeof(mxcsrMask));
+    for (unsigned index = 0; index < 8; ++index) std::memcpy(image + 32 + 16 * index, guest->x87[(guest->x87Top + index) & 7u], 10);
+    for (unsigned index = 0; index < 16; ++index) std::memcpy(image + 160 + 16 * index, guest->vector[index], 16);
+    static_assert(FxsaveImageBytes <= sizeof(m.fpstate));
+    std::memcpy(m.fpstate, image, sizeof(image));
+}
+
+void ToHost(const GuestMcontext& m, mcontext_t&) {
+    rx::GuestContext* guest = rx::CurrentContext();
+    guest->gpr[rx::Rdi] = m.rdi;
+    guest->gpr[rx::Rsi] = m.rsi;
+    guest->gpr[rx::Rdx] = m.rdx;
+    guest->gpr[rx::Rcx] = m.rcx;
+    guest->gpr[rx::R8] = m.r8;
+    guest->gpr[rx::R9] = m.r9;
+    guest->gpr[rx::Rax] = m.rax;
+    guest->gpr[rx::Rbx] = m.rbx;
+    guest->gpr[rx::Rbp] = m.rbp;
+    guest->gpr[rx::R10] = m.r10;
+    guest->gpr[rx::R11] = m.r11;
+    guest->gpr[rx::R12] = m.r12;
+    guest->gpr[rx::R13] = m.r13;
+    guest->gpr[rx::R14] = m.r14;
+    guest->gpr[rx::R15] = m.r15;
+    guest->rip = m.rip;
+    guest->gpr[rx::Rsp] = m.rsp;
+    guest->rflags = m.rflags;
+    unsigned char image[FxsaveImageBytes];
+    std::memcpy(image, m.fpstate, sizeof(image));
+    std::uint16_t status;
+    std::memcpy(&guest->x87Control, image, sizeof(guest->x87Control));
+    std::memcpy(&status, image + 2, sizeof(status));
+    guest->x87Status = status;
+    guest->x87Top = static_cast<std::uint16_t>((status >> 11) & 7u);
+    std::memcpy(&guest->mxcsr, image + 24, sizeof(guest->mxcsr));
+    for (unsigned index = 0; index < 8; ++index) std::memcpy(guest->x87[(guest->x87Top + index) & 7u], image + 32 + 16 * index, 10);
+    for (unsigned index = 0; index < 16; ++index) std::memcpy(guest->vector[index], image + 160 + 16 * index, 16);
 }
 #else
 void FromHost(const mcontext_t& host, GuestMcontext& m) {

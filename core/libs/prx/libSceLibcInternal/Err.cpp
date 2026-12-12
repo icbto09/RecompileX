@@ -7,6 +7,7 @@
 #include "prx/libc/include/general/VabiMacros.hpp"
 #include "SceTypes.hpp"
 #include "prx/libc/include/General.hpp"
+#include "prx/libc/include/HostVaList.hpp"
 #include <cstdarg>
 
 extern "C" {
@@ -103,7 +104,7 @@ void APS5_VABI vwarnx_nid_postfix(const char* format, VaList* args) {
 void APS5_VABI warnc_nid_postfix(int code, const char* format, ...) {
     APS5_ERR_VA_LIST args;
     APS5_ERR_VA_START(args, format);
-    vwarnc_nid_postfix(code, format, reinterpret_cast<VaList*>(args));
+    vwarnc_nid_postfix(code, format, GuestVaListFromHost(args, __func__));
 
     APS5_ERR_VA_END(args);
 }
@@ -112,7 +113,7 @@ void APS5_VABI warn_nid_postfix(const char* format, ...) {
     const int code = *__error_nid_postfix();
     APS5_ERR_VA_LIST args;
     APS5_ERR_VA_START(args, format);
-    vwarnc_nid_postfix(code, format, reinterpret_cast<VaList*>(args));
+    vwarnc_nid_postfix(code, format, GuestVaListFromHost(args, __func__));
 
     APS5_ERR_VA_END(args);
 }
@@ -120,7 +121,7 @@ void APS5_VABI warn_nid_postfix(const char* format, ...) {
 void APS5_VABI _warn_nid_postfix(const char* format, ...) {
     APS5_ERR_VA_LIST args;
     APS5_ERR_VA_START(args, format);
-    vwarn_nid_postfix(format, reinterpret_cast<VaList*>(args));
+    vwarn_nid_postfix(format, GuestVaListFromHost(args, __func__));
 
     APS5_ERR_VA_END(args);
 }
@@ -128,7 +129,7 @@ void APS5_VABI _warn_nid_postfix(const char* format, ...) {
 void APS5_VABI warnx_nid_postfix(const char* format, ...) {
     APS5_ERR_VA_LIST args;
     APS5_ERR_VA_START(args, format);
-    vwarnx_nid_postfix(format, reinterpret_cast<VaList*>(args));
+    vwarnx_nid_postfix(format, GuestVaListFromHost(args, __func__));
 
     APS5_ERR_VA_END(args);
 }
@@ -136,7 +137,7 @@ void APS5_VABI warnx_nid_postfix(const char* format, ...) {
 [[noreturn]] void APS5_VABI errc_nid_postfix(int status, int code, const char* format, ...) {
     APS5_ERR_VA_LIST args;
     APS5_ERR_VA_START(args, format);
-    verrc_nid_postfix(status, code, format, reinterpret_cast<VaList*>(args));
+    verrc_nid_postfix(status, code, format, GuestVaListFromHost(args, __func__));
 
 }
 
@@ -144,21 +145,21 @@ void APS5_VABI warnx_nid_postfix(const char* format, ...) {
     const int code = *__error_nid_postfix();
     APS5_ERR_VA_LIST args;
     APS5_ERR_VA_START(args, format);
-    verrc_nid_postfix(status, code, format, reinterpret_cast<VaList*>(args));
+    verrc_nid_postfix(status, code, format, GuestVaListFromHost(args, __func__));
 
 }
 
 [[noreturn]] void APS5_VABI _err_nid_postfix(int status, const char* format, ...) {
     APS5_ERR_VA_LIST args;
     APS5_ERR_VA_START(args, format);
-    verr_nid_postfix(status, format, reinterpret_cast<VaList*>(args));
+    verr_nid_postfix(status, format, GuestVaListFromHost(args, __func__));
 
 }
 
 [[noreturn]] void APS5_VABI errx_nid_postfix(int status, const char* format, ...) {
     APS5_ERR_VA_LIST args;
     APS5_ERR_VA_START(args, format);
-    verrx_nid_postfix(status, format, reinterpret_cast<VaList*>(args));
+    verrx_nid_postfix(status, format, GuestVaListFromHost(args, __func__));
 
 }
 

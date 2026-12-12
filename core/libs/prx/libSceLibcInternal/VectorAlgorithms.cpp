@@ -5,7 +5,11 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#if defined(__x86_64__)
 #include <emmintrin.h>
+#else
+#include "prx/libc/include/PortableSse.hpp"
+#endif
 
 namespace {
 
@@ -109,7 +113,11 @@ bool GreaterEqual(__m128d first, __m128d second) { return _mm_ucomige_sd(first, 
 
 template<typename TVector>
 void ForceEvaluation(TVector value) {
+#if defined(__x86_64__)
     asm volatile("" : : "x"(value));
+#else
+    asm volatile("" : : "r"(&value) : "memory");
+#endif
 }
 
 __m128 LastMaximum(__m128 value, __m128 current) {

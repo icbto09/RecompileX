@@ -22,18 +22,26 @@ inline constexpr long double LogPolynomial[] = {
 
 template<typename T>
 T Sum(T left, T right) {
+#if defined(__x86_64__)
     if constexpr (std::is_same_v<T, long double>) return left + right;
     else if constexpr (std::is_same_v<T, double>) asm volatile("addsd %1, %0" : "+x"(left) : "x"(right));
     else asm volatile("addss %1, %0" : "+x"(left) : "x"(right));
     return left;
+#else
+    return left + right;
+#endif
 }
 
 template<typename T>
 T Product(T left, T right) {
+#if defined(__x86_64__)
     if constexpr (std::is_same_v<T, long double>) return left * right;
     else if constexpr (std::is_same_v<T, double>) asm volatile("mulsd %1, %0" : "+x"(left) : "x"(right));
     else asm volatile("mulss %1, %0" : "+x"(left) : "x"(right));
     return left;
+#else
+    return left * right;
+#endif
 }
 
 template<typename T>

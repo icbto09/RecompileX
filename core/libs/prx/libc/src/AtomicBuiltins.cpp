@@ -13,6 +13,9 @@ namespace {
 }
 
 bool CompareExchange16(Uint128* target, Uint128& expected, Uint128 desired) {
+#if !defined(__x86_64__)
+    return __atomic_compare_exchange_n(target, &expected, desired, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+#else
     std::uint64_t low = static_cast<std::uint64_t>(expected);
     std::uint64_t high = static_cast<std::uint64_t>(expected >> 64);
     bool exchanged;
@@ -22,6 +25,7 @@ bool CompareExchange16(Uint128* target, Uint128& expected, Uint128 desired) {
                  : "memory");
     expected = (static_cast<Uint128>(high) << 64) | low;
     return exchanged;
+#endif
 }
 
 template<typename TOperation>

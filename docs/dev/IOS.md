@@ -51,6 +51,20 @@ Most of the code is portable C++ and should build as it is. The failures fall in
 - **macOS-only APIs** that iOS lacks or restricts: process restart and `execv`, AppKit, parts of the Mach VM interface. Each gets an iOS path.
 - **Libraries with no iOS counterpart** (USB): they get a stub that reports the device as absent through `NotImplemented_nid_no_patch`.
 
+
+### Where the port stands
+
+libc and libkernel no longer depend on running on an x86-64 CPU, and neither do `libSceLibcInternal`, `libSceFiber`, `libSceAudio3d` and `libSceAudioPropagation`:
+
+- The guest's MXCSR, x87 control word and flags are read and written through `GuestCpu.hpp`, which on ARM64 goes to the calling thread's recompiler context.
+- `long double` is the host `double` on Apple ARM64 (`GuestLongDouble.hpp` converts the guest's 80-bit values), as decided for the first games.
+- The variadic exports receive the guest's System V `va_list` through the recompiler's bridges; `HostVaList.hpp` keeps native callers on x86-64 working as before.
+- `PortableSse.hpp` gives `VectorAlgorithms.cpp` the 38 SSE intrinsics it uses with x86 results, checked against the real instructions.
+- Guest threads start through `rx::CallGuest` on ARM64.
+- `setjmp`/`longjmp`, `sigsetjmp`, user contexts and fiber switching stop with `NotImplemented` on ARM64 until the recompiler handles non-local control flow. Their exact limits are in the debt files of each library.
+
+These were checked by compiling every source file of these libraries for ARM64 on Linux and by comparing each replacement with the x86 instruction it stands for. The Apple-specific paths are checked by the iOS build.
+
 ## Decisions
 
 - **`long double`.** The guest's `long double` is the x87 80-bit format; on Apple ARM64 `long double` is the 64-bit `double`. For now the iOS build converts guest 80-bit values to and from `double`, so `long double` arithmetic and conversions lose precision beyond 53 bits. Exact 80-bit arithmetic in software (for example Berkeley SoftFloat's `extF80`) replaces it if a game needs it.

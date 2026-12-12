@@ -59,7 +59,37 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#if defined(__x86_64__)
 #include <emmintrin.h>
+#else
+#include "prx/libc/include/GuestCpu.hpp"
+
+#if !defined(__x86_64__)
+namespace {
+
+template<typename TInteger, typename TFloat>
+TInteger TruncateIndefinite(TFloat value) {
+    constexpr auto limit = static_cast<TFloat>(static_cast<unsigned long long>(std::numeric_limits<TInteger>::max()) + 1ull);
+    const TFloat truncated = std::trunc(value);
+    if (!(truncated >= -limit && truncated < limit)) return std::numeric_limits<TInteger>::min();
+    return static_cast<TInteger>(truncated);
+}
+
+template<typename TInteger, typename TFloat>
+TInteger RoundWithGuestMode(TFloat value) {
+    TFloat rounded;
+    switch ((GuestCpu::Mxcsr() >> 13) & 3u) {
+    case 0: rounded = std::nearbyint(value); break;
+    case 1: rounded = std::floor(value); break;
+    case 2: rounded = std::ceil(value); break;
+    default: rounded = std::trunc(value); break;
+    }
+    return TruncateIndefinite<TInteger>(rounded);
+}
+
+}
+#endif
+#endif
 #include <limits>
 #include <stdexcept>
 #include <type_traits>
@@ -585,8 +615,12 @@ short VersionedExp(TFloat* value, TFloat y, short scale, TScale scaleBits) {
     const TFloat scaled = x * Constants::inverseLog;
     const TFloat rounded = scaled + (scaled < 0 ? -Constants::half : Constants::half);
     int whole;
+#if defined(__x86_64__)
     if constexpr (single) whole = _mm_cvtt_ss2si(_mm_set_ss(rounded));
     else whole = _mm_cvttsd_si32(_mm_set_sd(rounded));
+#else
+    whole = TruncateIndefinite<int>(rounded);
+#endif
     const TFloat count = static_cast<TFloat>(static_cast<short>(whole));
     x = std::fma(count, Constants::highLog, x);
     x = std::fma(count, Constants::lowLog, x);
@@ -950,6 +984,7 @@ float APS5_VABI rintf_nid_postfix(float x) { return std::isnan(x) ? x + x : std:
 float APS5_VABI nearbyintf_nid_postfix(float x) { return std::isnan(x) ? x + x : std::rintf(x); }
 double APS5_VABI nearbyint_nid_postfix(double x) { return std::isnan(x) ? x + x : std::rint(x); }
 
+#if defined(__x86_64__)
 std::int64_t APS5_VABI lrint_nid_postfix(double x) { return _mm_cvtsd_si64(_mm_set_sd(x)); }
 
 std::int64_t APS5_VABI lrintf_nid_postfix(float x) { return _mm_cvtss_si64(_mm_set_ss(x)); }
@@ -957,6 +992,15 @@ std::int64_t APS5_VABI lrintf_nid_postfix(float x) { return _mm_cvtss_si64(_mm_s
 long long APS5_VABI llrint_nid_postfix(double x) { return _mm_cvtsd_si64(_mm_set_sd(x)); }
 
 long long APS5_VABI llrintf_nid_postfix(float x) { return _mm_cvtss_si64(_mm_set_ss(x)); }
+#else
+std::int64_t APS5_VABI lrint_nid_postfix(double x) { return RoundWithGuestMode<std::int64_t>(x); }
+
+std::int64_t APS5_VABI lrintf_nid_postfix(float x) { return RoundWithGuestMode<std::int64_t>(x); }
+
+long long APS5_VABI llrint_nid_postfix(double x) { return RoundWithGuestMode<long long>(x); }
+
+long long APS5_VABI llrintf_nid_postfix(float x) { return RoundWithGuestMode<long long>(x); }
+#endif
 
 double APS5_VABI drem_nid_postfix(double x, double y) {
     return Remainder(x, y);

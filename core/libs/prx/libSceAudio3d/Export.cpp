@@ -398,17 +398,31 @@ int DrainAssociatedAudioOuts() {
     }
 }
 
+constexpr std::size_t AUDIO3D_REPORT_ARGUMENTS = 16;
+
 void APS5_VABI DispatchReport_nid_no_patch(std::uint32_t type, std::uint32_t port_id, std::uint32_t object_id, int result, const char* function, const char* argument_types, ...) {
 #ifdef _WIN32
     __builtin_sysv_va_list arguments;
     __builtin_sysv_va_start(arguments, argument_types);
-#else
+#elif defined(__x86_64__)
     std::va_list arguments;
     va_start(arguments, argument_types);
+#else
+    std::va_list hostArguments;
+    va_start(hostArguments, argument_types);
+    std::uint64_t values[AUDIO3D_REPORT_ARGUMENTS] = {};
+    const std::size_t count = std::min<std::size_t>(std::strlen(argument_types), AUDIO3D_REPORT_ARGUMENTS);
+    for (std::size_t index = 0; index < count; ++index) values[index] = va_arg(hostArguments, std::uint64_t);
+    va_end(hostArguments);
+    const Audio3dReportArguments arguments{48, 176, values, nullptr};
 #endif
-    static_assert(sizeof(arguments) == sizeof(Audio3dReportArguments));
     Audio3dReport report{sizeof(Audio3dReport), port_id, object_id, type, result, function, argument_types, {}};
+#if defined(_WIN32) || defined(__x86_64__)
+    static_assert(sizeof(arguments) == sizeof(Audio3dReportArguments));
     std::memcpy(&report.arguments, arguments, sizeof(report.arguments));
+#else
+    report.arguments = arguments;
+#endif
     Audio3dReportSlot slots[AUDIO3D_REPORT_SLOTS];
     {
         std::lock_guard lock(g_report_mutex);
@@ -419,7 +433,7 @@ void APS5_VABI DispatchReport_nid_no_patch(std::uint32_t type, std::uint32_t por
     }
 #ifdef _WIN32
     __builtin_sysv_va_end(arguments);
-#else
+#elif defined(__x86_64__)
     va_end(arguments);
 #endif
 }

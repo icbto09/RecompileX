@@ -1,3 +1,4 @@
+#include "prx/libc/include/HostVaList.hpp"
 #include <algorithm>
 #include "prx/libc/include/Api.hpp"
 #include <cerrno>
@@ -462,14 +463,14 @@ int APS5_VABI vswprintf_nid_postfix(char16_t* buffer, std::size_t size, const ch
 
 int APS5_VABI swprintf_nid_postfix(char16_t* buffer, std::size_t size, const char16_t* format, ...) {
     APS5_VA_BEGIN(format);
-    const int result = vswprintf_nid_postfix(buffer, size, format, reinterpret_cast<VaList*>(args));
+    const int result = vswprintf_nid_postfix(buffer, size, format, GuestVaListFromHost(args, __func__));
     APS5_VA_END();
     return result;
 }
 
 int APS5_VABI snwprintf_s_nid_postfix(char16_t* buffer, std::size_t size, const char16_t* format, ...) {
     APS5_VA_BEGIN(format);
-    const int result = FormatWideSecure("snwprintf_s", false, buffer, size, format, reinterpret_cast<VaList*>(args));
+    const int result = FormatWideSecure("snwprintf_s", false, buffer, size, format, GuestVaListFromHost(args, __func__));
     APS5_VA_END();
     return result;
 }
@@ -480,7 +481,7 @@ int APS5_VABI vswprintf_s_nid_postfix(char16_t* buffer, std::size_t size, const 
 
 int APS5_VABI swprintf_s_nid_postfix(char16_t* buffer, std::size_t size, const char16_t* format, ...) {
     APS5_VA_BEGIN(format);
-    const int result = FormatWideSecure("swprintf_s", true, buffer, size, format, reinterpret_cast<VaList*>(args));
+    const int result = FormatWideSecure("swprintf_s", true, buffer, size, format, GuestVaListFromHost(args, __func__));
     APS5_VA_END();
     return result;
 }
@@ -506,7 +507,7 @@ int APS5_VABI wprintf_nid_postfix(const char16_t* format, ...) {
     APS5_VA_BEGIN(format);
     int result = -1;
     try {
-        const std::u16string text = FormatWide(format, reinterpret_cast<VaList*>(args));
+        const std::u16string text = FormatWide(format, GuestVaListFromHost(args, __func__));
         const std::string bytes = ToUtf8(text);
         if (WriteWideBytes(bytes, GetNativeStream(__stdoutp_nid_postfix))) result = static_cast<int>(text.size());
     } catch (const WideEncodingError& error) {
@@ -541,7 +542,7 @@ int APS5_VABI vfwprintf_nid_postfix(FileStream* stream, const char16_t* format, 
 
 int APS5_VABI fwprintf_nid_postfix(FileStream* stream, const char16_t* format, ...) {
     APS5_VA_BEGIN(format);
-    const int result = vfwprintf_nid_postfix(stream, format, reinterpret_cast<VaList*>(args));
+    const int result = vfwprintf_nid_postfix(stream, format, GuestVaListFromHost(args, __func__));
     APS5_VA_END();
     return result;
 }
@@ -575,14 +576,14 @@ int APS5_VABI vwprintf_s_nid_postfix(const char16_t* format, VaList* args) {
 
 int APS5_VABI fwprintf_s_nid_postfix(FileStream* stream, const char16_t* format, ...) {
     APS5_VA_BEGIN(format);
-    const int result = vfwprintf_s_nid_postfix(stream, format, reinterpret_cast<VaList*>(args));
+    const int result = vfwprintf_s_nid_postfix(stream, format, GuestVaListFromHost(args, __func__));
     APS5_VA_END();
     return result;
 }
 
 int APS5_VABI wprintf_s_nid_postfix(const char16_t* format, ...) {
     APS5_VA_BEGIN(format);
-    const int result = vfwprintf_s_nid_postfix(__stdoutp_nid_postfix, format, reinterpret_cast<VaList*>(args));
+    const int result = vfwprintf_s_nid_postfix(__stdoutp_nid_postfix, format, GuestVaListFromHost(args, __func__));
     APS5_VA_END();
     return result;
 }

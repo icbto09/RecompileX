@@ -137,7 +137,7 @@ All 62 functions match in every run with the test libraries built at each of `-O
 
 ## Next
 
-1. **libc and libkernel on iOS**: port their x86-specific parts onto the guest context (guest CPU state, `long double`, TLS through `fsBase`, fibers, exceptions and the x86 intrinsics), the remaining libraries the iOS build does not compile yet, and bridges for the exports declared only in source files.
+1. **Non-local control flow and guest threads**: `setjmp`/`longjmp`, user contexts, fibers and C++ exceptions through recompiled frames, guest TLS through `fsBase`, guest stacks of the size libkernel asks for, and bridges for the exports declared only in source files. libc and libkernel already work on the guest context ([IOS](IOS.md#where-the-port-stands)).
 2. **x87**: translate the x87 instructions that `long double` code uses, as `double`.
 3. **Faster calls**: pass the argument and return registers in host registers instead of through the context.
 4. **Relinked PS5 executables as input**: the relinker's output in place of a test ELF, functions from `.eh_frame`, and a report of what Dreaming Sarah needs.

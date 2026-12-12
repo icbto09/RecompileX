@@ -35,6 +35,7 @@ TARGET_DEFINES = {
 
 COUNTERPART_OVERRIDES = {
     "libc_printf_nid_postfix": "vprintf_nid_postfix",
+    "sceAudioPropagationReportApi": "AudioPropagationReportApiV_nid_no_patch",
 }
 
 DECLARATION = re.compile(r"\bAPS5_VABI\s*(\**)\s*([A-Za-z_]\w*)\s*\(")

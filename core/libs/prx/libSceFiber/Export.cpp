@@ -23,7 +23,10 @@
 #include <thread>
 #include <stdexcept>
 #include <string>
+#if defined(__x86_64__)
 #include <xmmintrin.h>
+#endif
+#include "prx/libc/include/GuestCpu.hpp"
 
 #ifdef APS5_ASAN
 #include <sanitizer/asan_interface.h>
@@ -254,6 +257,7 @@ static void UnpinStack(const void* context, std::uint64_t bytes) {
 extern "C" void Aps5FiberSwitchStack_nid_no_patch(void** save, void** load, Fiber* start);
 extern "C" void Aps5FiberTrampoline_nid_no_patch();
 
+#if defined(__x86_64__)
 asm(".text\n"
     APS5_ASM_FUNCTION("Aps5FiberSwitchStack_nid_no_patch") R"(
     push %rbp
@@ -292,6 +296,18 @@ asm(".text\n"
     call )" APS5_FIBER_ENTRY_SYMBOL R"(
     ud2
 )" APS5_ASM_FUNCTION_END("Aps5FiberTrampoline_nid_no_patch"));
+#else
+extern "C" void Aps5FiberSwitchStack_nid_no_patch(void** save, void** load, Fiber* start) {
+    static_cast<void>(save);
+    static_cast<void>(load);
+    static_cast<void>(start);
+    NotImplemented_nid_no_patch(__func__);
+}
+
+extern "C" void Aps5FiberTrampoline_nid_no_patch() {
+    NotImplemented_nid_no_patch(__func__);
+}
+#endif
 
 struct InitialFrame {
     std::uint32_t mxcsr;
@@ -468,8 +484,8 @@ static Fiber* AsFiber(FiberObject* object) {
 extern "C" [[noreturn]] void Aps5FiberMain_nid_no_patch(Fiber* fiber) {
     CompletePendingSuspend();
     if (!fiber->context && fiber->setFpuRegisters) {
-        _mm_setcsr(FIBER_DEFAULT_MXCSR);
-        asm volatile("fldcw %0" : : "m"(FIBER_DEFAULT_FPU_CONTROL));
+        GuestCpu::SetMxcsr(FIBER_DEFAULT_MXCSR);
+        GuestCpu::SetX87Control(FIBER_DEFAULT_FPU_CONTROL);
     }
     fiber->entry(fiber->argOnInitialize, ThreadState().transfer);
     throw std::runtime_error(std::string("sceFiber: entry function of fiber '") + fiber->name + "' returned");
@@ -493,8 +509,8 @@ static void PrepareInitialStack(Fiber* fiber) {
     if (fiber->setFpuRegisters) {
         frame->mxcsr = FIBER_DEFAULT_MXCSR;
     } else {
-        frame->mxcsr = _mm_getcsr();
-        asm volatile("fnstcw %0" : "=m"(control));
+        frame->mxcsr = GuestCpu::Mxcsr();
+        control = GuestCpu::X87Control();
     }
     frame->fpuControl = control;
     frame->r12 = reinterpret_cast<std::uint64_t>(fiber);

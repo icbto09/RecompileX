@@ -1,3 +1,4 @@
+#include "prx/libc/include/GuestLongDouble.hpp"
 #include "prx/libc/include/Api.hpp"
 #include "prx/libc/include/General.hpp"
 #include <algorithm>
@@ -799,11 +800,12 @@ float APS5_VABI _FLog_nid_postfix(float x, int base) {
 }
 
 long double APS5_VABI _LLog_nid_postfix(long double x, int base) {
-    static_assert(sizeof(long double) == 16 && std::numeric_limits<long double>::digits == 64);
+    unsigned char bits[LibcDetail::GuestLongDoubleBytes];
+    LibcDetail::GuestLongDoubleStore(bits, x);
     std::uint64_t mantissa;
     std::uint16_t signExponent;
-    std::memcpy(&mantissa, &x, sizeof(mantissa));
-    std::memcpy(&signExponent, reinterpret_cast<const unsigned char*>(&x) + sizeof(mantissa), sizeof(signExponent));
+    std::memcpy(&mantissa, bits, sizeof(mantissa));
+    std::memcpy(&signExponent, bits + sizeof(mantissa), sizeof(signExponent));
     const int exponent = signExponent & 0x7fff;
     const bool negative = (signExponent & 0x8000) != 0;
     if (exponent == 0x7fff) {
@@ -822,9 +824,10 @@ long double APS5_VABI _LLog_nid_postfix(long double x, int base) {
     int scale = std::max(exponent, 1) - shift - 0x3ffe;
     const std::uint64_t normalized = mantissa << shift;
     const std::uint16_t halfExponent = 0x3ffe;
-    long double fraction = 0;
-    std::memcpy(&fraction, &normalized, sizeof(normalized));
-    std::memcpy(reinterpret_cast<unsigned char*>(&fraction) + sizeof(normalized), &halfExponent, sizeof(halfExponent));
+    unsigned char fractionBits[LibcDetail::GuestLongDoubleBytes] = {};
+    std::memcpy(fractionBits, &normalized, sizeof(normalized));
+    std::memcpy(fractionBits + sizeof(normalized), &halfExponent, sizeof(halfExponent));
+    long double fraction = LibcDetail::GuestLongDoubleLoad(fractionBits);
     if (fraction < 0xb504f333f9de6484p-64L) {
         fraction = fraction + fraction;
         --scale;

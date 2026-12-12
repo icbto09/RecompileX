@@ -8,13 +8,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#ifdef __EMSCRIPTEN__
+#if defined(__EMSCRIPTEN__) || !defined(__x86_64__)
 #include "prx/libc/include/General.hpp"
 #else
 #include <immintrin.h>
 #endif
 
-#ifdef __EMSCRIPTEN__
+#if defined(__EMSCRIPTEN__) || !defined(__x86_64__)
 extern "C" {
 
 int APS5_VABI getcontext_nid_postfix(UserUcontext* context) {

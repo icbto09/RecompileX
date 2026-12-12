@@ -881,7 +881,7 @@ float APS5_VABI strtof_nid_postfix(const char* str, char** endptr) {
     return ParseFloat<float>(str, endptr, std::strtof);
 }
 long double APS5_VABI strtold_nid_postfix(const char* str, char** endptr) {
-    static_assert(sizeof(long double) == 16, "Guest long double requires x87 extended precision storage");
+    static_assert(sizeof(long double) == 16 || std::numeric_limits<long double>::digits == 53, "Guest long double requires x87 extended precision storage or a double host");
     return ParseFloat<long double>(str, endptr, std::strtold);
 }
 
@@ -1271,8 +1271,7 @@ float APS5_VABI wcstof_nid_postfix(const char16_t* str, char16_t** endptr) {
 
 long double APS5_VABI wcstold_nid_postfix(const char16_t* str, char16_t** endptr) {
 #ifndef __EMSCRIPTEN__
-    static_assert(sizeof(long double) == 16);
-    static_assert(std::numeric_limits<long double>::digits == 64);
+    static_assert(std::numeric_limits<long double>::digits == 53 || (sizeof(long double) == 16 && std::numeric_limits<long double>::digits == 64));
 #endif
     return ParseAsciiPrefix(str, endptr, [](const char* text, char** end) { return SonyStrtoldHost_nid_no_patch(text, end); });
 }

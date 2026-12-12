@@ -1,3 +1,4 @@
+#include "prx/libc/include/HostVaList.hpp"
 #include "prx/libc/include/Api.hpp"
 #include <cstdint>
 #include <cstddef>
@@ -84,7 +85,7 @@ bool RequiresGuestFormatting(const char* format) {
 }
 
 int FormatBounded(char* buffer, std::size_t size, const char* format, std::va_list arguments) {
-    if (RequiresGuestFormatting(format)) return LibcDetail::FormatWindows(buffer, size, format, arguments);
+    if (RequiresGuestFormatting(format)) return LibcDetail::FormatWindows(buffer, size, format, GuestVaListFromHost(arguments, __func__));
 
     const int savedErrno = errno;
     std::va_list copy;
@@ -96,7 +97,7 @@ int FormatBounded(char* buffer, std::size_t size, const char* format, std::va_li
 
     errno = savedErrno;
     try {
-        return LibcDetail::FormatWindows(buffer, size, format, arguments);
+        return LibcDetail::FormatWindows(buffer, size, format, GuestVaListFromHost(arguments, __func__));
     } catch (const std::overflow_error&) {
         errno = EOVERFLOW;
         return -1;
@@ -872,7 +873,7 @@ int APS5_VABI fprintf_nid_postfix(FileStream* stream, const char* format, ...) {
     std::va_list args;
     va_start(args, format);
 #endif
-    const int result = vfprintf_nid_postfix(stream, format, reinterpret_cast<VaList*>(args));
+    const int result = vfprintf_nid_postfix(stream, format, GuestVaListFromHost(args, __func__));
 #ifdef _WIN32
     __builtin_sysv_va_end(args);
 #else
@@ -969,7 +970,7 @@ int APS5_VABI printf_nid_postfix(const char* format, ...) {
     std::va_list args;
     va_start(args, format);
     _Stdout_nid_postfix.Orientation(-1);
-    const int result = RequiresGuestFormatting(format) ? LibcDetail::PrintWindows(format, args) : PrintHost(format, args);
+    const int result = RequiresGuestFormatting(format) ? LibcDetail::PrintWindows(format, GuestVaListFromHost(args, __func__)) : PrintHost(format, args);
     va_end(args);
     return result;
 }
@@ -980,7 +981,7 @@ int APS5_VABI libc_printf_nid_postfix(const char* format, ...) {
     std::va_list args;
     va_start(args, format);
     _Stdout_nid_postfix.Orientation(-1);
-    const int result = RequiresGuestFormatting(format) ? LibcDetail::PrintWindows(format, args) : PrintHost(format, args);
+    const int result = RequiresGuestFormatting(format) ? LibcDetail::PrintWindows(format, GuestVaListFromHost(args, __func__)) : PrintHost(format, args);
     va_end(args);
     return result;
 }
@@ -996,7 +997,7 @@ int APS5_VABI snprintf_nid_postfix(char* buffer, size_t size, const char* format
 int APS5_VABI sprintf_nid_postfix(char* buffer, const char* format, ...) {
     std::va_list args;
     va_start(args, format);
-    const int result = RequiresGuestFormatting(format) ? LibcDetail::FormatWindows(buffer, SIZE_MAX, format, args) : std::vsprintf(buffer, format, args);
+    const int result = RequiresGuestFormatting(format) ? LibcDetail::FormatWindows(buffer, SIZE_MAX, format, GuestVaListFromHost(args, __func__)) : std::vsprintf(buffer, format, args);
     va_end(args);
     return result;
 }
@@ -1014,7 +1015,7 @@ int APS5_VABI vsscanf_nid_postfix(const char* input, const char* format, VaList*
 int APS5_VABI sscanf_nid_postfix(const char* input, const char* format, ...) {
     __builtin_sysv_va_list args;
     __builtin_sysv_va_start(args, format);
-    const int result = vsscanf_nid_postfix(input, format, reinterpret_cast<VaList*>(args));
+    const int result = vsscanf_nid_postfix(input, format, GuestVaListFromHost(args, __func__));
     __builtin_sysv_va_end(args);
     return result;
 }
@@ -1180,7 +1181,7 @@ int APS5_VABI fprintf_s_nid_postfix(FileStream* stream, const char* format, ...)
     std::va_list args;
     va_start(args, format);
 #endif
-    const int result = vfprintf_s_nid_postfix(stream, format, reinterpret_cast<VaList*>(args));
+    const int result = vfprintf_s_nid_postfix(stream, format, GuestVaListFromHost(args, __func__));
 #ifdef _WIN32
     __builtin_sysv_va_end(args);
 #else
@@ -1219,7 +1220,7 @@ int APS5_VABI snprintf_s_nid_postfix(char* buffer, size_t size, const char* form
 int APS5_VABI printf_s_nid_postfix(const char* format, ...) {
     __builtin_sysv_va_list args;
     __builtin_sysv_va_start(args, format);
-    const int result = WriteSecure(&_Stdout_nid_postfix, format, reinterpret_cast<VaList*>(args));
+    const int result = WriteSecure(&_Stdout_nid_postfix, format, GuestVaListFromHost(args, __func__));
     __builtin_sysv_va_end(args);
     return result;
 }
@@ -1238,7 +1239,7 @@ int APS5_VABI vsprintf_s_nid_postfix(char* buffer, size_t size, const char* form
 int APS5_VABI sprintf_s_nid_postfix(char* buffer, size_t size, const char* format, ...) {
     std::va_list args;
     va_start(args, format);
-    const int result = FormatTerminated("sprintf_s: bad argument", "sprintf_s: bad format argument", "sprintf_s: buffer overflow", buffer, size, format, args);
+    const int result = FormatTerminated("sprintf_s: bad argument", "sprintf_s: bad format argument", "sprintf_s: buffer overflow", buffer, size, format, GuestVaListFromHost(args, __func__));
     va_end(args);
     return result;
 }
@@ -1246,7 +1247,7 @@ int APS5_VABI sprintf_s_nid_postfix(char* buffer, size_t size, const char* forma
 int APS5_VABI snprintf_s_nid_postfix(char* buffer, size_t size, const char* format, ...) {
     std::va_list args;
     va_start(args, format);
-    const int result = FormatSecure(buffer, size, format, args);
+    const int result = FormatSecure(buffer, size, format, GuestVaListFromHost(args, __func__));
     va_end(args);
     return result;
 }
@@ -1254,7 +1255,7 @@ int APS5_VABI snprintf_s_nid_postfix(char* buffer, size_t size, const char* form
 int APS5_VABI printf_s_nid_postfix(const char* format, ...) {
     std::va_list args;
     va_start(args, format);
-    const int result = WriteSecure(&_Stdout_nid_postfix, format, reinterpret_cast<VaList*>(args));
+    const int result = WriteSecure(&_Stdout_nid_postfix, format, GuestVaListFromHost(args, __func__));
     va_end(args);
     return result;
 }
@@ -1318,7 +1319,7 @@ int APS5_VABI scanf_nid_postfix(const char* format, ...) {
     std::va_list args;
     va_start(args, format);
 #endif
-    const int result = vfscanf_nid_postfix(__stdinp_nid_postfix, format, reinterpret_cast<VaList*>(args));
+    const int result = vfscanf_nid_postfix(__stdinp_nid_postfix, format, GuestVaListFromHost(args, __func__));
 #ifdef _WIN32
     __builtin_sysv_va_end(args);
 #else
@@ -1344,7 +1345,7 @@ int APS5_VABI fscanf_s_nid_postfix(FileStream* stream, const char* format, ...) 
     std::va_list args;
     va_start(args, format);
 #endif
-    const int result = vfscanf_s_nid_postfix(stream, format, reinterpret_cast<VaList*>(args));
+    const int result = vfscanf_s_nid_postfix(stream, format, GuestVaListFromHost(args, __func__));
 #ifdef _WIN32
     __builtin_sysv_va_end(args);
 #else
@@ -1361,7 +1362,7 @@ int APS5_VABI scanf_s_nid_postfix(const char* format, ...) {
     std::va_list args;
     va_start(args, format);
 #endif
-    const int result = vfscanf_s_nid_postfix(__stdinp_nid_postfix, format, reinterpret_cast<VaList*>(args));
+    const int result = vfscanf_s_nid_postfix(__stdinp_nid_postfix, format, GuestVaListFromHost(args, __func__));
 #ifdef _WIN32
     __builtin_sysv_va_end(args);
 #else

@@ -171,6 +171,7 @@
  * is preserved.
  * ====================================================
  */
+#include "prx/libc/include/GuestLongDouble.hpp"
 #include "prx/libc/include/Api.hpp"
 #include <mutex>
 #include <array>
@@ -343,8 +344,6 @@ float AtanhfLog1p(float x) {
     return kFloat * Ln2High - ((halfSquare - (s * (halfSquare + r) + (kFloat * Ln2Low + c))) - f);
 }
 
-static_assert(std::numeric_limits<long double>::digits == 64, "guest long double is the x87 80-bit format");
-
 struct ExtendedParts {
     std::uint64_t mantissa;
     std::uint16_t signExponent;
@@ -368,8 +367,8 @@ TValue Hypot3(TValue x, TValue y, TValue z, THypot hypot) {
 }
 
 ExtendedParts SplitExtended(long double value) {
-    unsigned char bytes[sizeof(long double)];
-    std::memcpy(bytes, &value, sizeof(value));
+    unsigned char bytes[LibcDetail::GuestLongDoubleBytes];
+    LibcDetail::GuestLongDoubleStore(bytes, value);
     ExtendedParts parts;
     std::memcpy(&parts.mantissa, bytes, sizeof(parts.mantissa));
     std::memcpy(&parts.signExponent, bytes + sizeof(parts.mantissa), sizeof(parts.signExponent));
@@ -377,20 +376,17 @@ ExtendedParts SplitExtended(long double value) {
 }
 
 long double JoinExtended(std::uint64_t mantissa, std::uint16_t signExponent) {
-    unsigned char bytes[sizeof(long double)] = {};
+    unsigned char bytes[LibcDetail::GuestLongDoubleBytes] = {};
     std::memcpy(bytes, &mantissa, sizeof(mantissa));
     std::memcpy(bytes + sizeof(mantissa), &signExponent, sizeof(signExponent));
-    long double value;
-    std::memcpy(&value, bytes, sizeof(value));
-    return value;
+    return LibcDetail::GuestLongDoubleLoad(bytes);
 }
 
 long double ClearLowMantissaWord(long double value) {
-    unsigned char bytes[sizeof(long double)];
-    std::memcpy(bytes, &value, sizeof(value));
+    unsigned char bytes[LibcDetail::GuestLongDoubleBytes];
+    LibcDetail::GuestLongDoubleStore(bytes, value);
     std::memset(bytes, 0, sizeof(std::uint32_t));
-    std::memcpy(&value, bytes, sizeof(value));
-    return value;
+    return LibcDetail::GuestLongDoubleLoad(bytes);
 }
 
 long double SumAtCallerPrecision(long double high, long double low) {
@@ -5409,9 +5405,17 @@ float APS5_VABI cbrtf_nid_postfix(float x) {
     return static_cast<float>(T);
 }
 static long double PartialRemainder(long double x, long double y, std::uint16_t* status) {
+#if defined(__x86_64__)
     long double remainder;
     asm("1:\n\tfprem1\n\tfnstsw %%ax\n\ttestw $0x400, %%ax\n\tjnz 1b" : "=t"(remainder), "=a"(*status) : "0"(x), "u"(y));
     return remainder;
+#else
+    int quotient = 0;
+    const long double remainder = std::remquo(x, y, &quotient);
+    const unsigned bits = static_cast<unsigned>(quotient < 0 ? -quotient : quotient) & 7u;
+    *status = static_cast<std::uint16_t>(((bits >> 2) & 1u) << 8 | ((bits >> 1) & 1u) << 14 | (bits & 1u) << 9);
+    return remainder;
+#endif
 }
 
 static void SetRemainderDomainError(long double x, long double y) {
@@ -6087,15 +6091,19 @@ int APS5_VABI isinf_nid_postfix(double x) { return __isinf_nid_postfix(x); }
 int APS5_VABI __fpclassifyf_nid_postfix(float x) { return ClassifyFloatBits(std::bit_cast<std::uint32_t>(x)); }
 int APS5_VABI __signbitf_nid_postfix(float x) { return std::signbit(x) ? 0x8000 : 0; }
 int APS5_VABI __signbitl_nid_postfix(long double x) {
-    static_assert(sizeof(long double) == 16, "guest long double requires x87 extended precision storage");
+    static_assert(sizeof(long double) == 16 || std::numeric_limits<long double>::digits == 53, "guest long double requires x87 extended precision storage or a double host");
     return std::signbit(x) ? 0x8000 : 0;
 }
 
 int APS5_VABI __isfinitel_nid_postfix(long double x) {
-    static_assert(sizeof(long double) == 16 && std::numeric_limits<long double>::digits == 64 && std::numeric_limits<long double>::max_exponent == 16384 && std::endian::native == std::endian::little, "guest long double requires little-endian x87 extended precision storage");
-    std::uint16_t exponent;
-    std::memcpy(&exponent, reinterpret_cast<const std::uint8_t*>(&x) + 8, sizeof(exponent));
-    return (exponent & 0x7fffu) != 0x7fffu;
+    if constexpr (std::numeric_limits<long double>::digits == 53) {
+        return std::isfinite(x) ? 1 : 0;
+    } else {
+        static_assert(std::numeric_limits<long double>::digits == 53 || (sizeof(long double) == 16 && std::numeric_limits<long double>::digits == 64 && std::numeric_limits<long double>::max_exponent == 16384 && std::endian::native == std::endian::little), "guest long double requires little-endian x87 extended precision storage");
+        std::uint16_t exponent;
+        std::memcpy(&exponent, reinterpret_cast<const std::uint8_t*>(&x) + 8, sizeof(exponent));
+        return (exponent & 0x7fffu) != 0x7fffu;
+    }
 }
 
 struct DinkumwareFloatCharacteristics {

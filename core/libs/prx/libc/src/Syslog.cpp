@@ -1,3 +1,4 @@
+#include "prx/libc/include/HostVaList.hpp"
 #include "prx/libc/include/Api.hpp"
 #include "prx/libc/include/General.hpp"
 #include "prx/libc/include/general/VabiMacros.hpp"
@@ -144,7 +145,7 @@ void APS5_VABI syslog_nid_postfix(int priority, const char* format, ...) {
     std::va_list args;
     va_start(args, format);
 #endif
-    vsyslog_nid_postfix(priority, format, reinterpret_cast<VaList*>(args));
+    vsyslog_nid_postfix(priority, format, GuestVaListFromHost(args, __func__));
 
 #ifdef _WIN32
     __builtin_sysv_va_end(args);

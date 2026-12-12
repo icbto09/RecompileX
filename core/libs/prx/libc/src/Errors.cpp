@@ -1,3 +1,4 @@
+#include "prx/libc/include/HostVaList.hpp"
 #include "prx/libc/include/WindowsFormatting.hpp"
 #include "prx/libc/include/Api.hpp"
 #include "prx/libc/include/FileStream.hpp"
@@ -126,7 +127,7 @@ void APS5_VABI perror_nid_postfix(const char* prefix) {
     std::va_list args;
     va_start(args, format);
 #endif
-    vfprintf_nid_postfix(&_Stderr_nid_postfix, format, reinterpret_cast<VaList*>(args));
+    vfprintf_nid_postfix(&_Stderr_nid_postfix, format, GuestVaListFromHost(args, __func__));
 #ifdef _WIN32
     __builtin_sysv_va_end(args);
 #else

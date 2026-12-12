@@ -72,6 +72,7 @@ int APS5_VABI sigismember_nid_postfix(const GuestSignalSet* set, int signal) {
 #define APS5_SIGNAL_ASM_CALL(name) "    call " name "@PLT\n"
 #endif
 
+#if defined(__x86_64__)
 asm(".text\n"
     APS5_SIGNAL_ASM_FUNCTION("sigsetjmp_nid_postfix")
     "    movl %esi, 88(%rdi)\n"
@@ -140,3 +141,20 @@ asm(".text\n"
     "1:\n"
     "    movq %rcx, 0(%rsp)\n"
     "    ret\n");
+#else
+extern "C" {
+
+int APS5_VABI sigsetjmp_nid_postfix(std::uint64_t* buffer, int saveMask) {
+    static_cast<void>(buffer);
+    static_cast<void>(saveMask);
+    NotImplemented_nid_no_patch(__func__);
+}
+
+void APS5_VABI siglongjmp_nid_postfix(std::uint64_t* buffer, int value) {
+    static_cast<void>(buffer);
+    static_cast<void>(value);
+    NotImplemented_nid_no_patch(__func__);
+}
+
+}
+#endif

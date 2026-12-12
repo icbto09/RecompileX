@@ -81,6 +81,7 @@ bool APS5_VABI JumpBufferRestoreMask_nid_no_patch(const unsigned char* buffer) {
 #define APS5_JUMP_ASM_CALL(name) "    call " name "@PLT\n"
 #endif
 
+#if defined(__x86_64__)
 asm(".text\n"
     APS5_ASM_FUNCTION("setjmp_nid_postfix")
     "    push %rdi\n"
@@ -192,3 +193,30 @@ asm(".text\n"
     "    mov 56(%rdi), %r15\n"
     "    fldcw 64(%rdi)\n"
     "    jmp *0(%rdi)\n");
+#else
+extern "C" {
+
+int APS5_VABI setjmp_nid_postfix(std::uint64_t* buffer) {
+    static_cast<void>(buffer);
+    NotImplemented_nid_no_patch(__func__);
+}
+
+void APS5_VABI longjmp_nid_postfix(std::uint64_t* buffer, int value) {
+    static_cast<void>(buffer);
+    static_cast<void>(value);
+    NotImplemented_nid_no_patch(__func__);
+}
+
+int APS5_VABI _setjmp_nid_postfix(std::uint64_t* buffer) {
+    static_cast<void>(buffer);
+    NotImplemented_nid_no_patch(__func__);
+}
+
+void APS5_VABI _longjmp_nid_postfix(std::uint64_t* buffer, int value) {
+    static_cast<void>(buffer);
+    static_cast<void>(value);
+    NotImplemented_nid_no_patch(__func__);
+}
+
+}
+#endif

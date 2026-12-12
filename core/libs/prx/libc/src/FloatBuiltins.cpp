@@ -1,5 +1,6 @@
 #include "prx/libc/include/Api.hpp"
 #include <bit>
+#include <cfenv>
 #include <cmath>
 #include <complex>
 #include <cstdint>
@@ -217,61 +218,103 @@ TFloat GeneratedNan(TFloat result, TFloat a, TFloat b) {
 }
 
 double AddDouble(double a, double b) {
+#if defined(__x86_64__)
     std::uint32_t saved = 0;
     asm volatile("stmxcsr %[saved]\n\tldmxcsr %[standard]\n\taddsd %[b], %[a]\n\tldmxcsr %[saved]"
                  : [a] "+x"(a), [saved] "+m"(saved) : [b] "x"(b), [standard] "m"(DefaultMxcsr));
     return a;
+#else
+    return a + b;
+#endif
 }
 
 double MultiplyDouble(double a, double b) {
+#if defined(__x86_64__)
     std::uint32_t saved = 0;
     asm volatile("stmxcsr %[saved]\n\tldmxcsr %[standard]\n\tmulsd %[b], %[a]\n\tldmxcsr %[saved]"
                  : [a] "+x"(a), [saved] "+m"(saved) : [b] "x"(b), [standard] "m"(DefaultMxcsr));
     return a;
+#else
+    return a * b;
+#endif
 }
 
 double DivideDouble(double a, double b) {
+#if defined(__x86_64__)
     std::uint32_t saved = 0;
     asm volatile("stmxcsr %[saved]\n\tldmxcsr %[standard]\n\tdivsd %[b], %[a]\n\tldmxcsr %[saved]"
                  : [a] "+x"(a), [saved] "+m"(saved) : [b] "x"(b), [standard] "m"(DefaultMxcsr));
     return a;
+#else
+    return a / b;
+#endif
 }
 
 float AddFloat(float a, float b) {
+#if defined(__x86_64__)
     std::uint32_t saved = 0;
     asm volatile("stmxcsr %[saved]\n\tldmxcsr %[standard]\n\taddss %[b], %[a]\n\tldmxcsr %[saved]"
                  : [a] "+x"(a), [saved] "+m"(saved) : [b] "x"(b), [standard] "m"(DefaultMxcsr));
     return a;
+#else
+    return a + b;
+#endif
 }
 
 float MultiplyFloat(float a, float b) {
+#if defined(__x86_64__)
     std::uint32_t saved = 0;
     asm volatile("stmxcsr %[saved]\n\tldmxcsr %[standard]\n\tmulss %[b], %[a]\n\tldmxcsr %[saved]"
                  : [a] "+x"(a), [saved] "+m"(saved) : [b] "x"(b), [standard] "m"(DefaultMxcsr));
     return a;
+#else
+    return a * b;
+#endif
 }
 
 float DivideFloat(float a, float b) {
+#if defined(__x86_64__)
     std::uint32_t saved = 0;
     asm volatile("stmxcsr %[saved]\n\tldmxcsr %[standard]\n\tdivss %[b], %[a]\n\tldmxcsr %[saved]"
                  : [a] "+x"(a), [saved] "+m"(saved) : [b] "x"(b), [standard] "m"(DefaultMxcsr));
     return a;
+#else
+    return a / b;
+#endif
 }
 
 constexpr std::uint32_t TowardZeroMxcsr = DefaultMxcsr | 0x6000;
 
 double DivideDoubleTowardZero(double a, double b) {
+#if defined(__x86_64__)
     std::uint32_t saved = 0;
     asm volatile("stmxcsr %[saved]\n\tldmxcsr %[standard]\n\tdivsd %[b], %[a]\n\tldmxcsr %[saved]"
                  : [a] "+x"(a), [saved] "+m"(saved) : [b] "x"(b), [standard] "m"(TowardZeroMxcsr));
     return a;
+#else
+    #pragma STDC FENV_ACCESS ON
+    const int rounding = std::fegetround();
+    std::fesetround(FE_TOWARDZERO);
+    const volatile auto result = a / b;
+    std::fesetround(rounding);
+    return result;
+#endif
 }
 
 float DivideFloatTowardZero(float a, float b) {
+#if defined(__x86_64__)
     std::uint32_t saved = 0;
     asm volatile("stmxcsr %[saved]\n\tldmxcsr %[standard]\n\tdivss %[b], %[a]\n\tldmxcsr %[saved]"
                  : [a] "+x"(a), [saved] "+m"(saved) : [b] "x"(b), [standard] "m"(TowardZeroMxcsr));
     return a;
+#else
+    #pragma STDC FENV_ACCESS ON
+    const int rounding = std::fegetround();
+    std::fesetround(FE_TOWARDZERO);
+    const volatile auto result = a / b;
+    std::fesetround(rounding);
+    return result;
+#endif
 }
 
 template<typename TFloat>
@@ -285,11 +328,15 @@ TFloat FlushSubnormalQuotient(TFloat quotient, TFloat truncated) {
 }
 
 float TruncateDouble(double value) {
+#if defined(__x86_64__)
     std::uint32_t saved = 0;
     float result;
     asm volatile("stmxcsr %[saved]\n\tldmxcsr %[standard]\n\tcvtsd2ss %[value], %[result]\n\tldmxcsr %[saved]"
                  : [result] "=x"(result), [saved] "+m"(saved) : [value] "x"(value), [standard] "m"(DefaultMxcsr));
     return result;
+#else
+    return static_cast<float>(value);
+#endif
 }
 
 double ExtendFloat(float value) {

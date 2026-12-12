@@ -22,7 +22,9 @@
 #include <string>
 #include <vector>
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+#if defined(__x86_64__)
 #include <immintrin.h>
+#endif
 #endif
 #ifdef _WIN32
 #include <windows.h>
@@ -1075,7 +1077,11 @@ void APS5_VABI _Lock_spin_lock_nid_postfix(volatile char* lock, int mode) {
     if (lock == nullptr) return;
     while (__atomic_exchange_n(lock, 1, __ATOMIC_ACQUIRE) != 0) {
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+#if defined(__x86_64__)
         _mm_pause();
+#elif defined(__aarch64__)
+        __asm__ volatile("yield");
+#endif
 #endif
     }
 }

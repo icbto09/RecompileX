@@ -88,8 +88,75 @@ inline void RaiseInvalidForSignalingNan(const float value) {
 
 }
 
+#elif __has_include("rx/Runtime.hpp")
+
+#include "rx/Cpu.hpp"
+#include "rx/Runtime.hpp"
+
+#include <cmath>
+#include <cstring>
+
+namespace GuestCpu {
+
+inline std::uint64_t ReadTsc() { return rx::GuestReadTsc(); }
+
+inline std::array<std::uint32_t, 4> Cpuid(const std::uint32_t leaf, const std::uint32_t subleaf) { return rx::GuestCpuid(leaf, subleaf); }
+
+inline std::uint64_t Xgetbv(const std::uint32_t index) { return rx::GuestXgetbv(index); }
+
+inline std::uint32_t Mxcsr() { return rx::CurrentContext()->mxcsr; }
+inline void SetMxcsr(const std::uint32_t value) { rx::CurrentContext()->mxcsr = value; }
+
+inline std::uint16_t X87Control() { return rx::CurrentContext()->x87Control; }
+inline void SetX87Control(const std::uint16_t value) { rx::CurrentContext()->x87Control = value; }
+
+inline std::uint16_t X87Status() {
+    const rx::GuestContext* context = rx::CurrentContext();
+    return static_cast<std::uint16_t>((context->x87Status & ~0x3800u) | ((context->x87Top & 7u) << 11));
+}
+
+inline void SetX87Status(const std::uint16_t value) {
+    rx::GuestContext* context = rx::CurrentContext();
+    context->x87Status = value;
+    context->x87Top = static_cast<std::uint16_t>((value >> 11) & 7u);
+}
+
+inline void X87ClearExceptions() {
+    rx::GuestContext* context = rx::CurrentContext();
+    context->x87Status = static_cast<std::uint16_t>(context->x87Status & 0x7F00u);
+}
+
+inline void X87Wait() {}
+
+template<typename T>
+inline T X87Scale(const T value, const int exponent) {
+    return static_cast<T>(std::scalbn(static_cast<long double>(value), exponent));
+}
+
+inline std::uint32_t MxcsrMask() { return 0x2ffffu; }
+
+inline std::array<std::uint32_t, 7> X87Environment() {
+    const rx::GuestContext* context = rx::CurrentContext();
+    return {0xffff0000u | context->x87Control, 0xffff0000u | X87Status(), 0xffff0000u | context->x87Tag, 0, 0, 0, 0xffff0000u};
+}
+
+inline void SetX87Environment(const std::array<std::uint32_t, 7>& environment) {
+    rx::GuestContext* context = rx::CurrentContext();
+    context->x87Control = static_cast<std::uint16_t>(environment[0]);
+    SetX87Status(static_cast<std::uint16_t>(environment[1]));
+    context->x87Tag = static_cast<std::uint16_t>(environment[2]);
+}
+
+inline void RaiseInvalidForSignalingNan(const float value) {
+    std::uint32_t bits;
+    std::memcpy(&bits, &value, sizeof(bits));
+    if ((bits & 0x7f800000u) == 0x7f800000u && (bits & 0x003fffffu) != 0 && (bits & 0x00400000u) == 0) rx::CurrentContext()->mxcsr |= 1u;
+}
+
+}
+
 #else
-#error "GuestCpu.hpp supports only x86-64 targets"
+#error "GuestCpu.hpp needs x86-64 or the rx runtime (ANYPS5_RX_BRIDGES)"
 #endif
 
 #endif

@@ -1,3 +1,4 @@
+#include "prx/libc/include/HostVaList.hpp"
 #include "prx/libc/include/Api.hpp"
 #include "prx/libc/include/GuestLongDouble.hpp"
 #include <cerrno>
@@ -477,7 +478,7 @@ int APS5_VABI swscanf_nid_postfix(const char16_t* buffer, const char16_t* format
     if (buffer == nullptr || format == nullptr) return EOF;
     APS5_VA_BEGIN(format);
     try {
-        const int result = WideScanner("swscanf", false, WideInput(buffer), format, args).Run();
+        const int result = WideScanner("swscanf", false, WideInput(buffer), format, GuestVaListFromHost(args, __func__)).Run();
         APS5_VA_END();
         return result;
     } catch (...) {
@@ -490,7 +491,7 @@ int APS5_VABI swscanf_s_nid_postfix(const char16_t* buffer, const char16_t* form
     if (buffer == nullptr || format == nullptr) return EOF;
     APS5_VA_BEGIN(format);
     try {
-        const int result = WideScanner("swscanf_s", true, WideInput(buffer), format, args).Run();
+        const int result = WideScanner("swscanf_s", true, WideInput(buffer), format, GuestVaListFromHost(args, __func__)).Run();
         APS5_VA_END();
         return result;
     } catch (...) {
@@ -540,7 +541,7 @@ int APS5_VABI vwscanf_s_nid_postfix(const char16_t* format, VaList* args) {
 int APS5_VABI fwscanf_nid_postfix(FileStream* stream, const char16_t* format, ...) {
     APS5_VA_BEGIN(format);
     try {
-        const int result = vfwscanf_nid_postfix(stream, format, reinterpret_cast<VaList*>(args));
+        const int result = vfwscanf_nid_postfix(stream, format, GuestVaListFromHost(args, __func__));
         APS5_VA_END();
         return result;
     } catch (...) {
@@ -552,7 +553,7 @@ int APS5_VABI fwscanf_nid_postfix(FileStream* stream, const char16_t* format, ..
 int APS5_VABI fwscanf_s_nid_postfix(FileStream* stream, const char16_t* format, ...) {
     APS5_VA_BEGIN(format);
     try {
-        const int result = vfwscanf_s_nid_postfix(stream, format, reinterpret_cast<VaList*>(args));
+        const int result = vfwscanf_s_nid_postfix(stream, format, GuestVaListFromHost(args, __func__));
         APS5_VA_END();
         return result;
     } catch (...) {
@@ -564,7 +565,7 @@ int APS5_VABI fwscanf_s_nid_postfix(FileStream* stream, const char16_t* format, 
 int APS5_VABI wscanf_nid_postfix(const char16_t* format, ...) {
     APS5_VA_BEGIN(format);
     try {
-        const int result = vfwscanf_nid_postfix(__stdinp_nid_postfix, format, reinterpret_cast<VaList*>(args));
+        const int result = vfwscanf_nid_postfix(__stdinp_nid_postfix, format, GuestVaListFromHost(args, __func__));
         APS5_VA_END();
         return result;
     } catch (...) {
@@ -576,7 +577,7 @@ int APS5_VABI wscanf_nid_postfix(const char16_t* format, ...) {
 int APS5_VABI wscanf_s_nid_postfix(const char16_t* format, ...) {
     APS5_VA_BEGIN(format);
     try {
-        const int result = vfwscanf_s_nid_postfix(__stdinp_nid_postfix, format, reinterpret_cast<VaList*>(args));
+        const int result = vfwscanf_s_nid_postfix(__stdinp_nid_postfix, format, GuestVaListFromHost(args, __func__));
         APS5_VA_END();
         return result;
     } catch (...) {

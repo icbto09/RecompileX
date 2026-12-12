@@ -1210,17 +1210,7 @@ std::int32_t APS5_VABI sceAudioPropagationSourceRender(AudioPropagationHandle sy
     return 0;
 }
 
-int APS5_VABI sceAudioPropagationReportApi(std::uint32_t category, AudioPropagationHandle handle, std::int32_t result, std::int32_t operation, const char* function, const char* format, ...) {
-    require(category < 2, __func__);
-
-#ifdef _WIN32
-    __builtin_sysv_va_list arguments;
-    __builtin_sysv_va_start(arguments, format);
-#else
-    std::va_list arguments;
-    va_start(arguments, format);
-#endif
-
+static int DispatchReportApi(std::uint32_t category, AudioPropagationHandle handle, std::int32_t result, std::int32_t operation, const char* function, const char* format, const ReportArguments& arguments) {
     ReportInfo info{};
     info.size = sizeof(info);
     info.handle = handle;
@@ -1229,8 +1219,7 @@ int APS5_VABI sceAudioPropagationReportApi(std::uint32_t category, AudioPropagat
     info.operation = operation;
     info.function = function;
     info.format = format;
-    static_assert(sizeof(arguments) == sizeof(info.arguments));
-    std::memcpy(&info.arguments, &arguments, sizeof(info.arguments));
+    info.arguments = arguments;
 
     struct Invocation {
         ReportRegistration* registration;
@@ -1259,12 +1248,45 @@ int APS5_VABI sceAudioPropagationReportApi(std::uint32_t category, AudioPropagat
         ReportInfo handlerInfo = info;
         invocation.handler(&handlerInfo, invocation.userData);
     }
-#ifdef _WIN32
-    __builtin_sysv_va_end(arguments);
-#else
-    va_end(arguments);
-#endif
     return 0;
+}
+
+int APS5_VABI sceAudioPropagationReportApi(std::uint32_t category, AudioPropagationHandle handle, std::int32_t result, std::int32_t operation, const char* function, const char* format, ...) {
+    require(category < 2, __func__);
+#ifdef _WIN32
+    __builtin_sysv_va_list arguments;
+    __builtin_sysv_va_start(arguments, format);
+    ReportArguments copied;
+    static_assert(sizeof(arguments) == sizeof(copied));
+    std::memcpy(&copied, &arguments, sizeof(copied));
+    const int status = DispatchReportApi(category, handle, result, operation, function, format, copied);
+    __builtin_sysv_va_end(arguments);
+    return status;
+#elif defined(__x86_64__)
+    std::va_list arguments;
+    va_start(arguments, format);
+    ReportArguments copied;
+    static_assert(sizeof(arguments) == sizeof(copied));
+    std::memcpy(&copied, &arguments, sizeof(copied));
+    const int status = DispatchReportApi(category, handle, result, operation, function, format, copied);
+    va_end(arguments);
+    return status;
+#else
+    static_cast<void>(handle);
+    static_cast<void>(result);
+    static_cast<void>(operation);
+    static_cast<void>(function);
+    static_cast<void>(format);
+    NotImplemented_nid_no_patch(__func__);
+#endif
+}
+
+int APS5_VABI AudioPropagationReportApiV_nid_no_patch(std::uint32_t category, AudioPropagationHandle handle, std::int32_t result, std::int32_t operation, const char* function, const char* format, VaList* arguments) {
+    require(category < 2, "sceAudioPropagationReportApi");
+    ReportArguments copied;
+    static_assert(sizeof(*arguments) == sizeof(copied));
+    std::memcpy(&copied, arguments, sizeof(copied));
+    return DispatchReportApi(category, handle, result, operation, function, format, copied);
 }
 
 int APS5_VABI sceAudioPropagationResetAttributes(Attribute* attributes, std::uint32_t count) {
