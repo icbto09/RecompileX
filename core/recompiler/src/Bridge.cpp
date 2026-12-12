@@ -22,8 +22,13 @@ std::unordered_map<std::uint64_t, GuestFunction>& HostTable() {
     return table;
 }
 
-std::vector<GuestFunction (*)(std::uint64_t)>& GuestModules() {
-    static std::vector<GuestFunction (*)(std::uint64_t)> modules;
+struct GuestModule {
+    GuestFunction (*lookup)(std::uint64_t);
+    const std::uint64_t* base;
+};
+
+std::vector<GuestModule>& GuestModules() {
+    static std::vector<GuestModule> modules;
     return modules;
 }
 
@@ -62,23 +67,32 @@ AggregateParts LookupAggregate(const char* name, std::size_t size) {
     std::abort();
 }
 
-void RegisterGuestModule(GuestFunction (*lookup)(std::uint64_t)) {
+void RegisterGuestModule(GuestFunction (*lookup)(std::uint64_t), const std::uint64_t* base) {
     std::unique_lock lock(HostMutex());
-    GuestModules().push_back(lookup);
+    GuestModules().push_back({lookup, base});
+}
+
+std::uint64_t ModuleBaseOf(std::uint64_t address) {
+    std::shared_lock lock(HostMutex());
+    std::uint64_t best = 0;
+    for (const auto& module : GuestModules()) {
+        if (*module.base <= address && *module.base > best) best = *module.base;
+    }
+    return best;
 }
 
 GuestFunction FindGuest(std::uint64_t address) {
     std::shared_lock lock(HostMutex());
-    for (const auto lookup : GuestModules()) {
-        if (const GuestFunction function = lookup(address); function != nullptr) return function;
+    for (const auto& module : GuestModules()) {
+        if (const GuestFunction function = module.lookup(address); function != nullptr) return function;
     }
     return nullptr;
 }
 
 GuestFunction HostLookup(std::uint64_t address) {
     std::shared_lock lock(HostMutex());
-    for (const auto lookup : GuestModules()) {
-        if (const GuestFunction function = lookup(address); function != nullptr) return function;
+    for (const auto& module : GuestModules()) {
+        if (const GuestFunction function = module.lookup(address); function != nullptr) return function;
     }
     const auto found = HostTable().find(address);
     return found == HostTable().end() ? nullptr : found->second;
