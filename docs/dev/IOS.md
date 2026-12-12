@@ -38,6 +38,8 @@ FFmpeg comes from the same vcpkg recipe as the desktop packages (`3rdparty/ffmpe
 | No mimalloc on iOS | Its macOS mode replaces the system allocator through interposing and a restart with `DYLD_INSERT_LIBRARIES`, neither of which iOS allows |
 | No libusb on iOS | It needs IOKit, which iOS apps cannot use; `libSceUsbd` needs another answer |
 | The relinker and the library oracle are not built | They are tools that run on the Mac, not on the phone |
+| `cmake/IosDarwinHeaders.cmake` copies `mach/mach_vm.h`, `libproc.h`, `sys/proc_info.h`, `net/route.h`, `net/if_media.h`, `netinet/tcp_fsm.h` and `sys/random.h` from the macOS SDK into the build | The iOS SDK leaves these out (or stubs `mach_vm.h` with an error) although the iPhone runs the same XNU kernel and exports what they declare |
+| pixman builds its SSE2 and SSSE3 code only on x86-64; libusb builds its null backend on iOS | There is no SSE on ARM64, and no USB access for apps |
 
 ### What to expect from the first build
 
@@ -47,6 +49,10 @@ Most of the code is portable C++ and should build as it is. The failures fall in
 - **Code that works on the guest CPU's state**: x87 and MXCSR control words, guest TLS through `fs`, thread and fiber start trampolines, user contexts, `setjmp`/`longjmp`, exception unwinding through guest frames, and the export forwarders of `libSceLibreSsl3` and `libSceNKWebKit`. Natively the game's code and these libraries share one x86-64 CPU. On the iPhone the game's registers live in the recompiler's context structure, so these places become calls into the recompiler runtime. They are designed together with stage 2.
 - **macOS-only APIs** that iOS lacks or restricts: process restart and `execv`, AppKit, parts of the Mach VM interface. Each gets an iOS path.
 - **Libraries with no iOS counterpart** (USB): they get a stub that reports the device as absent through `NotImplemented_nid_no_patch`.
+
+## Decisions
+
+- **`long double`.** The guest's `long double` is the x87 80-bit format; on Apple ARM64 `long double` is the 64-bit `double`. For now the iOS build converts guest 80-bit values to and from `double`, so `long double` arithmetic and conversions lose precision beyond 53 bits. Exact 80-bit arithmetic in software (for example Berkeley SoftFloat's `extF80`) replaces it if a game needs it.
 
 ## Game files
 
