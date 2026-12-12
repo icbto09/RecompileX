@@ -42,6 +42,8 @@ function(anyps5_rx_bridges target libraryDir)
         DEPENDS ${CMAKE_SOURCE_DIR}/tools/rx_bridges.py ${inputs} ${output}/probe.rsp
         COMMENT "Generating rx bridges for ${target}"
         VERBATIM)
+    add_custom_target(${target}_rx_bridges DEPENDS ${output}/Bridges.cpp ${output}/report.json)
+    add_dependencies(${target} ${target}_rx_bridges)
     target_sources(${target} PRIVATE ${output}/Bridges.cpp)
     target_link_libraries(${target} PRIVATE rx_runtime)
 endfunction()
