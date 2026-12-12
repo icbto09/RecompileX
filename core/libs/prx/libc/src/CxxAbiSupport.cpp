@@ -1,6 +1,9 @@
 #include "prx/libc/include/Api.hpp"
 #include "prx/libc/include/exceptions/Runtime.hpp"
 #include <cstddef>
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 #ifndef _UNWIND_H
 #define _UNWIND_H
 #endif
@@ -69,6 +72,10 @@ void* APS5_VABI __cxa_demangle_nid_postfix(const char* mangled, char* buf, std::
     return result;
 }
 
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+extern "C" void _tlv_atexit(void (*destructor)(void*), void* object);
+#endif
+
 int APS5_VABI __cxa_thread_atexit_impl_nid_postfix(void (APS5_VABI *func)(void*), void* arg, void* dso) {
 #ifdef _WIN32
     dso = nullptr;
@@ -87,7 +94,11 @@ int APS5_VABI __cxa_thread_atexit_impl_nid_postfix(void (APS5_VABI *func)(void*)
         delete context;
         destructor(object);
     };
-#ifdef __APPLE__
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    static_cast<void>(dso);
+    _tlv_atexit(run, context);
+    return 0;
+#elif defined(__APPLE__)
     __cxxabiv1::__cxa_thread_atexit(run, context, dso);
     return 0;
 #else
