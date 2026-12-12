@@ -33,7 +33,8 @@ function(add_jpeg_decoder target runtimeTarget)
         if(APPLE)
             list(APPEND jpeg_turbo_platform_args
                 -DCMAKE_OSX_ARCHITECTURES=${CMAKE_OSX_ARCHITECTURES}
-                -DCMAKE_APPLE_SILICON_PROCESSOR=${CMAKE_APPLE_SILICON_PROCESSOR})
+                -DCMAKE_APPLE_SILICON_PROCESSOR=${CMAKE_APPLE_SILICON_PROCESSOR}
+                ${ANYPS5_EXTERNAL_PLATFORM_ARGS})
         endif()
         string(REPLACE ";" "$<SEMICOLON>" jpeg_turbo_c_launcher "${CMAKE_C_COMPILER_LAUNCHER}")
         string(REPLACE ";" "$<SEMICOLON>" jpeg_turbo_cxx_launcher "${CMAKE_CXX_COMPILER_LAUNCHER}")
