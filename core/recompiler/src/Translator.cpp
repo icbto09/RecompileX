@@ -788,6 +788,35 @@ private:
             return;
         }
         switch (mnemonic) {
+        case ZYDIS_MNEMONIC_CPUID:
+            Line("{ const auto values = rx::GuestCpuid(static_cast<std::uint32_t>(r0), static_cast<std::uint32_t>(r1)); r0 = values[0]; r3 = values[1]; r1 = values[2]; "
+                 "r2 = values[3]; }");
+            return;
+        case ZYDIS_MNEMONIC_RDTSC:
+            Line("{ const std::uint64_t ticks = rx::GuestReadTsc(); r0 = static_cast<std::uint32_t>(ticks); r2 = ticks >> 32; }");
+            return;
+        case ZYDIS_MNEMONIC_RDTSCP:
+            Line("{ const std::uint64_t ticks = rx::GuestReadTsc(); r0 = static_cast<std::uint32_t>(ticks); r2 = ticks >> 32; r1 = 0; }");
+            return;
+        case ZYDIS_MNEMONIC_XGETBV:
+            Line("{ const std::uint64_t value = rx::GuestXgetbv(static_cast<std::uint32_t>(r1)); r0 = static_cast<std::uint32_t>(value); r2 = value >> 32; }");
+            return;
+        case ZYDIS_MNEMONIC_STMXCSR:
+            Line("rx::Store<std::uint32_t>(ea, ctx->mxcsr);");
+            return;
+        case ZYDIS_MNEMONIC_LDMXCSR:
+            Line("ctx->mxcsr = rx::Load<std::uint32_t>(ea);");
+            return;
+        case ZYDIS_MNEMONIC_FNSTCW:
+            Line("rx::Store<std::uint16_t>(ea, ctx->x87Control);");
+            return;
+        case ZYDIS_MNEMONIC_FLDCW:
+            Line("ctx->x87Control = rx::Load<std::uint16_t>(ea);");
+            return;
+        case ZYDIS_MNEMONIC_FNSTSW:
+            if (IsMemory(op0)) Line("rx::Store<std::uint16_t>(ea, ctx->x87Status);");
+            else Line(Write(op0, 16, "ctx->x87Status"));
+            return;
         case ZYDIS_MNEMONIC_CLC: Line("flags.cf = false;"); return;
         case ZYDIS_MNEMONIC_STC: Line("flags.cf = true;"); return;
         case ZYDIS_MNEMONIC_CMC: Line("flags.cf = !flags.cf;"); return;
@@ -1701,6 +1730,14 @@ private:
                 if (mnemonic == ZYDIS_MNEMONIC_VZEROALL) text += std::format("v{} = rx::V128{{0, 0}}; ", index);
             }
             Line(text);
+            return true;
+        }
+        if (mnemonic == ZYDIS_MNEMONIC_VSTMXCSR) {
+            Line("rx::Store<std::uint32_t>(ea, ctx->mxcsr);");
+            return true;
+        }
+        if (mnemonic == ZYDIS_MNEMONIC_VLDMXCSR) {
+            Line("ctx->mxcsr = rx::Load<std::uint32_t>(ea);");
             return true;
         }
         const auto& op0 = decoded.Op(0);

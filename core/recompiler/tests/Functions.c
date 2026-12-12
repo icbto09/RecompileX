@@ -292,3 +292,38 @@ TEST uint64_t rx_struct_copies(uint64_t a, uint64_t b, uint64_t c) {
     for (int index = 0; index < 24; ++index) sum = sum * 3 + blocks[(b + 1) % 8].values[index] + blocks[(c + 2) % 8].values[index];
     return sum;
 }
+
+TEST uint64_t rx_cpu_state(uint64_t a, uint64_t b, uint64_t c) {
+    uint32_t saved;
+    __asm__ volatile("stmxcsr %0" : "=m"(saved));
+    const uint32_t wanted = 0x1F80u | ((uint32_t)(b & 3) << 13) | (uint32_t)((c & 1) << 15);
+    __asm__ volatile("ldmxcsr %0" : : "m"(wanted));
+    uint32_t read;
+    __asm__ volatile("stmxcsr %0" : "=m"(read));
+    __asm__ volatile("ldmxcsr %0" : : "m"(saved));
+    uint16_t control;
+    __asm__ volatile("fnstcw %0" : "=m"(control));
+    const uint16_t changed = (uint16_t)((control & ~0x0C00u) | ((a & 3) << 10));
+    __asm__ volatile("fldcw %0" : : "m"(changed));
+    uint16_t controlRead;
+    __asm__ volatile("fnstcw %0" : "=m"(controlRead));
+    __asm__ volatile("fldcw %0" : : "m"(control));
+    uint32_t eax = 0;
+    uint32_t ebx;
+    uint32_t ecx = 0;
+    uint32_t edx;
+    __asm__ volatile("cpuid" : "+a"(eax), "=b"(ebx), "+c"(ecx), "=d"(edx));
+    const uint64_t vendorOk = (ebx == 0x68747541u || ebx == 0x756E6547u) && eax >= 7;
+    uint32_t leaf1 = 1;
+    uint32_t features;
+    uint32_t zero = 0;
+    __asm__ volatile("cpuid" : "+a"(leaf1), "=b"(ebx), "+c"(zero), "=d"(features));
+    const uint64_t sse2 = (features >> 26) & 1;
+    uint32_t low;
+    uint32_t high;
+    __asm__ volatile("rdtsc" : "=a"(low), "=d"(high));
+    const uint64_t first = ((uint64_t)high << 32) | low;
+    __asm__ volatile("rdtsc" : "=a"(low), "=d"(high));
+    const uint64_t second = ((uint64_t)high << 32) | low;
+    return (uint64_t)read ^ ((uint64_t)controlRead << 32) ^ (vendorOk << 50) ^ (sse2 << 51) ^ ((uint64_t)(second >= first) << 52);
+}

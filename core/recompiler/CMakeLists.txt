@@ -22,9 +22,9 @@ endif()
 
 option(RX_RUNTIME_SHARED "Build rx_runtime as a shared library, so every library registers its bridges in one table" OFF)
 if(RX_RUNTIME_SHARED)
-    add_library(rx_runtime SHARED src/RuntimeSupport.cpp src/Bridge.cpp)
+    add_library(rx_runtime SHARED src/RuntimeSupport.cpp src/Bridge.cpp src/Cpu.cpp)
 else()
-    add_library(rx_runtime STATIC src/RuntimeSupport.cpp src/Bridge.cpp)
+    add_library(rx_runtime STATIC src/RuntimeSupport.cpp src/Bridge.cpp src/Cpu.cpp)
 endif()
 target_include_directories(rx_runtime PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_features(rx_runtime PUBLIC cxx_std_20)
@@ -70,7 +70,7 @@ if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING AND CMAKE_SYSTEM_PROCESSOR MATCHES
     rx_differential_test(integer Functions.c
         OPTIONS -O2 -fno-tree-vectorize
         CASES rx_arithmetic rx_mixed_widths rx_loop_sum rx_gcd rx_signed_division rx_wide_multiply rx_shifts rx_switch rx_fibonacci rx_calls
-            rx_compare rx_bits rx_array_sum:bytes rx_records:bytes rx_string_length:bytes rx_linked_list:pointers rx_struct_copy:bytes rx_carry_chain rx_double_shift rx_strings:bytes rx_struct_copies:bytes)
+            rx_compare rx_bits rx_array_sum:bytes rx_records:bytes rx_string_length:bytes rx_linked_list:pointers rx_struct_copy:bytes rx_carry_chain rx_double_shift rx_strings:bytes rx_struct_copies:bytes rx_cpu_state)
     rx_differential_test(float Floats.c
         OPTIONS -O2 -fno-tree-vectorize -fno-math-errno -msse4.1
         CASES rx_f_arithmetic rx_f_compare rx_f_convert rx_f_min_max rx_f_sqrt_abs rx_f_polynomial rx_f_round rx_f_mixed)

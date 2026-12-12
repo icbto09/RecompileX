@@ -3,6 +3,7 @@
 
 #include "rx/Arithmetic.hpp"
 #include "rx/Atomic.hpp"
+#include "rx/Cpu.hpp"
 
 #include <bit>
 #include <cmath>

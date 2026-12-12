@@ -83,7 +83,6 @@ double F80ToDouble(const std::uint8_t* bytes);
 void DoubleToF80(double value, std::uint8_t* bytes);
 
 GuestFunction FindGuest(std::uint64_t address);
-GuestContext* CurrentContext();
 void SetCurrentContext(GuestContext* context);
 void RegisterHost(std::uint64_t address, GuestFunction bridge);
 void CallGuestFunction(GuestContext* context, std::uint64_t target);
