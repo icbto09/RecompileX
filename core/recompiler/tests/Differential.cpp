@@ -14,31 +14,23 @@ namespace {
 
 using Native = std::uint64_t (*)(std::uint64_t, std::uint64_t, std::uint64_t);
 
+enum class Input { Scalars, Bytes, Floats, Pointers };
+
 struct Case {
-    const char* name;
-    bool buffer;
+    std::string name;
+    Input input = Input::Scalars;
 };
 
-constexpr Case Cases[] = {
-    {"rx_arithmetic", false},
-    {"rx_mixed_widths", false},
-    {"rx_loop_sum", false},
-    {"rx_gcd", false},
-    {"rx_signed_division", false},
-    {"rx_wide_multiply", false},
-    {"rx_shifts", false},
-    {"rx_switch", false},
-    {"rx_fibonacci", false},
-    {"rx_calls", false},
-    {"rx_compare", false},
-    {"rx_bits", false},
-    {"rx_array_sum", true},
-    {"rx_records", true},
-    {"rx_string_length", true},
-    {"rx_linked_list", true},
-    {"rx_struct_copy", true},
-    {"rx_carry_chain", false},
-};
+Case ParseCase(const std::string& argument) {
+    const auto colon = argument.find(':');
+    Case test{argument.substr(0, colon), Input::Scalars};
+    if (colon == std::string::npos) return test;
+    const std::string kind = argument.substr(colon + 1);
+    if (kind == "bytes") test.input = Input::Bytes;
+    else if (kind == "floats") test.input = Input::Floats;
+    else if (kind == "pointers") test.input = Input::Pointers;
+    return test;
+}
 
 constexpr std::size_t BufferSize = 64 * 1024;
 constexpr std::uint64_t ReturnSentinel = 0x5245544e52455421ull;
@@ -75,17 +67,19 @@ std::uint64_t RunRecompiled(rx::GuestFunction function, std::uint64_t a, std::ui
 }
 
 int main(int argc, char** argv) {
-    if (argc != 2) {
-        std::fprintf(stderr, "usage: %s <functions.so>\n", argv[0]);
+    if (argc < 3) {
+        std::fprintf(stderr, "usage: %s <functions.so> <function[:bytes|:floats|:pointers]>...\n", argv[0]);
         return 2;
     }
+    std::vector<Case> cases;
+    for (int index = 2; index < argc; ++index) cases.push_back(ParseCase(argv[index]));
     void* library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
     if (library == nullptr) {
         std::fprintf(stderr, "cannot load %s: %s\n", argv[1], dlerror());
         return 1;
     }
     Dl_info info{};
-    if (dladdr(dlsym(library, Cases[0].name), &info) == 0) {
+    if (dladdr(dlsym(library, cases[0].name.c_str()), &info) == 0) {
         std::fprintf(stderr, "cannot find the load address of %s\n", argv[1]);
         return 1;
     }
@@ -95,11 +89,11 @@ int main(int argc, char** argv) {
     std::vector<std::uint8_t> stack(1 << 20);
     int failures = 0;
     std::size_t runs = 0;
-    for (const auto& test : Cases) {
-        const auto native = reinterpret_cast<Native>(dlsym(library, test.name));
+    for (const auto& test : cases) {
+        const auto native = reinterpret_cast<Native>(dlsym(library, test.name.c_str()));
         const rx::GuestFunction recompiled = native != nullptr ? rx_lookup(reinterpret_cast<std::uint64_t>(native)) : nullptr;
         if (native == nullptr || recompiled == nullptr) {
-            std::fprintf(stderr, "FAIL %s: missing %s\n", test.name, native == nullptr ? "native function" : "translation");
+            std::fprintf(stderr, "FAIL %s: missing %s\n", test.name.c_str(), native == nullptr ? "native function" : "translation");
             ++failures;
             continue;
         }
@@ -111,9 +105,16 @@ int main(int argc, char** argv) {
             std::vector<std::uint8_t> nativeBuffer;
             std::vector<std::uint8_t> recompiledBuffer;
             std::uint64_t recompiledA = a;
-            if (test.buffer) {
+            if (test.input != Input::Scalars) {
                 nativeBuffer.resize(BufferSize);
-                for (auto& byte : nativeBuffer) byte = static_cast<std::uint8_t>(random() % 255 + 1);
+                if (test.input == Input::Floats) {
+                    for (std::size_t offset = 0; offset + 4 <= BufferSize; offset += 4) {
+                        const float value = static_cast<float>(static_cast<std::int64_t>(random() % 2000001) - 1000000) / 1000.0f;
+                        std::memcpy(nativeBuffer.data() + offset, &value, sizeof(value));
+                    }
+                } else {
+                    for (auto& byte : nativeBuffer) byte = static_cast<std::uint8_t>(random() % 255 + 1);
+                }
                 recompiledBuffer = nativeBuffer;
                 a = reinterpret_cast<std::uint64_t>(nativeBuffer.data());
                 recompiledA = reinterpret_cast<std::uint64_t>(recompiledBuffer.data());
@@ -123,21 +124,27 @@ int main(int argc, char** argv) {
             const std::uint64_t actual = RunRecompiled(recompiled, recompiledA, b, c, stack, stackOk);
             ++runs;
             bool buffersMatch = true;
-            if (test.buffer && !nativeBuffer.empty()) {
-                if (std::string(test.name) == "rx_linked_list") {
-                    buffersMatch = true;
-                } else {
-                    buffersMatch = std::memcmp(nativeBuffer.data(), recompiledBuffer.data(), BufferSize) == 0;
-                }
+            if (test.input != Input::Scalars && test.input != Input::Pointers) {
+                buffersMatch = std::memcmp(nativeBuffer.data(), recompiledBuffer.data(), BufferSize) == 0;
             }
             if (actual != expected || !stackOk || !buffersMatch) {
-                std::fprintf(stderr, "FAIL %s(0x%" PRIx64 ", 0x%" PRIx64 ", 0x%" PRIx64 "): native 0x%" PRIx64 ", recompiled 0x%" PRIx64 "%s%s\n", test.name,
-                    test.buffer ? 0 : a, b, c, expected, actual, stackOk ? "" : ", stack or callee-saved registers differ",
+                std::fprintf(stderr, "FAIL %s(0x%" PRIx64 ", 0x%" PRIx64 ", 0x%" PRIx64 "): native 0x%" PRIx64 ", recompiled 0x%" PRIx64 "%s%s\n", test.name.c_str(),
+                    test.input == Input::Scalars ? a : 0, b, c, expected, actual, stackOk ? "" : ", stack or callee-saved registers differ",
                     buffersMatch ? "" : ", memory differs");
+                if (!buffersMatch) {
+                    std::size_t offset = 0;
+                    while (offset < BufferSize && nativeBuffer[offset] == recompiledBuffer[offset]) ++offset;
+                    std::uint32_t nativeWord = 0;
+                    std::uint32_t recompiledWord = 0;
+                    const std::size_t aligned = offset & ~std::size_t{3};
+                    std::memcpy(&nativeWord, nativeBuffer.data() + aligned, sizeof(nativeWord));
+                    std::memcpy(&recompiledWord, recompiledBuffer.data() + aligned, sizeof(recompiledWord));
+                    std::fprintf(stderr, "     first difference at byte %zu: native 0x%08" PRIx32 ", recompiled 0x%08" PRIx32 "\n", offset, nativeWord, recompiledWord);
+                }
                 ++caseFailures;
             }
         }
-        if (caseFailures == 0) std::printf("ok   %s\n", test.name);
+        if (caseFailures == 0) std::printf("ok   %s\n", test.name.c_str());
         failures += caseFailures;
     }
     std::printf("%zu runs, %d failures\n", runs, failures);

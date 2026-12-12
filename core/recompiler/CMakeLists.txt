@@ -23,6 +23,7 @@ endif()
 add_library(rx_runtime STATIC src/RuntimeSupport.cpp)
 target_include_directories(rx_runtime PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_features(rx_runtime PUBLIC cxx_std_20)
+target_compile_options(rx_runtime INTERFACE $<$<COMPILE_LANGUAGE:CXX>:-ffp-contract=off>)
 set_target_properties(rx_runtime PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 if(NOT CMAKE_CROSSCOMPILING)
@@ -35,21 +36,35 @@ if(rxStandalone)
     include(CTest)
 endif()
 
-if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" AND UNIX AND NOT APPLE)
-    add_library(rx_test_functions SHARED tests/Functions.c)
-    target_compile_options(rx_test_functions PRIVATE -O2 -fno-inline -fno-semantic-interposition -fno-tree-vectorize -fno-tree-loop-distribute-patterns -fno-builtin -fno-stack-protector -fcf-protection=none -fno-omit-frame-pointer)
-
-    set(rxGenerated ${CMAKE_CURRENT_BINARY_DIR}/RecompiledFunctions.cpp)
+function(rx_differential_test name source)
+    cmake_parse_arguments(PARSE_ARGV 2 test "" "" "OPTIONS;CASES")
+    add_library(rx_${name}_functions SHARED tests/${source})
+    target_compile_options(rx_${name}_functions PRIVATE -fno-inline -fno-semantic-interposition -fno-tree-loop-distribute-patterns -fno-builtin
+        -fno-stack-protector -fcf-protection=none -fno-omit-frame-pointer ${test_OPTIONS})
+    set(generated ${CMAKE_CURRENT_BINARY_DIR}/Recompiled_${name}.cpp)
     add_custom_command(
-        OUTPUT ${rxGenerated}
-        COMMAND rx $<TARGET_FILE:rx_test_functions> -o ${rxGenerated} --report
-        DEPENDS rx rx_test_functions
-        COMMENT "Recompiling the x86-64 test functions"
+        OUTPUT ${generated}
+        COMMAND rx $<TARGET_FILE:rx_${name}_functions> -o ${generated} --report
+        DEPENDS rx rx_${name}_functions
+        COMMENT "Recompiling the x86-64 ${name} test functions"
         VERBATIM)
+    add_executable(rx_${name}_differential tests/Differential.cpp ${generated})
+    target_link_libraries(rx_${name}_differential PRIVATE rx_runtime ${CMAKE_DL_LIBS})
+    set_source_files_properties(${generated} PROPERTIES COMPILE_OPTIONS "-O2;-w")
+    add_dependencies(rx_${name}_differential rx_${name}_functions)
+    add_test(NAME rx_${name} COMMAND rx_${name}_differential $<TARGET_FILE:rx_${name}_functions> ${test_CASES})
+endfunction()
 
-    add_executable(rx_differential tests/Differential.cpp ${rxGenerated})
-    target_link_libraries(rx_differential PRIVATE rx_runtime ${CMAKE_DL_LIBS})
-    set_source_files_properties(${rxGenerated} PROPERTIES COMPILE_OPTIONS "-O2;-w")
-    add_dependencies(rx_differential rx_test_functions)
-    add_test(NAME rx_differential COMMAND rx_differential $<TARGET_FILE:rx_test_functions>)
+if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" AND UNIX AND NOT APPLE)
+    rx_differential_test(integer Functions.c
+        OPTIONS -O2 -fno-tree-vectorize
+        CASES rx_arithmetic rx_mixed_widths rx_loop_sum rx_gcd rx_signed_division rx_wide_multiply rx_shifts rx_switch rx_fibonacci rx_calls
+            rx_compare rx_bits rx_array_sum:bytes rx_records:bytes rx_string_length:bytes rx_linked_list:pointers rx_struct_copy:bytes rx_carry_chain)
+    rx_differential_test(float Floats.c
+        OPTIONS -O2 -fno-tree-vectorize -fno-math-errno -msse4.1
+        CASES rx_f_arithmetic rx_f_compare rx_f_convert rx_f_min_max rx_f_sqrt_abs rx_f_polynomial rx_f_round rx_f_mixed)
+    rx_differential_test(vector Vectors.c
+        OPTIONS -O3 -ftree-vectorize -ffast-math -mno-recip -msse4.2
+        CASES rx_v_saxpy:floats rx_v_int32:bytes rx_v_bytes:bytes rx_v_int16:bytes rx_v_float_math:floats rx_v_convert:bytes rx_v_widen:bytes
+            rx_v_reverse:bytes rx_v_double:floats)
 endif()

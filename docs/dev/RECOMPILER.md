@@ -35,11 +35,30 @@ Guest addresses are host addresses: the game's data is mapped at its load addres
 
 ### What is translated so far
 
-Integer moves (`mov`, `movzx`, `movsx`, `movsxd`, `lea`, `xchg`, `bswap`, `cbw` … `cqo`), arithmetic and logic with their flags (`add`, `adc`, `sub`, `sbb`, `cmp`, `and`, `or`, `xor`, `test`, `not`, `neg`, `inc`, `dec`), shifts and rotates, all multiplies and divides (a divide by zero raises the guest's divide error instead of returning ARM's 0), `push`, `pop`, `leave`, `call`, `ret`, `jmp`, every `jcc`, `setcc` and `cmovcc`, `bt`, `bsf`, `bsr`, `tzcnt`, `lzcnt`, `popcnt`, and the SSE moves and bitwise operations (`movaps` … `movdqu`, `movd`, `movq`, `pxor`, `pand`, `por`, `pandn` and their float forms). Anything else becomes a call to `rx::Unimplemented`, which stops with the instruction's text, and `rx --report` counts them by mnemonic.
+Integer moves (`mov`, `movzx`, `movsx`, `movsxd`, `lea`, `xchg`, `bswap`, `cbw` … `cqo`), arithmetic and logic with their flags (`add`, `adc`, `sub`, `sbb`, `cmp`, `and`, `or`, `xor`, `test`, `not`, `neg`, `inc`, `dec`), shifts and rotates, all multiplies and divides (a divide by zero raises the guest's divide error instead of returning ARM's 0), `push`, `pop`, `leave`, `call`, `ret`, `jmp`, every `jcc`, `setcc` and `cmovcc`, `bt`, `bts`, `btr`, `btc`, `bsf`, `bsr`, `tzcnt`, `lzcnt` and `popcnt`.
+
+SSE through SSE4.2 in its legacy (non-VEX) encoding, with the helpers in `include/rx/Vector.hpp`:
+
+- scalar and packed float and double arithmetic (`addss` … `divpd`, `sqrt*`, `min*`, `max*`, `hadd*`), compares (`cmp*` with all eight predicates, `ucomis*`, `comis*`), rounding (`round*`) and every conversion between integers, floats and doubles;
+- the moves between lanes and memory (`movss`, `movsd`, `movhps` … `movlpd`, `movlhps`, `movhlps`, `movddup`, `movsldup`, `movshdup`, `lddqu`, the non-temporal stores);
+- shuffles, unpacks, blends, `insertps`, `extractps`, `pinsr*`, `pextr*`, `pshufb`, `palignr`;
+- integer SIMD: add and subtract (plain and saturating), compares, multiplies (`pmullw`, `pmulld`, `pmulhw`, `pmulhuw`, `pmuludq`, `pmaddwd`), `pmin*`, `pmax*`, `pavg*`, `pabs*`, `phadd*`, `psadbw`, shifts by immediate or register, byte shifts, packs with saturation, `pmovzx*`, `pmovsx*`, `pmovmskb`, `movmskps`, `movmskpd` and `ptest`.
+
+Where x86 and ARM disagree, the helpers do what x86 does: `minps`/`maxps` return the second operand when either is NaN or both are zero, and a float-to-integer conversion that is NaN or out of range gives the x86 "integer indefinite" (the smallest signed value) instead of ARM's saturated result. The recompiled code is built with `-ffp-contract=off`, because a compiler that fuses a multiply and an add into one ARM `fmadd` rounds once instead of twice and gives a different result from the console.
+
+Anything else becomes a call to `rx::Unimplemented`, which stops with the instruction's text, and `rx --report` counts them by mnemonic.
+
+Not modelled yet: the MXCSR rounding mode and its flush-to-zero and denormals-are-zero bits (everything runs round-to-nearest), floating-point exception flags, and the exact results of `rcpps`, `rcpss`, `rsqrtps` and `rsqrtss`. These four are approximations whose last bits differ between CPU models; `rx` returns the exact reciprocal for now. Code that refines them with a Newton step can end one bit away from the console's result.
 
 ## Testing
 
-`tests/Functions.c` holds C functions covering the translated instructions: arithmetic in every width, loops, signed and unsigned division, 128-bit products and sums, shifts, a `switch` compiled to a jump table, recursion, calls, comparisons, bit scans, arrays, structs, strings and a linked list. The test builds them as an x86-64 shared library, recompiles that library with `rx`, then runs each function both natively and recompiled with the same 400 inputs (random values and edge cases such as 0, -1 and the smallest signed values) and compares the results, the memory each one changed, `rsp` and the callee-saved registers. It needs an x86-64 Linux machine, where the native run is possible:
+Three sets of C functions cover the translated instructions:
+
+- `tests/Functions.c`: arithmetic in every width, loops, signed and unsigned division, 128-bit products and sums, shifts, a `switch` compiled to a jump table, recursion, calls, comparisons, bit scans, arrays, structs, strings and a linked list;
+- `tests/Floats.c`: float and double arithmetic, every comparison including NaN, conversions both ways, `min` and `max` with NaN and signed zeros, square roots, polynomials and rounding;
+- `tests/Vectors.c`: loops that the compiler vectorizes (`-O3 -ftree-vectorize -msse4.2`) over floats, doubles and 8-, 16- and 32-bit integers, with saturation, averages, conversions, widening sums and reversed copies.
+
+The test builds each set as an x86-64 shared library, recompiles that library with `rx`, then runs each function both natively and recompiled with the same 400 inputs (random values and edge cases such as 0, -1 and the smallest signed values) and compares the results, the memory each one changed, `rsp` and the callee-saved registers. The harness takes the functions to run on its command line; a `:bytes`, `:floats` or `:pointers` suffix gives the function a buffer filled with random bytes or floats. It needs an x86-64 Linux machine, where the native run is possible:
 
 ```
 cmake -S core/recompiler -B build-rx -G Ninja
@@ -47,11 +66,11 @@ cmake --build build-rx
 ctest --test-dir build-rx
 ```
 
-All 18 functions match in all 7,200 runs with the test library built at each of `-O0`, `-O1`, `-O2`, `-O3` and `-Os`. Measured on x86-64, a loop with no calls runs at about native speed (1.0–1.1× native time), and a recursive function takes about 5× native time, because of the register writes and reloads at every call.
+All 35 functions match in every run with the test libraries built at each of `-O0`, `-O1`, `-O2`, `-O3` and `-Os`, with both `-msse2` and `-msse4.2`. (With only SSE2, `floor`, `ceil` and `nearbyint` become calls into libm, which needs the library bridges in step 3, so `rx_f_round` runs only with SSE4.1 or later.) Measured on x86-64, a loop with no calls runs at about native speed (1.0–1.1× native time), and a recursive function takes about 5× native time, because of the register writes and reloads at every call.
 
 ## Next
 
-1. **Floating point and SIMD**: scalar and packed SSE arithmetic, conversions, compares (`ucomiss`, `cmpps`), shuffles, then AVX and AVX2 (with their 256-bit registers), which PS5 games use heavily.
+1. **AVX and AVX2**: the VEX encodings with three operands, the 256-bit registers (and zeroing the upper half on every VEX write to an `xmm` register), FMA, F16C and BMI, which PS5 games use heavily. The PS5's Zen 2 CPU has no AVX-512, so EVEX stays out. MXCSR rounding modes and flush-to-zero come with this step.
 2. **Atomics**: `lock`-prefixed instructions, `xadd`, `cmpxchg`, `cmpxchg16b`, with the barriers x86's memory ordering needs on ARM.
 3. **Calls into the system libraries**: a bridge per library export that reads its arguments from the guest context (System V x86-64) and calls the native ARM64 function (AAPCS64), and the reverse for callbacks.
 4. **Faster calls**: pass the argument and return registers in host registers instead of through the context.

@@ -672,6 +672,18 @@ private:
             }
             Line(std::format("flags.cf = (({} >> ({} & {})) & 1) != 0;", Read(op0, width), Read(decoded.Op(1), width), width - 1));
             return;
+        case ZYDIS_MNEMONIC_BTS:
+        case ZYDIS_MNEMONIC_BTR:
+        case ZYDIS_MNEMONIC_BTC: {
+            if (IsMemory(op0) && decoded.Op(1).type == ZYDIS_OPERAND_TYPE_REGISTER) {
+                Unsupported(decoded, "memory bit string");
+                return;
+            }
+            const std::string update = mnemonic == ZYDIS_MNEMONIC_BTS ? "value | mask" : mnemonic == ZYDIS_MNEMONIC_BTR ? "value & ~mask" : "value ^ mask";
+            Line(std::format("{{ const {0} value = {1}; const {0} mask = static_cast<{0}>({0}{{1}} << ({2} & {3})); flags.cf = (value & mask) != 0; {4} }}",
+                Unsigned(width), Read(op0, width), Read(decoded.Op(1), width), width - 1, Write(op0, width, std::format("static_cast<{}>({})", Unsigned(width), update))));
+            return;
+        }
         case ZYDIS_MNEMONIC_BSF:
         case ZYDIS_MNEMONIC_BSR: {
             const std::string builtin = mnemonic == ZYDIS_MNEMONIC_BSF ? std::format("__builtin_ctzll(source)")
@@ -716,8 +728,307 @@ private:
             Unsupported(decoded, "trap");
             return;
         default:
-            Unsupported(decoded);
+            if (!EmitVector(decoded)) Unsupported(decoded);
             return;
+        }
+    }
+
+    std::string VectorSource(const Decoded& decoded, unsigned index) const {
+        const auto& operand = decoded.Op(index);
+        if (IsVector(operand)) return std::format("v{}", VectorIndex(operand.reg.value));
+        if (IsMemory(operand)) {
+            if (operand.size >= 128) return "rx::LoadVector(ea)";
+            return std::format("rx::Low<{0}>(rx::Load<{0}>(ea))", Unsigned(operand.size));
+        }
+        if (IsGpr(operand)) return std::format("rx::Low<{0}>({1})", Unsigned(operand.size), Read(operand, operand.size));
+        throw std::logic_error("unexpected vector source");
+    }
+
+    static unsigned ImmediateOf(const Decoded& decoded, unsigned index) {
+        return static_cast<unsigned>(decoded.Op(index).imm.value.u & 0xFF);
+    }
+
+    bool EmitVector(const Decoded& decoded) {
+        const auto mnemonic = decoded.instruction.mnemonic;
+        const auto& op0 = decoded.Op(0);
+        const bool vectorDestination = IsVector(op0);
+        const int d = vectorDestination ? VectorIndex(op0.reg.value) : -1;
+        const auto source = [&](unsigned index) { return VectorSource(decoded, index); };
+        const auto assign = [&](const std::string& value) { Line(std::format("v{} = {};", d, value)); };
+        const auto binary = [&](std::string_view lane, std::string_view expression) {
+            assign(std::format("rx::Map<{0}>(v{1}, {2}, []({0} a, {0} b) {{ return {3}; }})", lane, d, source(1), expression));
+        };
+        const auto scalar = [&](std::string_view lane, std::string_view expression) {
+            assign(std::format("rx::MapLow<{0}>(v{1}, {2}, []({0} a, {0} b) {{ return {3}; }})", lane, d, source(1), expression));
+        };
+        const auto unary = [&](std::string_view lane, std::string_view expression) {
+            assign(std::format("rx::MapUnary<{0}>({1}, []({0} b) {{ return {2}; }})", lane, source(1), expression));
+        };
+        const auto convert = [&](std::string_view from, std::string_view to, int count, std::string_view expression) {
+            assign(std::format("rx::ConvertLanes<{0}, {1}, {2}>({3}, []({0} b) {{ return {4}; }})", from, to, count, source(1), expression));
+        };
+        const auto shift = [&](std::string_view helper, std::string_view lane) {
+            const auto& count = decoded.Op(1);
+            const std::string amount = count.type == ZYDIS_OPERAND_TYPE_IMMEDIATE ? std::to_string(ImmediateOf(decoded, 1)) : source(1) + ".lo";
+            assign(std::format("rx::{}<{}>(v{}, {})", helper, lane, d, amount));
+        };
+        if (!vectorDestination) {
+            switch (mnemonic) {
+            case ZYDIS_MNEMONIC_MOVSS:
+            case ZYDIS_MNEMONIC_MOVSD:
+                if (!IsMemory(op0) || !IsVector(decoded.Op(1))) return false;
+                Line(std::format("rx::Store<{0}>(ea, rx::Lane<{0}>(v{1}, 0));", mnemonic == ZYDIS_MNEMONIC_MOVSS ? "std::uint32_t" : "std::uint64_t",
+                    VectorIndex(decoded.Op(1).reg.value)));
+                return true;
+            case ZYDIS_MNEMONIC_MOVHPS:
+            case ZYDIS_MNEMONIC_MOVHPD:
+                Line(std::format("rx::Store<std::uint64_t>(ea, v{}.hi);", VectorIndex(decoded.Op(1).reg.value)));
+                return true;
+            case ZYDIS_MNEMONIC_MOVLPS:
+            case ZYDIS_MNEMONIC_MOVLPD:
+                Line(std::format("rx::Store<std::uint64_t>(ea, v{}.lo);", VectorIndex(decoded.Op(1).reg.value)));
+                return true;
+            case ZYDIS_MNEMONIC_MOVNTPS:
+            case ZYDIS_MNEMONIC_MOVNTPD:
+            case ZYDIS_MNEMONIC_MOVNTDQ:
+                Line(std::format("rx::StoreVector(ea, v{});", VectorIndex(decoded.Op(1).reg.value)));
+                return true;
+            case ZYDIS_MNEMONIC_MOVNTI:
+                Line(Write(op0, op0.size, Read(decoded.Op(1), op0.size)));
+                return true;
+            case ZYDIS_MNEMONIC_CVTTSS2SI:
+            case ZYDIS_MNEMONIC_CVTTSD2SI:
+            case ZYDIS_MNEMONIC_CVTSS2SI:
+            case ZYDIS_MNEMONIC_CVTSD2SI: {
+                const bool truncate = mnemonic == ZYDIS_MNEMONIC_CVTTSS2SI || mnemonic == ZYDIS_MNEMONIC_CVTTSD2SI;
+                const bool single = mnemonic == ZYDIS_MNEMONIC_CVTTSS2SI || mnemonic == ZYDIS_MNEMONIC_CVTSS2SI;
+                Line(Write(op0, op0.size, std::format("static_cast<{}>(rx::{}<{}>(rx::Lane<{}>({}, 0)))", Unsigned(op0.size),
+                    truncate ? "ConvertTruncate" : "ConvertRound", Signed(op0.size), single ? "float" : "double", source(1))));
+                return true;
+            }
+            case ZYDIS_MNEMONIC_PMOVMSKB:
+                Line(Write(op0, op0.size, std::format("rx::ByteMoveMask({})", source(1))));
+                return true;
+            case ZYDIS_MNEMONIC_MOVMSKPS:
+                Line(Write(op0, op0.size, std::format("rx::MoveMask<float>({})", source(1))));
+                return true;
+            case ZYDIS_MNEMONIC_MOVMSKPD:
+                Line(Write(op0, op0.size, std::format("rx::MoveMask<double>({})", source(1))));
+                return true;
+            case ZYDIS_MNEMONIC_PEXTRB:
+            case ZYDIS_MNEMONIC_PEXTRW:
+            case ZYDIS_MNEMONIC_PEXTRD:
+            case ZYDIS_MNEMONIC_PEXTRQ:
+            case ZYDIS_MNEMONIC_EXTRACTPS: {
+                const unsigned lane = mnemonic == ZYDIS_MNEMONIC_PEXTRB ? 8 : mnemonic == ZYDIS_MNEMONIC_PEXTRW ? 16 : mnemonic == ZYDIS_MNEMONIC_PEXTRQ ? 64 : 32;
+                const unsigned count = 128 / lane;
+                const std::string value = std::format("rx::Lane<{}>({}, {})", Unsigned(lane), source(1), ImmediateOf(decoded, 2) % count);
+                Line(Write(op0, IsMemory(op0) ? lane : op0.size, value));
+                return true;
+            }
+            default:
+                return false;
+            }
+        }
+        switch (mnemonic) {
+        case ZYDIS_MNEMONIC_ADDSS: scalar("float", "a + b"); return true;
+        case ZYDIS_MNEMONIC_SUBSS: scalar("float", "a - b"); return true;
+        case ZYDIS_MNEMONIC_MULSS: scalar("float", "a * b"); return true;
+        case ZYDIS_MNEMONIC_DIVSS: scalar("float", "a / b"); return true;
+        case ZYDIS_MNEMONIC_MINSS: scalar("float", "rx::MinX86(a, b)"); return true;
+        case ZYDIS_MNEMONIC_MAXSS: scalar("float", "rx::MaxX86(a, b)"); return true;
+        case ZYDIS_MNEMONIC_SQRTSS: scalar("float", "std::sqrt(b)"); return true;
+        case ZYDIS_MNEMONIC_RCPSS: scalar("float", "1.0f / b"); return true;
+        case ZYDIS_MNEMONIC_RSQRTSS: scalar("float", "1.0f / std::sqrt(b)"); return true;
+        case ZYDIS_MNEMONIC_ADDSD: scalar("double", "a + b"); return true;
+        case ZYDIS_MNEMONIC_SUBSD: scalar("double", "a - b"); return true;
+        case ZYDIS_MNEMONIC_MULSD: scalar("double", "a * b"); return true;
+        case ZYDIS_MNEMONIC_DIVSD: scalar("double", "a / b"); return true;
+        case ZYDIS_MNEMONIC_MINSD: scalar("double", "rx::MinX86(a, b)"); return true;
+        case ZYDIS_MNEMONIC_MAXSD: scalar("double", "rx::MaxX86(a, b)"); return true;
+        case ZYDIS_MNEMONIC_SQRTSD: scalar("double", "std::sqrt(b)"); return true;
+        case ZYDIS_MNEMONIC_ADDPS: binary("float", "a + b"); return true;
+        case ZYDIS_MNEMONIC_SUBPS: binary("float", "a - b"); return true;
+        case ZYDIS_MNEMONIC_MULPS: binary("float", "a * b"); return true;
+        case ZYDIS_MNEMONIC_DIVPS: binary("float", "a / b"); return true;
+        case ZYDIS_MNEMONIC_MINPS: binary("float", "rx::MinX86(a, b)"); return true;
+        case ZYDIS_MNEMONIC_MAXPS: binary("float", "rx::MaxX86(a, b)"); return true;
+        case ZYDIS_MNEMONIC_SQRTPS: unary("float", "std::sqrt(b)"); return true;
+        case ZYDIS_MNEMONIC_RCPPS: unary("float", "1.0f / b"); return true;
+        case ZYDIS_MNEMONIC_RSQRTPS: unary("float", "1.0f / std::sqrt(b)"); return true;
+        case ZYDIS_MNEMONIC_ADDPD: binary("double", "a + b"); return true;
+        case ZYDIS_MNEMONIC_SUBPD: binary("double", "a - b"); return true;
+        case ZYDIS_MNEMONIC_MULPD: binary("double", "a * b"); return true;
+        case ZYDIS_MNEMONIC_DIVPD: binary("double", "a / b"); return true;
+        case ZYDIS_MNEMONIC_MINPD: binary("double", "rx::MinX86(a, b)"); return true;
+        case ZYDIS_MNEMONIC_MAXPD: binary("double", "rx::MaxX86(a, b)"); return true;
+        case ZYDIS_MNEMONIC_SQRTPD: unary("double", "std::sqrt(b)"); return true;
+        case ZYDIS_MNEMONIC_HADDPS: assign(std::format("rx::HorizontalAdd<float>(v{}, {})", d, source(1))); return true;
+        case ZYDIS_MNEMONIC_HADDPD: assign(std::format("rx::HorizontalAdd<double>(v{}, {})", d, source(1))); return true;
+        case ZYDIS_MNEMONIC_CMPSS: scalar("float", std::format("rx::CompareMask(a, b, {})", ImmediateOf(decoded, 2))); return true;
+        case ZYDIS_MNEMONIC_CMPSD: scalar("double", std::format("rx::CompareMask(a, b, {})", ImmediateOf(decoded, 2))); return true;
+        case ZYDIS_MNEMONIC_CMPPS: binary("float", std::format("rx::CompareMask(a, b, {})", ImmediateOf(decoded, 2))); return true;
+        case ZYDIS_MNEMONIC_CMPPD: binary("double", std::format("rx::CompareMask(a, b, {})", ImmediateOf(decoded, 2))); return true;
+        case ZYDIS_MNEMONIC_UCOMISS:
+        case ZYDIS_MNEMONIC_COMISS:
+            Line(std::format("rx::CompareFlags<float>(flags, rx::Lane<float>(v{}, 0), rx::Lane<float>({}, 0));", d, source(1)));
+            return true;
+        case ZYDIS_MNEMONIC_UCOMISD:
+        case ZYDIS_MNEMONIC_COMISD:
+            Line(std::format("rx::CompareFlags<double>(flags, rx::Lane<double>(v{}, 0), rx::Lane<double>({}, 0));", d, source(1)));
+            return true;
+        case ZYDIS_MNEMONIC_MOVSS:
+        case ZYDIS_MNEMONIC_MOVSD: {
+            const std::string lane = mnemonic == ZYDIS_MNEMONIC_MOVSS ? "std::uint32_t" : "std::uint64_t";
+            if (IsVector(decoded.Op(1))) Line(std::format("rx::SetLane<{0}>(v{1}, 0, rx::Lane<{0}>(v{2}, 0));", lane, d, VectorIndex(decoded.Op(1).reg.value)));
+            else if (IsMemory(decoded.Op(1))) assign(std::format("rx::Low<{0}>(rx::Load<{0}>(ea))", lane));
+            else return false;
+            return true;
+        }
+        case ZYDIS_MNEMONIC_CVTSI2SS:
+        case ZYDIS_MNEMONIC_CVTSI2SD: {
+            const auto& from = decoded.Op(1);
+            Line(std::format("rx::SetLane<{}>(v{}, 0, static_cast<{}>(static_cast<{}>({})));", mnemonic == ZYDIS_MNEMONIC_CVTSI2SS ? "float" : "double", d,
+                mnemonic == ZYDIS_MNEMONIC_CVTSI2SS ? "float" : "double", Signed(from.size), Read(from, from.size)));
+            return true;
+        }
+        case ZYDIS_MNEMONIC_CVTSS2SD:
+            Line(std::format("rx::SetLane<double>(v{}, 0, static_cast<double>(rx::Lane<float>({}, 0)));", d, source(1)));
+            return true;
+        case ZYDIS_MNEMONIC_CVTSD2SS:
+            Line(std::format("rx::SetLane<float>(v{}, 0, static_cast<float>(rx::Lane<double>({}, 0)));", d, source(1)));
+            return true;
+        case ZYDIS_MNEMONIC_CVTDQ2PS: convert("std::int32_t", "float", 4, "static_cast<float>(b)"); return true;
+        case ZYDIS_MNEMONIC_CVTTPS2DQ: convert("float", "std::int32_t", 4, "rx::ConvertTruncate<std::int32_t>(b)"); return true;
+        case ZYDIS_MNEMONIC_CVTPS2DQ: convert("float", "std::int32_t", 4, "rx::ConvertRound<std::int32_t>(b)"); return true;
+        case ZYDIS_MNEMONIC_CVTDQ2PD: convert("std::int32_t", "double", 2, "static_cast<double>(b)"); return true;
+        case ZYDIS_MNEMONIC_CVTTPD2DQ: convert("double", "std::int32_t", 2, "rx::ConvertTruncate<std::int32_t>(b)"); return true;
+        case ZYDIS_MNEMONIC_CVTPD2DQ: convert("double", "std::int32_t", 2, "rx::ConvertRound<std::int32_t>(b)"); return true;
+        case ZYDIS_MNEMONIC_CVTPS2PD: convert("float", "double", 2, "static_cast<double>(b)"); return true;
+        case ZYDIS_MNEMONIC_CVTPD2PS: convert("double", "float", 2, "static_cast<float>(b)"); return true;
+        case ZYDIS_MNEMONIC_ROUNDSS: scalar("float", std::format("rx::RoundMode(b, {})", ImmediateOf(decoded, 2))); return true;
+        case ZYDIS_MNEMONIC_ROUNDSD: scalar("double", std::format("rx::RoundMode(b, {})", ImmediateOf(decoded, 2))); return true;
+        case ZYDIS_MNEMONIC_ROUNDPS: unary("float", std::format("rx::RoundMode(b, {})", ImmediateOf(decoded, 2))); return true;
+        case ZYDIS_MNEMONIC_ROUNDPD: unary("double", std::format("rx::RoundMode(b, {})", ImmediateOf(decoded, 2))); return true;
+        case ZYDIS_MNEMONIC_SHUFPS: assign(std::format("rx::ShuffleFloat(v{}, {}, {})", d, source(1), ImmediateOf(decoded, 2))); return true;
+        case ZYDIS_MNEMONIC_SHUFPD: assign(std::format("rx::ShuffleDouble(v{}, {}, {})", d, source(1), ImmediateOf(decoded, 2))); return true;
+        case ZYDIS_MNEMONIC_PSHUFD: assign(std::format("rx::Shuffle32({}, {})", source(1), ImmediateOf(decoded, 2))); return true;
+        case ZYDIS_MNEMONIC_PSHUFLW: assign(std::format("rx::ShuffleLowWords({}, {})", source(1), ImmediateOf(decoded, 2))); return true;
+        case ZYDIS_MNEMONIC_PSHUFHW: assign(std::format("rx::ShuffleHighWords({}, {})", source(1), ImmediateOf(decoded, 2))); return true;
+        case ZYDIS_MNEMONIC_PSHUFB: assign(std::format("rx::ShuffleBytes(v{}, {})", d, source(1))); return true;
+        case ZYDIS_MNEMONIC_PALIGNR: assign(std::format("rx::AlignRight(v{}, {}, {})", d, source(1), ImmediateOf(decoded, 2))); return true;
+        case ZYDIS_MNEMONIC_UNPCKLPS: case ZYDIS_MNEMONIC_PUNPCKLDQ: assign(std::format("rx::UnpackLow<std::uint32_t>(v{}, {})", d, source(1))); return true;
+        case ZYDIS_MNEMONIC_UNPCKHPS: case ZYDIS_MNEMONIC_PUNPCKHDQ: assign(std::format("rx::UnpackHigh<std::uint32_t>(v{}, {})", d, source(1))); return true;
+        case ZYDIS_MNEMONIC_UNPCKLPD: case ZYDIS_MNEMONIC_PUNPCKLQDQ: assign(std::format("rx::UnpackLow<std::uint64_t>(v{}, {})", d, source(1))); return true;
+        case ZYDIS_MNEMONIC_UNPCKHPD: case ZYDIS_MNEMONIC_PUNPCKHQDQ: assign(std::format("rx::UnpackHigh<std::uint64_t>(v{}, {})", d, source(1))); return true;
+        case ZYDIS_MNEMONIC_PUNPCKLBW: assign(std::format("rx::UnpackLow<std::uint8_t>(v{}, {})", d, source(1))); return true;
+        case ZYDIS_MNEMONIC_PUNPCKHBW: assign(std::format("rx::UnpackHigh<std::uint8_t>(v{}, {})", d, source(1))); return true;
+        case ZYDIS_MNEMONIC_PUNPCKLWD: assign(std::format("rx::UnpackLow<std::uint16_t>(v{}, {})", d, source(1))); return true;
+        case ZYDIS_MNEMONIC_PUNPCKHWD: assign(std::format("rx::UnpackHigh<std::uint16_t>(v{}, {})", d, source(1))); return true;
+        case ZYDIS_MNEMONIC_MOVLHPS: Line(std::format("v{}.hi = {}.lo;", d, source(1))); return true;
+        case ZYDIS_MNEMONIC_MOVHLPS: Line(std::format("v{}.lo = {}.hi;", d, source(1))); return true;
+        case ZYDIS_MNEMONIC_MOVHPS: case ZYDIS_MNEMONIC_MOVHPD: Line(std::format("v{}.hi = rx::Load<std::uint64_t>(ea);", d)); return true;
+        case ZYDIS_MNEMONIC_MOVLPS: case ZYDIS_MNEMONIC_MOVLPD: Line(std::format("v{}.lo = rx::Load<std::uint64_t>(ea);", d)); return true;
+        case ZYDIS_MNEMONIC_MOVDDUP: Line(std::format("{{ const rx::V128 source = {}; v{} = rx::V128{{source.lo, source.lo}}; }}", source(1), d)); return true;
+        case ZYDIS_MNEMONIC_MOVSLDUP: assign(std::format("rx::Shuffle32({}, 0xA0)", source(1))); return true;
+        case ZYDIS_MNEMONIC_MOVSHDUP: assign(std::format("rx::Shuffle32({}, 0xF5)", source(1))); return true;
+        case ZYDIS_MNEMONIC_LDDQU: case ZYDIS_MNEMONIC_MOVNTDQA: assign("rx::LoadVector(ea)"); return true;
+        case ZYDIS_MNEMONIC_PADDB: binary("std::uint8_t", "a + b"); return true;
+        case ZYDIS_MNEMONIC_PADDW: binary("std::uint16_t", "a + b"); return true;
+        case ZYDIS_MNEMONIC_PADDD: binary("std::uint32_t", "a + b"); return true;
+        case ZYDIS_MNEMONIC_PADDQ: binary("std::uint64_t", "a + b"); return true;
+        case ZYDIS_MNEMONIC_PSUBB: binary("std::uint8_t", "a - b"); return true;
+        case ZYDIS_MNEMONIC_PSUBW: binary("std::uint16_t", "a - b"); return true;
+        case ZYDIS_MNEMONIC_PSUBD: binary("std::uint32_t", "a - b"); return true;
+        case ZYDIS_MNEMONIC_PSUBQ: binary("std::uint64_t", "a - b"); return true;
+        case ZYDIS_MNEMONIC_PADDSB: binary("std::int8_t", "rx::Saturate<int, std::int8_t>(int{a} + b)"); return true;
+        case ZYDIS_MNEMONIC_PADDSW: binary("std::int16_t", "rx::Saturate<int, std::int16_t>(int{a} + b)"); return true;
+        case ZYDIS_MNEMONIC_PSUBSB: binary("std::int8_t", "rx::Saturate<int, std::int8_t>(int{a} - b)"); return true;
+        case ZYDIS_MNEMONIC_PSUBSW: binary("std::int16_t", "rx::Saturate<int, std::int16_t>(int{a} - b)"); return true;
+        case ZYDIS_MNEMONIC_PADDUSB: binary("std::uint8_t", "rx::Saturate<int, std::uint8_t>(int{a} + b)"); return true;
+        case ZYDIS_MNEMONIC_PADDUSW: binary("std::uint16_t", "rx::Saturate<int, std::uint16_t>(int{a} + b)"); return true;
+        case ZYDIS_MNEMONIC_PSUBUSB: binary("std::uint8_t", "rx::Saturate<int, std::uint8_t>(int{a} - b)"); return true;
+        case ZYDIS_MNEMONIC_PSUBUSW: binary("std::uint16_t", "rx::Saturate<int, std::uint16_t>(int{a} - b)"); return true;
+        case ZYDIS_MNEMONIC_PCMPEQB: binary("std::uint8_t", "a == b ? 0xFF : 0"); return true;
+        case ZYDIS_MNEMONIC_PCMPEQW: binary("std::uint16_t", "a == b ? 0xFFFF : 0"); return true;
+        case ZYDIS_MNEMONIC_PCMPEQD: binary("std::uint32_t", "a == b ? ~0u : 0u"); return true;
+        case ZYDIS_MNEMONIC_PCMPEQQ: binary("std::uint64_t", "a == b ? ~0ull : 0ull"); return true;
+        case ZYDIS_MNEMONIC_PCMPGTB: binary("std::int8_t", "a > b ? -1 : 0"); return true;
+        case ZYDIS_MNEMONIC_PCMPGTW: binary("std::int16_t", "a > b ? -1 : 0"); return true;
+        case ZYDIS_MNEMONIC_PCMPGTD: binary("std::int32_t", "a > b ? -1 : 0"); return true;
+        case ZYDIS_MNEMONIC_PCMPGTQ: binary("std::int64_t", "a > b ? -1 : 0"); return true;
+        case ZYDIS_MNEMONIC_PMULLW: binary("std::uint16_t", "a * b"); return true;
+        case ZYDIS_MNEMONIC_PMULLD: binary("std::uint32_t", "a * b"); return true;
+        case ZYDIS_MNEMONIC_PMULHW: binary("std::int16_t", "(int{a} * b) >> 16"); return true;
+        case ZYDIS_MNEMONIC_PMULHUW: binary("std::uint16_t", "(unsigned{a} * b) >> 16"); return true;
+        case ZYDIS_MNEMONIC_PMULUDQ: assign(std::format("rx::MultiplyUnsignedEven(v{}, {})", d, source(1))); return true;
+        case ZYDIS_MNEMONIC_PMADDWD: assign(std::format("rx::MultiplyAddWords(v{}, {})", d, source(1))); return true;
+        case ZYDIS_MNEMONIC_PSADBW: assign(std::format("rx::SumAbsoluteDifferences<std::uint8_t>(v{}, {})", d, source(1))); return true;
+        case ZYDIS_MNEMONIC_PAVGB: binary("std::uint8_t", "(unsigned{a} + b + 1) >> 1"); return true;
+        case ZYDIS_MNEMONIC_PAVGW: binary("std::uint16_t", "(unsigned{a} + b + 1) >> 1"); return true;
+        case ZYDIS_MNEMONIC_PMINUB: binary("std::uint8_t", "a < b ? a : b"); return true;
+        case ZYDIS_MNEMONIC_PMAXUB: binary("std::uint8_t", "a > b ? a : b"); return true;
+        case ZYDIS_MNEMONIC_PMINSB: binary("std::int8_t", "a < b ? a : b"); return true;
+        case ZYDIS_MNEMONIC_PMAXSB: binary("std::int8_t", "a > b ? a : b"); return true;
+        case ZYDIS_MNEMONIC_PMINUW: binary("std::uint16_t", "a < b ? a : b"); return true;
+        case ZYDIS_MNEMONIC_PMAXUW: binary("std::uint16_t", "a > b ? a : b"); return true;
+        case ZYDIS_MNEMONIC_PMINSW: binary("std::int16_t", "a < b ? a : b"); return true;
+        case ZYDIS_MNEMONIC_PMAXSW: binary("std::int16_t", "a > b ? a : b"); return true;
+        case ZYDIS_MNEMONIC_PMINUD: binary("std::uint32_t", "a < b ? a : b"); return true;
+        case ZYDIS_MNEMONIC_PMAXUD: binary("std::uint32_t", "a > b ? a : b"); return true;
+        case ZYDIS_MNEMONIC_PMINSD: binary("std::int32_t", "a < b ? a : b"); return true;
+        case ZYDIS_MNEMONIC_PMAXSD: binary("std::int32_t", "a > b ? a : b"); return true;
+        case ZYDIS_MNEMONIC_PABSB: unary("std::int8_t", "b < 0 ? -b : b"); return true;
+        case ZYDIS_MNEMONIC_PABSW: unary("std::int16_t", "b < 0 ? -b : b"); return true;
+        case ZYDIS_MNEMONIC_PABSD: unary("std::int32_t", "b < 0 ? static_cast<std::int32_t>(0u - static_cast<std::uint32_t>(b)) : b"); return true;
+        case ZYDIS_MNEMONIC_PHADDW: assign(std::format("rx::HorizontalAdd<std::uint16_t>(v{}, {})", d, source(1))); return true;
+        case ZYDIS_MNEMONIC_PHADDD: assign(std::format("rx::HorizontalAdd<std::uint32_t>(v{}, {})", d, source(1))); return true;
+        case ZYDIS_MNEMONIC_PSLLW: shift("ShiftLeft", "std::uint16_t"); return true;
+        case ZYDIS_MNEMONIC_PSLLD: shift("ShiftLeft", "std::uint32_t"); return true;
+        case ZYDIS_MNEMONIC_PSLLQ: shift("ShiftLeft", "std::uint64_t"); return true;
+        case ZYDIS_MNEMONIC_PSRLW: shift("ShiftRight", "std::uint16_t"); return true;
+        case ZYDIS_MNEMONIC_PSRLD: shift("ShiftRight", "std::uint32_t"); return true;
+        case ZYDIS_MNEMONIC_PSRLQ: shift("ShiftRight", "std::uint64_t"); return true;
+        case ZYDIS_MNEMONIC_PSRAW: shift("ShiftRightArithmetic", "std::uint16_t"); return true;
+        case ZYDIS_MNEMONIC_PSRAD: shift("ShiftRightArithmetic", "std::uint32_t"); return true;
+        case ZYDIS_MNEMONIC_PSLLDQ: assign(std::format("rx::ByteShiftLeft(v{}, {})", d, ImmediateOf(decoded, 1))); return true;
+        case ZYDIS_MNEMONIC_PSRLDQ: assign(std::format("rx::ByteShiftRight(v{}, {})", d, ImmediateOf(decoded, 1))); return true;
+        case ZYDIS_MNEMONIC_PACKSSWB: assign(std::format("rx::Pack<std::int16_t, std::int8_t>(v{}, {})", d, source(1))); return true;
+        case ZYDIS_MNEMONIC_PACKSSDW: assign(std::format("rx::Pack<std::int32_t, std::int16_t>(v{}, {})", d, source(1))); return true;
+        case ZYDIS_MNEMONIC_PACKUSWB: assign(std::format("rx::Pack<std::int16_t, std::uint8_t>(v{}, {})", d, source(1))); return true;
+        case ZYDIS_MNEMONIC_PACKUSDW: assign(std::format("rx::Pack<std::int32_t, std::uint16_t>(v{}, {})", d, source(1))); return true;
+        case ZYDIS_MNEMONIC_PMOVZXBW: assign(std::format("rx::Extend<std::uint8_t, std::uint16_t>({})", source(1))); return true;
+        case ZYDIS_MNEMONIC_PMOVZXBD: assign(std::format("rx::Extend<std::uint8_t, std::uint32_t>({})", source(1))); return true;
+        case ZYDIS_MNEMONIC_PMOVZXBQ: assign(std::format("rx::Extend<std::uint8_t, std::uint64_t>({})", source(1))); return true;
+        case ZYDIS_MNEMONIC_PMOVZXWD: assign(std::format("rx::Extend<std::uint16_t, std::uint32_t>({})", source(1))); return true;
+        case ZYDIS_MNEMONIC_PMOVZXWQ: assign(std::format("rx::Extend<std::uint16_t, std::uint64_t>({})", source(1))); return true;
+        case ZYDIS_MNEMONIC_PMOVZXDQ: assign(std::format("rx::Extend<std::uint32_t, std::uint64_t>({})", source(1))); return true;
+        case ZYDIS_MNEMONIC_PMOVSXBW: assign(std::format("rx::Extend<std::int8_t, std::int16_t>({})", source(1))); return true;
+        case ZYDIS_MNEMONIC_PMOVSXBD: assign(std::format("rx::Extend<std::int8_t, std::int32_t>({})", source(1))); return true;
+        case ZYDIS_MNEMONIC_PMOVSXBQ: assign(std::format("rx::Extend<std::int8_t, std::int64_t>({})", source(1))); return true;
+        case ZYDIS_MNEMONIC_PMOVSXWD: assign(std::format("rx::Extend<std::int16_t, std::int32_t>({})", source(1))); return true;
+        case ZYDIS_MNEMONIC_PMOVSXWQ: assign(std::format("rx::Extend<std::int16_t, std::int64_t>({})", source(1))); return true;
+        case ZYDIS_MNEMONIC_PMOVSXDQ: assign(std::format("rx::Extend<std::int32_t, std::int64_t>({})", source(1))); return true;
+        case ZYDIS_MNEMONIC_PTEST: Line(std::format("rx::TestFlags(flags, v{}, {});", d, source(1))); return true;
+        case ZYDIS_MNEMONIC_BLENDPS: assign(std::format("rx::Blend<std::uint32_t>(v{}, {}, {})", d, source(1), ImmediateOf(decoded, 2))); return true;
+        case ZYDIS_MNEMONIC_BLENDPD: assign(std::format("rx::Blend<std::uint64_t>(v{}, {}, {})", d, source(1), ImmediateOf(decoded, 2))); return true;
+        case ZYDIS_MNEMONIC_PBLENDW: assign(std::format("rx::Blend<std::uint16_t>(v{}, {}, {})", d, source(1), ImmediateOf(decoded, 2))); return true;
+        case ZYDIS_MNEMONIC_BLENDVPS: assign(std::format("rx::BlendVariable<float>(v{}, {}, v0)", d, source(1))); return true;
+        case ZYDIS_MNEMONIC_BLENDVPD: assign(std::format("rx::BlendVariable<double>(v{}, {}, v0)", d, source(1))); return true;
+        case ZYDIS_MNEMONIC_PBLENDVB: assign(std::format("rx::BlendBytes(v{}, {}, v0)", d, source(1))); return true;
+        case ZYDIS_MNEMONIC_INSERTPS:
+            assign(std::format("rx::InsertFloat(v{}, {}, {}, {})", d, source(1), ImmediateOf(decoded, 2), IsMemory(decoded.Op(1)) ? "true" : "false"));
+            return true;
+        case ZYDIS_MNEMONIC_PINSRB:
+        case ZYDIS_MNEMONIC_PINSRW:
+        case ZYDIS_MNEMONIC_PINSRD:
+        case ZYDIS_MNEMONIC_PINSRQ: {
+            const unsigned lane = mnemonic == ZYDIS_MNEMONIC_PINSRB ? 8 : mnemonic == ZYDIS_MNEMONIC_PINSRW ? 16 : mnemonic == ZYDIS_MNEMONIC_PINSRQ ? 64 : 32;
+            Line(std::format("rx::SetLane<{0}>(v{1}, {2}, {3});", Unsigned(lane), d, ImmediateOf(decoded, 2) % (128 / lane), Read(decoded.Op(1), lane)));
+            return true;
+        }
+        default:
+            return false;
         }
     }
 
@@ -743,7 +1054,7 @@ TranslationOutput Translate(const ElfImage& image, const std::vector<ImageSymbol
     std::set<std::uint64_t> starts;
     for (const auto& function : functions) starts.insert(function.address);
     std::ostringstream source;
-    source << "#include \"rx/Arithmetic.hpp\"\n\n";
+    source << "#include \"rx/Vector.hpp\"\n\n";
     source << "extern \"C\" std::uint64_t rx_module_base = 0;\n\n";
     for (const auto& function : functions) source << "static void " << FunctionName(function.address) << "(rx::GuestContext* ctx);\n";
     source << "\n";
