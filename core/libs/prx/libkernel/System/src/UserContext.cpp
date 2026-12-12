@@ -34,6 +34,11 @@ int APS5_VABI swapcontext_nid_postfix(UserUcontext* saved, const UserUcontext* n
 }
 
 }
+
+int SigreturnContext_nid_no_patch(const UserUcontext* context) {
+    static_cast<void>(context);
+    NotImplemented_nid_no_patch(__func__);
+}
 #else
 namespace {
 
