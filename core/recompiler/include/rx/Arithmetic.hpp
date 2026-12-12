@@ -1,0 +1,279 @@
+#ifndef CORE_RECOMPILER_INCLUDE_RX_ARITHMETIC_HPP
+#define CORE_RECOMPILER_INCLUDE_RX_ARITHMETIC_HPP
+
+#include "rx/Runtime.hpp"
+
+#include <cstdint>
+#include <limits>
+#include <type_traits>
+
+namespace rx {
+
+struct Flags {
+    bool cf = false;
+    bool pf = false;
+    bool af = false;
+    bool zf = false;
+    bool sf = false;
+    bool of = false;
+};
+
+template <typename T>
+inline constexpr unsigned Bits = sizeof(T) * 8;
+
+template <typename T>
+[[gnu::always_inline]] inline bool Msb(T value) {
+    return (value >> (Bits<T> - 1)) != 0;
+}
+
+template <typename T>
+[[gnu::always_inline]] inline void ResultFlags(Flags& flags, T result) {
+    flags.zf = result == 0;
+    flags.sf = Msb(result);
+    flags.pf = EvenParity(result);
+}
+
+template <typename T>
+[[gnu::always_inline]] inline T Add(Flags& flags, T left, T right) {
+    const T result = static_cast<T>(left + right);
+    flags.cf = result < left;
+    flags.of = Msb(static_cast<T>((left ^ result) & (right ^ result)));
+    flags.af = ((left ^ right ^ result) & 0x10) != 0;
+    ResultFlags(flags, result);
+    return result;
+}
+
+template <typename T>
+[[gnu::always_inline]] inline T Adc(Flags& flags, T left, T right) {
+    const bool carry = flags.cf;
+    const T partial = static_cast<T>(left + right);
+    const T result = static_cast<T>(partial + (carry ? 1 : 0));
+    flags.cf = partial < left || (carry && result < partial);
+    flags.of = Msb(static_cast<T>((left ^ result) & (right ^ result)));
+    flags.af = ((left ^ right ^ result) & 0x10) != 0;
+    ResultFlags(flags, result);
+    return result;
+}
+
+template <typename T>
+[[gnu::always_inline]] inline T Sub(Flags& flags, T left, T right) {
+    const T result = static_cast<T>(left - right);
+    flags.cf = left < right;
+    flags.of = Msb(static_cast<T>((left ^ right) & (left ^ result)));
+    flags.af = ((left ^ right ^ result) & 0x10) != 0;
+    ResultFlags(flags, result);
+    return result;
+}
+
+template <typename T>
+[[gnu::always_inline]] inline T Sbb(Flags& flags, T left, T right) {
+    const bool borrow = flags.cf;
+    const T result = static_cast<T>(left - right - (borrow ? 1 : 0));
+    flags.cf = borrow ? left <= right : left < right;
+    flags.of = Msb(static_cast<T>((left ^ right) & (left ^ result)));
+    flags.af = ((left ^ right ^ result) & 0x10) != 0;
+    ResultFlags(flags, result);
+    return result;
+}
+
+template <typename T>
+[[gnu::always_inline]] inline T Logic(Flags& flags, T result) {
+    flags.cf = false;
+    flags.of = false;
+    flags.af = false;
+    ResultFlags(flags, result);
+    return result;
+}
+
+template <typename T>
+[[gnu::always_inline]] inline T Inc(Flags& flags, T value) {
+    const T result = static_cast<T>(value + 1);
+    flags.of = result == (T{1} << (Bits<T> - 1));
+    flags.af = (result & 0xF) == 0;
+    ResultFlags(flags, result);
+    return result;
+}
+
+template <typename T>
+[[gnu::always_inline]] inline T Dec(Flags& flags, T value) {
+    const T result = static_cast<T>(value - 1);
+    flags.of = value == (T{1} << (Bits<T> - 1));
+    flags.af = (value & 0xF) == 0;
+    ResultFlags(flags, result);
+    return result;
+}
+
+template <typename T>
+[[gnu::always_inline]] inline T Neg(Flags& flags, T value) {
+    const T result = static_cast<T>(T{0} - value);
+    flags.cf = value != 0;
+    flags.of = value == (T{1} << (Bits<T> - 1));
+    flags.af = (value & 0xF) != 0;
+    ResultFlags(flags, result);
+    return result;
+}
+
+template <typename T>
+[[gnu::always_inline]] inline unsigned ShiftCount(std::uint8_t count) {
+    return count & (Bits<T> == 64 ? 63u : 31u);
+}
+
+template <typename T>
+[[gnu::always_inline]] inline T Shl(Flags& flags, T value, std::uint8_t rawCount) {
+    const unsigned count = ShiftCount<T>(rawCount);
+    if (count == 0) return value;
+    const T result = count >= Bits<T> ? T{0} : static_cast<T>(value << count);
+    flags.cf = count <= Bits<T> ? ((value >> (Bits<T> - count)) & 1) != 0 : false;
+    flags.of = Msb(result) != flags.cf;
+    flags.af = false;
+    ResultFlags(flags, result);
+    return result;
+}
+
+template <typename T>
+[[gnu::always_inline]] inline T Shr(Flags& flags, T value, std::uint8_t rawCount) {
+    const unsigned count = ShiftCount<T>(rawCount);
+    if (count == 0) return value;
+    const T result = count >= Bits<T> ? T{0} : static_cast<T>(value >> count);
+    flags.cf = count <= Bits<T> ? ((value >> (count - 1)) & 1) != 0 : false;
+    flags.of = Msb(value);
+    flags.af = false;
+    ResultFlags(flags, result);
+    return result;
+}
+
+template <typename T>
+[[gnu::always_inline]] inline T Sar(Flags& flags, T value, std::uint8_t rawCount) {
+    using Signed = std::make_signed_t<T>;
+    const unsigned count = ShiftCount<T>(rawCount);
+    if (count == 0) return value;
+    const unsigned effective = count >= Bits<T> ? Bits<T> - 1 : count;
+    const T result = static_cast<T>(static_cast<Signed>(value) >> effective);
+    flags.cf = ((static_cast<Signed>(value) >> (count >= Bits<T> ? Bits<T> - 1 : count - 1)) & 1) != 0;
+    flags.of = false;
+    flags.af = false;
+    ResultFlags(flags, result);
+    return result;
+}
+
+template <typename T>
+[[gnu::always_inline]] inline T Rol(Flags& flags, T value, std::uint8_t rawCount) {
+    const unsigned count = ShiftCount<T>(rawCount);
+    if (count == 0) return value;
+    const unsigned rotate = count % Bits<T>;
+    const T result = rotate == 0 ? value : static_cast<T>((value << rotate) | (value >> (Bits<T> - rotate)));
+    flags.cf = (result & 1) != 0;
+    flags.of = Msb(result) != flags.cf;
+    return result;
+}
+
+template <typename T>
+[[gnu::always_inline]] inline T Ror(Flags& flags, T value, std::uint8_t rawCount) {
+    const unsigned count = ShiftCount<T>(rawCount);
+    if (count == 0) return value;
+    const unsigned rotate = count % Bits<T>;
+    const T result = rotate == 0 ? value : static_cast<T>((value >> rotate) | (value << (Bits<T> - rotate)));
+    flags.cf = Msb(result);
+    flags.of = Msb(result) != (((result >> (Bits<T> - 2)) & 1) != 0);
+    return result;
+}
+
+template <typename T>
+[[gnu::always_inline]] inline T ImulTruncate(Flags& flags, T left, T right) {
+    using Signed = std::make_signed_t<T>;
+    if constexpr (Bits<T> == 64) {
+        const __int128 full = static_cast<__int128>(static_cast<Signed>(left)) * static_cast<Signed>(right);
+        const T result = static_cast<T>(full);
+        flags.cf = flags.of = full != static_cast<__int128>(static_cast<Signed>(result));
+        ResultFlags(flags, result);
+        return result;
+    } else {
+        const std::int64_t full = static_cast<std::int64_t>(static_cast<Signed>(left)) * static_cast<Signed>(right);
+        const T result = static_cast<T>(full);
+        flags.cf = flags.of = full != static_cast<std::int64_t>(static_cast<Signed>(result));
+        ResultFlags(flags, result);
+        return result;
+    }
+}
+
+template <typename T>
+struct WideResult {
+    T low;
+    T high;
+};
+
+template <typename T>
+[[gnu::always_inline]] inline WideResult<T> Mul(Flags& flags, T left, T right) {
+    if constexpr (Bits<T> == 64) {
+        const unsigned __int128 full = static_cast<unsigned __int128>(left) * right;
+        const WideResult<T> result{static_cast<T>(full), static_cast<T>(full >> 64)};
+        flags.cf = flags.of = result.high != 0;
+        ResultFlags(flags, result.low);
+        return result;
+    } else {
+        const std::uint64_t full = static_cast<std::uint64_t>(left) * right;
+        const WideResult<T> result{static_cast<T>(full), static_cast<T>(full >> Bits<T>)};
+        flags.cf = flags.of = result.high != 0;
+        ResultFlags(flags, result.low);
+        return result;
+    }
+}
+
+template <typename T>
+[[gnu::always_inline]] inline WideResult<T> Imul(Flags& flags, T left, T right) {
+    using Signed = std::make_signed_t<T>;
+    if constexpr (Bits<T> == 64) {
+        const __int128 full = static_cast<__int128>(static_cast<Signed>(left)) * static_cast<Signed>(right);
+        const WideResult<T> result{static_cast<T>(full), static_cast<T>(static_cast<unsigned __int128>(full) >> 64)};
+        flags.cf = flags.of = full != static_cast<__int128>(static_cast<Signed>(result.low));
+        ResultFlags(flags, result.low);
+        return result;
+    } else {
+        const std::int64_t full = static_cast<std::int64_t>(static_cast<Signed>(left)) * static_cast<Signed>(right);
+        const WideResult<T> result{static_cast<T>(full), static_cast<T>(static_cast<std::uint64_t>(full) >> Bits<T>)};
+        flags.cf = flags.of = full != static_cast<std::int64_t>(static_cast<Signed>(result.low));
+        ResultFlags(flags, result.low);
+        return result;
+    }
+}
+
+template <typename T>
+[[gnu::always_inline]] inline WideResult<T> Div(GuestContext* context, std::uint64_t address, T high, T low, T divisor) {
+    if (divisor == 0) DivideError(context, address);
+    if constexpr (Bits<T> == 64) {
+        const unsigned __int128 dividend = (static_cast<unsigned __int128>(high) << 64) | low;
+        const unsigned __int128 quotient = dividend / divisor;
+        if ((quotient >> 64) != 0) DivideError(context, address);
+        return {static_cast<T>(quotient), static_cast<T>(dividend % divisor)};
+    } else {
+        const std::uint64_t dividend = (static_cast<std::uint64_t>(high) << Bits<T>) | low;
+        const std::uint64_t quotient = dividend / divisor;
+        if ((quotient >> Bits<T>) != 0) DivideError(context, address);
+        return {static_cast<T>(quotient), static_cast<T>(dividend % divisor)};
+    }
+}
+
+template <typename T>
+[[gnu::always_inline]] inline WideResult<T> Idiv(GuestContext* context, std::uint64_t address, T high, T low, T divisor) {
+    using Signed = std::make_signed_t<T>;
+    if (divisor == 0) DivideError(context, address);
+    if constexpr (Bits<T> == 64) {
+        const __int128 dividend = static_cast<__int128>((static_cast<unsigned __int128>(high) << 64) | low);
+        const __int128 signedDivisor = static_cast<Signed>(divisor);
+        if (dividend == (static_cast<__int128>(1) << 127) && signedDivisor == -1) DivideError(context, address);
+        const __int128 quotient = dividend / signedDivisor;
+        if (quotient > std::numeric_limits<Signed>::max() || quotient < std::numeric_limits<Signed>::min()) DivideError(context, address);
+        return {static_cast<T>(quotient), static_cast<T>(dividend % signedDivisor)};
+    } else {
+        const std::int64_t dividend = static_cast<std::int64_t>((static_cast<std::uint64_t>(high) << Bits<T>) | low);
+        const std::int64_t signedDivisor = static_cast<Signed>(divisor);
+        if (Bits<T> == 32 && dividend == std::numeric_limits<std::int64_t>::min() && signedDivisor == -1) DivideError(context, address);
+        const std::int64_t quotient = dividend / signedDivisor;
+        if (quotient > std::numeric_limits<Signed>::max() || quotient < std::numeric_limits<Signed>::min()) DivideError(context, address);
+        return {static_cast<T>(quotient), static_cast<T>(dividend % signedDivisor)};
+    }
+}
+
+}
+
+#endif

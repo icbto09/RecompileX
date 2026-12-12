@@ -3,7 +3,7 @@
 RecompileX is a fork of AnyPS5 that aims to run PS5 games natively on an iPhone. AnyPS5 already turns a PS5 executable into a native program that links against reimplemented system libraries. On a PC or an Intel Mac the game's code stays x86-64 and runs directly on the CPU. An iPhone has an ARM64 CPU and allows no just-in-time translation without a debugger attached, so the port needs three things:
 
 1. **The system libraries built for iOS ARM64.** This is the first stage and needs no game files.
-2. **A static recompiler** that turns the game's x86-64 code into ARM64 when it is converted, and small bridges where recompiled code calls a library, since the two follow different calling conventions (System V x86-64 and AAPCS64).
+2. **A static recompiler** that turns the game's x86-64 code into ARM64 when it is converted, and small bridges where recompiled code calls a library, since the two follow different calling conventions (System V x86-64 and AAPCS64). How it works and where it stands: [RECOMPILER](RECOMPILER.md).
 3. **An iOS app** that holds the recompiled game and the libraries, with the game's data imported on the device.
 
 ## Stage 1: the libraries
