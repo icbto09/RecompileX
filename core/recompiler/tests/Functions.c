@@ -223,3 +223,72 @@ TEST uint64_t rx_double_shift(uint64_t a, uint64_t b, uint64_t c) {
     result += wide ^ ((uint64_t)(carry | (sign << 1)) << 24);
     return result;
 }
+
+TEST uint64_t rx_strings(uint64_t a, uint64_t b, uint64_t c) {
+    uint8_t* buffer = (uint8_t*)a;
+    uint64_t result = 0;
+    uint64_t count = 16 + (b % 64);
+    uint8_t* destination = buffer + 512;
+    const uint8_t* source = buffer;
+    __asm__ volatile("rep movsb" : "+D"(destination), "+S"(source), "+c"(count) : : "memory");
+    result ^= (uint64_t)(destination - buffer) + count;
+    count = 8 + (c % 16);
+    destination = buffer + 1024 + 3;
+    source = buffer + 1024;
+    __asm__ volatile("rep movsb" : "+D"(destination), "+S"(source), "+c"(count) : : "memory");
+    count = 5 + (b % 7);
+    uint64_t* quadDestination = (uint64_t*)(buffer + 2048);
+    const uint64_t* quadSource = (const uint64_t*)(buffer + 64);
+    __asm__ volatile("rep movsq" : "+D"(quadDestination), "+S"(quadSource), "+c"(count) : : "memory");
+    count = 3 + (c % 9);
+    uint32_t* wordDestination = (uint32_t*)(buffer + 3000);
+    __asm__ volatile("rep stosl" : "+D"(wordDestination), "+c"(count) : "a"((uint32_t)b) : "memory");
+    count = 10 + (b % 5);
+    destination = buffer + 3500;
+    __asm__ volatile("rep stosb" : "+D"(destination), "+c"(count) : "a"((uint8_t)c) : "memory");
+    buffer[4000 + (c % 40)] = 0;
+    for (int index = 0; index < 40; ++index) if (buffer[4000 + index] == 0 && index != (int)(c % 40)) buffer[4000 + index] = 1;
+    count = ~0ull;
+    destination = buffer + 4000;
+    char zero;
+    __asm__ volatile("repne scasb" : "+D"(destination), "+c"(count), "=@ccz"(zero) : "a"(0) : "memory", "cc");
+    result += (uint64_t)(destination - buffer) * 3 + ~count + zero;
+    for (int index = 0; index < 32; ++index) buffer[5000 + index] = buffer[5100 + index];
+    buffer[5000 + (b % 32)] ^= (uint8_t)(1 + (c & 1));
+    count = 32;
+    destination = buffer + 5000;
+    source = buffer + 5100;
+    char below;
+    __asm__ volatile("repe cmpsb" : "+D"(destination), "+S"(source), "+c"(count), "=@ccz"(zero), "=@ccb"(below) : : "memory", "cc");
+    result ^= (count << 8) ^ ((uint64_t)zero << 20) ^ ((uint64_t)below << 21) ^ (uint64_t)(destination - buffer);
+    count = 0;
+    destination = buffer + 6000;
+    source = buffer + 6100;
+    __asm__ volatile("cmp %4, %4\n\trepe cmpsq" : "+D"(destination), "+S"(source), "+c"(count), "=@ccz"(zero) : "r"(a) : "memory", "cc");
+    result += zero;
+    source = buffer + 7000;
+    uint64_t loaded;
+    __asm__ volatile("lodsq\n\tlodsw" : "+S"(source), "=a"(loaded) : : "memory");
+    result ^= loaded ^ (uint64_t)(source - buffer);
+    destination = buffer + 7100;
+    __asm__ volatile("stosw\n\tmovsl" : "+D"(destination), "+S"(source) : "a"((uint16_t)c) : "memory");
+    uint64_t checksum = 0;
+    for (int index = 0; index < 8192; ++index) checksum = checksum * 131 + buffer[index];
+    return result ^ checksum;
+}
+
+TEST uint64_t rx_struct_copies(uint64_t a, uint64_t b, uint64_t c) {
+    struct Block {
+        uint64_t values[24];
+    };
+    struct Block* blocks = (struct Block*)a;
+    struct Block copy = blocks[b % 8];
+    copy.values[c % 24] ^= c;
+    blocks[(b + 1) % 8] = copy;
+    struct Block cleared = {0};
+    cleared.values[3] = b;
+    blocks[(c + 2) % 8] = cleared;
+    uint64_t sum = 0;
+    for (int index = 0; index < 24; ++index) sum = sum * 3 + blocks[(b + 1) % 8].values[index] + blocks[(c + 2) % 8].values[index];
+    return sum;
+}

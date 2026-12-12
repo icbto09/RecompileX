@@ -93,6 +93,7 @@ template <typename T>
 [[noreturn]] void Unimplemented(GuestContext* context, std::uint64_t address, const char* instruction);
 [[noreturn]] void DivideError(GuestContext* context, std::uint64_t address);
 [[noreturn]] void UnknownTarget(GuestContext* context, std::uint64_t address, std::uint64_t target);
+GuestFunction HostLookup(std::uint64_t address);
 
 }
 
@@ -102,7 +103,8 @@ extern "C" rx::GuestFunction rx_lookup(std::uint64_t address);
 namespace rx {
 
 [[gnu::always_inline]] inline void Dispatch(GuestContext* context, std::uint64_t source, std::uint64_t target) {
-    const GuestFunction function = rx_lookup(target);
+    GuestFunction function = rx_lookup(target);
+    if (function == nullptr) function = HostLookup(target);
     if (function == nullptr) UnknownTarget(context, source, target);
     function(context);
 }

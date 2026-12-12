@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <bit>
 #include <format>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -212,6 +213,10 @@ private:
                 }
             }
             const auto mnemonic = decoded.instruction.mnemonic;
+            if (StringWidth(decoded) != 0) {
+                for (const int index : {0, 1, 6, 7}) usedGpr_ |= 1u << index;
+                for (const int index : {0, 1, 6, 7}) writtenGpr_ |= 1u << index;
+            }
             if (mnemonic == ZYDIS_MNEMONIC_VZEROUPPER || mnemonic == ZYDIS_MNEMONIC_VZEROALL) {
                 usedUpper_ = writtenUpper_ = 0xFFFF;
                 if (mnemonic == ZYDIS_MNEMONIC_VZEROALL) usedVector_ = writtenVector_ = 0xFFFF;
@@ -377,11 +382,42 @@ private:
         return true;
     }
 
+    std::optional<std::uint64_t> PltSlot(std::uint64_t target) const {
+        if (!image_.IsExecutable(target)) return std::nullopt;
+        const auto bytes = image_.Bytes(target, 32);
+        ZydisDecoder decoder;
+        ZydisDecoderInit(&decoder, ZYDIS_MACHINE_MODE_LONG_64, ZYDIS_STACK_WIDTH_64);
+        Decoded decoded;
+        std::uint64_t offset = 0;
+        for (int step = 0; step < 2; ++step) {
+            if (ZYAN_FAILED(ZydisDecoderDecodeFull(&decoder, bytes.data() + offset, bytes.size() - offset, &decoded.instruction, decoded.operands))) return std::nullopt;
+            decoded.address = target + offset;
+            if (decoded.instruction.mnemonic == ZYDIS_MNEMONIC_ENDBR64 && step == 0) {
+                offset += decoded.instruction.length;
+                continue;
+            }
+            const auto& operand = decoded.Op(0);
+            if (decoded.instruction.mnemonic != ZYDIS_MNEMONIC_JMP || operand.type != ZYDIS_OPERAND_TYPE_MEMORY || operand.mem.base != ZYDIS_REGISTER_RIP ||
+                operand.mem.index != ZYDIS_REGISTER_NONE) {
+                return std::nullopt;
+            }
+            return decoded.Next() + static_cast<std::uint64_t>(operand.mem.disp.value);
+        }
+        return std::nullopt;
+    }
+
+    std::string TargetOf(std::uint64_t target) const {
+        if (const auto slot = PltSlot(target)) return std::format("rx::Load<std::uint64_t>(rx_module_base + {})", Literal(*slot));
+        return "rx_module_base + " + Literal(target);
+    }
+
     void EmitTransfer(std::uint64_t source, std::uint64_t target) {
         if (labels_.contains(target)) {
             Line("goto " + LabelName(target) + ";");
         } else if (starts_.contains(target)) {
             Line(std::format("{}{}(ctx); return;", SyncOut(), FunctionName(target)));
+        } else if (PltSlot(target)) {
+            Line(std::format("{}rx::Dispatch(ctx, rx_module_base + {}, {}); return;", SyncOut(), Literal(source), TargetOf(target)));
         } else {
             Line(std::format("{}rx::Dispatch(ctx, rx_module_base + {}, rx_module_base + {}); return;", SyncOut(), Literal(source), Literal(target)));
         }
@@ -397,7 +433,7 @@ private:
             if (starts_.contains(target)) {
                 Line(std::format("{}{}(ctx); {}", SyncOut(), FunctionName(target), SyncIn()));
             } else {
-                Line(std::format("{}rx::Dispatch(ctx, {}, rx_module_base + {}); {}", SyncOut(), Address(decoded), Literal(target), SyncIn()));
+                Line(std::format("{}rx::Dispatch(ctx, {}, {}); {}", SyncOut(), Address(decoded), TargetOf(target), SyncIn()));
             }
             return;
         }
@@ -527,6 +563,52 @@ private:
         }
         Line(std::format("{{ const auto result = rx::{}<{}>(ctx, {}, static_cast<{}>(r2), static_cast<{}>(r0), {}); {} {} }}", helper, type, Address(decoded),
             type, type, Read(decoded.Op(0), bits), WriteGpr(RegisterOf(0, bits), "result.low"), WriteGpr(RegisterOf(2, bits), "result.high")));
+    }
+
+    static unsigned StringWidth(const Decoded& decoded) {
+        if (decoded.instruction.encoding != ZYDIS_INSTRUCTION_ENCODING_LEGACY) return 0;
+        for (unsigned index = 0; index < decoded.Visible(); ++index) {
+            if (IsVector(decoded.Op(index))) return 0;
+        }
+        switch (decoded.instruction.mnemonic) {
+        case ZYDIS_MNEMONIC_MOVSB: case ZYDIS_MNEMONIC_STOSB: case ZYDIS_MNEMONIC_LODSB: case ZYDIS_MNEMONIC_CMPSB: case ZYDIS_MNEMONIC_SCASB: return 8;
+        case ZYDIS_MNEMONIC_MOVSW: case ZYDIS_MNEMONIC_STOSW: case ZYDIS_MNEMONIC_LODSW: case ZYDIS_MNEMONIC_CMPSW: case ZYDIS_MNEMONIC_SCASW: return 16;
+        case ZYDIS_MNEMONIC_MOVSD: case ZYDIS_MNEMONIC_STOSD: case ZYDIS_MNEMONIC_LODSD: case ZYDIS_MNEMONIC_CMPSD: case ZYDIS_MNEMONIC_SCASD: return 32;
+        case ZYDIS_MNEMONIC_MOVSQ: case ZYDIS_MNEMONIC_STOSQ: case ZYDIS_MNEMONIC_LODSQ: case ZYDIS_MNEMONIC_CMPSQ: case ZYDIS_MNEMONIC_SCASQ: return 64;
+        default: return 0;
+        }
+    }
+
+    bool EmitString(const Decoded& decoded) {
+        const unsigned w = StringWidth(decoded);
+        if (w == 0) return false;
+        const std::string type = Unsigned(w);
+        const auto attributes = decoded.instruction.attributes;
+        const bool repeat = (attributes & (ZYDIS_ATTRIB_HAS_REP | ZYDIS_ATTRIB_HAS_REPE | ZYDIS_ATTRIB_HAS_REPNE)) != 0;
+        const bool whileEqual = (attributes & ZYDIS_ATTRIB_HAS_REPNE) == 0;
+        const std::string accumulator = std::format("static_cast<{}>(r0)", type);
+        const std::string count = repeat ? "r1" : "single";
+        const std::string prefix = repeat ? "" : "std::uint64_t single = 1; ";
+        switch (decoded.instruction.mnemonic) {
+        case ZYDIS_MNEMONIC_MOVSB: case ZYDIS_MNEMONIC_MOVSW: case ZYDIS_MNEMONIC_MOVSD: case ZYDIS_MNEMONIC_MOVSQ:
+            Line(std::format("{{ {}rx::RepeatMove<{}>(r7, r6, {}); }}", prefix, type, count));
+            return true;
+        case ZYDIS_MNEMONIC_STOSB: case ZYDIS_MNEMONIC_STOSW: case ZYDIS_MNEMONIC_STOSD: case ZYDIS_MNEMONIC_STOSQ:
+            Line(std::format("{{ {}rx::RepeatStore<{}>(r7, {}, {}); }}", prefix, type, count, accumulator));
+            return true;
+        case ZYDIS_MNEMONIC_CMPSB: case ZYDIS_MNEMONIC_CMPSW: case ZYDIS_MNEMONIC_CMPSD: case ZYDIS_MNEMONIC_CMPSQ:
+            Line(std::format("{{ {}rx::RepeatCompare<{}>(flags, r7, r6, {}, {}); }}", prefix, type, count, whileEqual ? "true" : "false"));
+            return true;
+        case ZYDIS_MNEMONIC_SCASB: case ZYDIS_MNEMONIC_SCASW: case ZYDIS_MNEMONIC_SCASD: case ZYDIS_MNEMONIC_SCASQ:
+            Line(std::format("{{ {}rx::RepeatScan<{}>(flags, r7, {}, {}, {}); }}", prefix, type, count, accumulator, whileEqual ? "true" : "false"));
+            return true;
+        case ZYDIS_MNEMONIC_LODSB: case ZYDIS_MNEMONIC_LODSW: case ZYDIS_MNEMONIC_LODSD: case ZYDIS_MNEMONIC_LODSQ:
+            if (repeat) return false;
+            Line(std::format("{{ const {0} value = rx::Load<{0}>(r6); r6 += {1}; {2} }}", type, w / 8, WriteGpr(w == 8 ? ZYDIS_REGISTER_AL : RegisterOf(0, w), "value")));
+            return true;
+        default:
+            return false;
+        }
     }
 
     static bool IsAtomic(const Decoded& decoded) {
@@ -677,6 +759,8 @@ private:
         }
         if (vex) {
             if (!EmitAvx(decoded)) Unsupported(decoded);
+        } else if (StringWidth(decoded) != 0) {
+            if (!EmitString(decoded)) Unsupported(decoded, "string");
         } else if (IsAtomic(decoded)) {
             if (!EmitAtomic(decoded)) Unsupported(decoded, "lock");
         } else {
@@ -779,7 +863,7 @@ private:
         case ZYDIS_MNEMONIC_DIV: EmitDivide(decoded, false); return;
         case ZYDIS_MNEMONIC_IDIV: EmitDivide(decoded, true); return;
         case ZYDIS_MNEMONIC_PUSH:
-            if (width != 64) {
+            if (decoded.instruction.operand_width != 64) {
                 Unsupported(decoded, "width");
                 return;
             }

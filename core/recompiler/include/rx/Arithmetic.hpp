@@ -4,6 +4,7 @@
 #include "rx/Runtime.hpp"
 
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <type_traits>
 
@@ -346,6 +347,60 @@ template <typename T>
     count &= bits - 1;
     if (count == 0) return value;
     return static_cast<T>((value >> count) | (value << (bits - count)));
+}
+
+template <typename T>
+[[gnu::always_inline]] inline void RepeatMove(std::uint64_t& destination, std::uint64_t& source, std::uint64_t& count) {
+    const std::uint64_t bytes = count * sizeof(T);
+    if (count != 0 && (destination <= source || destination >= source + bytes)) {
+        std::memmove(reinterpret_cast<void*>(destination), reinterpret_cast<const void*>(source), bytes);
+        destination += bytes;
+        source += bytes;
+        count = 0;
+        return;
+    }
+    while (count != 0) {
+        Store<T>(destination, Load<T>(source));
+        destination += sizeof(T);
+        source += sizeof(T);
+        --count;
+    }
+}
+
+template <typename T>
+[[gnu::always_inline]] inline void RepeatStore(std::uint64_t& destination, std::uint64_t& count, T value) {
+    if constexpr (sizeof(T) == 1) {
+        std::memset(reinterpret_cast<void*>(destination), value, count);
+        destination += count;
+        count = 0;
+    } else {
+        while (count != 0) {
+            Store<T>(destination, value);
+            destination += sizeof(T);
+            --count;
+        }
+    }
+}
+
+template <typename T>
+[[gnu::always_inline]] inline void RepeatCompare(Flags& flags, std::uint64_t& destination, std::uint64_t& source, std::uint64_t& count, bool whileEqual) {
+    while (count != 0) {
+        Sub<T>(flags, Load<T>(source), Load<T>(destination));
+        destination += sizeof(T);
+        source += sizeof(T);
+        --count;
+        if (flags.zf != whileEqual) break;
+    }
+}
+
+template <typename T>
+[[gnu::always_inline]] inline void RepeatScan(Flags& flags, std::uint64_t& destination, std::uint64_t& count, T value, bool whileEqual) {
+    while (count != 0) {
+        Sub<T>(flags, value, Load<T>(destination));
+        destination += sizeof(T);
+        --count;
+        if (flags.zf != whileEqual) break;
+    }
 }
 
 }

@@ -27,11 +27,31 @@ A guest `call` pushes the real return address on the guest stack, as the CPU wou
 
 Around a call, `rx` relies on the System V calling convention: it writes back every register the caller changed, and afterwards reloads only the registers a callee may change (`rax`, `rcx`, `rdx`, `rsi`, `rdi`, `r8`–`r11`, `rsp`, `xmm0`, `xmm1`). Code that breaks the convention needs a full reload; there is no switch for that yet.
 
+A call or jump to a PLT stub (`jmp [rip + slot]`, with or without `endbr64`) becomes a dispatch through the GOT slot the stub reads, so imported functions are reached the way the loader bound them.
+
 A jump to another function's start becomes a tail call. A jump or call to an address that is not known when converting goes through `rx_lookup`, a sorted table of every translated function. Inside a function with an indirect jump (a `switch` compiled to a jump table) every instruction gets a label and the jump becomes a C++ `switch` on the target.
 
 ### Memory
 
 Guest addresses are host addresses: the game's data is mapped at its load address in the app, and recompiled code reads and writes it directly. Addresses relative to `rip` become `rx_module_base + <offset>`. Pointers can therefore pass between the game and the native libraries unchanged, as they do on PC.
+
+### Calls into native libraries
+
+The game's imports are bound to native functions: on iOS, AnyPS5's libraries compiled for ARM64. A guest call to such an address cannot simply jump there, because the game passes arguments by the x86-64 System V convention (`rdi`, `rsi`, `rdx`, `rcx`, `r8`, `r9`, `xmm0`–`xmm7`, then the stack) and the library expects ARM64's AAPCS64. `rx::Dispatch` first looks the target up among the translated functions, then in a table of host functions (`rx::RegisterHost`), and calls the bridge it finds there.
+
+A bridge is generated at compile time from the library function's own declaration: `rx::RegisterBridge<&sceAudioOutOpen>()` instantiates `rx::Bridge<&sceAudioOutOpen>` (`include/rx/Bridge.hpp`), which deduces the parameter types and reads each argument from the guest context the way System V places it:
+
+- integers, enums, pointers and `bool` from the next integer register, then 8-byte stack slots above the return address;
+- `float` and `double` from the next `xmm` register, then the stack;
+- `long double` (80-bit x87 on the PS5) from a 16-byte stack slot, converted to the host's `long double` (which is `double` on Apple ARM64, the agreed precision for now);
+- structs up to 16 bytes from one or two registers by their System V class, which `rx::GuestAggregate<T>` declares (integer by default; a struct of floats is specialized as SSE). If the registers run out the whole struct goes on the stack, as System V requires;
+- larger structs from the stack, and a large struct result through the hidden pointer in `rdi`.
+
+It then calls the function as an ordinary C++ call, so the ARM64 compiler applies AAPCS64 itself, writes the result to `rax`/`rdx` or `xmm0`/`xmm1`, and pops the return address like a guest `ret`. Nothing in a bridge depends on the host architecture.
+
+A parameter of function-pointer type is a callback: the library will call it later as a native function, for example a thread entry or a sort comparator. When the value is a guest function, the bridge replaces it with a thunk from `rx::CallbackPool<Signature>`, a pool of 64 functions per signature compiled ahead of time (iOS allows no generated code). The thunk places its arguments by System V on the guest stack and registers of the calling thread's guest context (`rx::CallGuest`), runs the translated function and returns its result. A guest that later calls the thunk's address reaches its own function directly. A host function pointer passed by the guest stays as it is, and a host function pointer returned to the guest is called through its bridge. Callbacks stored inside structs are not converted automatically; the library converts them with `rx::GuestCallable<T>`. A thread the library creates gets a guest context and a 1 MiB guest stack the first time it calls into the game.
+
+Variadic functions take a System V `va_list` (`rx::GuestVaList`, 24 bytes, read with `rx::GuestVaReader`). `rx::RegisterVariadicBridge<&vfunction>(address of function)` binds a variadic export such as `printf` to its `va_list` counterpart: the bridge reads the fixed arguments, saves the six integer and eight vector argument registers and starts the list after the fixed ones, exactly as `va_start` in the guest would. A `va_list` the guest builds and passes itself (`vprintf`) arrives as a pointer to that same structure.
 
 ### Memory ordering and atomics
 
@@ -48,7 +68,7 @@ Built with `-mcpu=apple-a12` or newer, the iOS target for iOS 18, clang turns al
 
 ### What is translated so far
 
-Integer moves (`mov`, `movzx`, `movsx`, `movsxd`, `lea`, `xchg`, `bswap`, `cbw` … `cqo`), arithmetic and logic with their flags (`add`, `adc`, `sub`, `sbb`, `cmp`, `and`, `or`, `xor`, `test`, `not`, `neg`, `inc`, `dec`), shifts and rotates, all multiplies and divides (a divide by zero raises the guest's divide error instead of returning ARM's 0), `shld`, `shrd`, `clc`, `stc`, `cmc`, `push`, `pop`, `leave`, `call`, `ret`, `jmp`, every `jcc`, `setcc` and `cmovcc`, `bt`, `bts`, `btr`, `btc`, `bsf`, `bsr`, `tzcnt`, `lzcnt` and `popcnt`.
+Integer moves (`mov`, `movzx`, `movsx`, `movsxd`, `lea`, `xchg`, `bswap`, `cbw` … `cqo`), arithmetic and logic with their flags (`add`, `adc`, `sub`, `sbb`, `cmp`, `and`, `or`, `xor`, `test`, `not`, `neg`, `inc`, `dec`), shifts and rotates, all multiplies and divides (a divide by zero raises the guest's divide error instead of returning ARM's 0), `shld`, `shrd`, `clc`, `stc`, `cmc`, the string instructions (`movs`, `stos`, `lods`, `cmps`, `scas` in every width, with `rep`, `repe` and `repne`; an overlapping forward copy is done element by element as on the CPU, any other copy with `memmove`), `push`, `pop`, `leave`, `call`, `ret`, `jmp`, every `jcc`, `setcc` and `cmovcc`, `bt`, `bts`, `btr`, `btc`, `bsf`, `bsr`, `tzcnt`, `lzcnt` and `popcnt`.
 
 SSE through SSE4.2 in its legacy (non-VEX) encoding, with the helpers in `include/rx/Vector.hpp`:
 
@@ -83,6 +103,7 @@ Three sets of C functions cover the translated instructions:
 - `tests/Functions.c`: arithmetic in every width, loops, signed and unsigned division, 128-bit products and sums, shifts, a `switch` compiled to a jump table, recursion, calls, comparisons, bit scans, arrays, structs, strings and a linked list;
 - `tests/Floats.c`: float and double arithmetic, every comparison including NaN, conversions both ways, `min` and `max` with NaN and signed zeros, square roots, polynomials and rounding;
 - `tests/Vectors.c`: loops that the compiler vectorizes (`-O3 -ftree-vectorize -msse4.2`) over floats, doubles and 8-, 16- and 32-bit integers, with saturation, averages, conversions, widening sums and reversed copies;
+- `tests/Bridges.c`, with the native side in `tests/BridgeHost.cpp`: the guest library calls functions of the test program through its PLT, with eight integer arguments, thirteen mixed integer and floating-point arguments, structs of every System V class by value and as results, a large struct through the hidden pointer, callbacks (an insertion sort calling a guest comparator, a callback with nine arguments, a callback that takes and returns structs), guest-to-host-to-guest-to-host nesting, host function pointers passed and returned, variadic calls with arguments in registers and on the stack, and a `va_list` built by the guest. Swapping two argument registers or dropping the return-address slot in the bridges makes the test fail;
 - `tests/Atomics.c`: every atomic builtin in every width, compare-and-swap that succeeds and fails, `cmpxchg16b`, fences, and inline assembly for the locked forms compilers rarely emit (`lock inc`, `neg`, `not`, `adc`, `sbb`, `xadd`, `bts`, `cmpxchg8b`, a split lock). `rx_atomic_threads` runs on four threads at once, natively and then recompiled, incrementing shared counters with locked instructions, compare-and-swap loops and a 128-bit compare-and-swap, and updating plain data under a spinlock released with an ordinary store. The final memory must match. With the atomics replaced by plain read-modify-write, the test fails at the first counter;
 - `tests/Avx.c`: the same kinds of loops vectorized for AVX2, plus functions written with intrinsics so that each cross-half permute, broadcast, insert, extract, variable shift, masked load and store, FMA form, F16C conversion and BMI instruction runs at least once.
 
@@ -94,11 +115,12 @@ cmake --build build-rx
 ctest --test-dir build-rx
 ```
 
-All 53 functions match in every run with the test libraries built at each of `-O0`, `-O1`, `-O2`, `-O3` and `-Os`, with `-msse2`, with `-msse4.2`, and with `-mavx2 -mfma -mf16c -mbmi2`. The last makes the compiler use the VEX forms for all the integer, float and SSE tests too, so each instruction is checked in both encodings. The generated C++ also compiles for ARM64 (`clang --target=aarch64`). (With only SSE2, `floor`, `ceil` and `nearbyint` become calls into libm, which needs the library bridges in step 3, so `rx_f_round` runs only with SSE4.1 or later.) Measured on x86-64, a loop with no calls runs at about native speed (1.0–1.1× native time), and a recursive function takes about 5× native time, because of the register writes and reloads at every call.
+All 62 functions match in every run with the test libraries built at each of `-O0`, `-O1`, `-O2`, `-O3` and `-Os`, with `-msse2`, with `-msse4.2`, and with `-mavx2 -mfma -mf16c -mbmi2`. The last makes the compiler use the VEX forms for all the integer, float and SSE tests too, so each instruction is checked in both encodings. The generated C++ also compiles for ARM64 (`clang --target=aarch64`). (With only SSE2, `floor`, `ceil` and `nearbyint` become calls into libm, which needs the library bridges in step 3, so `rx_f_round` runs only with SSE4.1 or later.) Measured on x86-64, a loop with no calls runs at about native speed (1.0–1.1× native time), and a recursive function takes about 5× native time, because of the register writes and reloads at every call.
 
 ## Next
 
-1. **Calls into the system libraries**: a bridge per library export that reads its arguments from the guest context (System V x86-64) and calls the native ARM64 function (AAPCS64), and the reverse for callbacks.
-2. **Faster calls**: pass the argument and return registers in host registers instead of through the context.
-3. **Relinked PS5 executables as input**: the relinker's output in place of a test ELF, functions from `.eh_frame`, and a report of what Dreaming Sarah needs.
-4. **The remaining vector gaps**, when a game needs them: gathers, MXCSR rounding modes and flush-to-zero, and the SSE4.2 string instructions.
+1. **Bridges for AnyPS5's libraries**: generate the `RegisterBridge` lists from the libraries' `APS5_VABI` declarations, give the variadic exports their `va_list` counterparts, and port libc and libkernel (guest CPU state, TLS through `fsBase`, fibers, exceptions) onto the guest context.
+2. **x87**: translate the x87 instructions that `long double` code uses, as `double`.
+3. **Faster calls**: pass the argument and return registers in host registers instead of through the context.
+4. **Relinked PS5 executables as input**: the relinker's output in place of a test ELF, functions from `.eh_frame`, and a report of what Dreaming Sarah needs.
+5. **The remaining vector gaps**, when a game needs them: gathers, MXCSR rounding modes and flush-to-zero, and the SSE4.2 string instructions.

@@ -20,7 +20,7 @@ if(NOT TARGET Zydis)
     add_subdirectory(${rxRoot}/3rdparty/zydis ${CMAKE_BINARY_DIR}/3rdparty/zydis EXCLUDE_FROM_ALL)
 endif()
 
-add_library(rx_runtime STATIC src/RuntimeSupport.cpp)
+add_library(rx_runtime STATIC src/RuntimeSupport.cpp src/Bridge.cpp)
 target_include_directories(rx_runtime PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_features(rx_runtime PUBLIC cxx_std_20)
 target_compile_options(rx_runtime INTERFACE $<$<COMPILE_LANGUAGE:CXX>:-ffp-contract=off>)
@@ -37,7 +37,7 @@ if(rxStandalone)
 endif()
 
 function(rx_differential_test name source)
-    cmake_parse_arguments(PARSE_ARGV 2 test "" "" "OPTIONS;CASES")
+    cmake_parse_arguments(PARSE_ARGV 2 test "" "HOST" "OPTIONS;CASES")
     add_library(rx_${name}_functions SHARED tests/${source})
     target_compile_options(rx_${name}_functions PRIVATE -fno-inline -fno-semantic-interposition -fno-tree-loop-distribute-patterns -fno-builtin
         -fno-stack-protector -fcf-protection=none -fno-omit-frame-pointer ${test_OPTIONS})
@@ -49,6 +49,10 @@ function(rx_differential_test name source)
         COMMENT "Recompiling the x86-64 ${name} test functions"
         VERBATIM)
     add_executable(rx_${name}_differential tests/Differential.cpp ${generated})
+    if(test_HOST)
+        target_sources(rx_${name}_differential PRIVATE tests/${test_HOST})
+        set_target_properties(rx_${name}_differential PROPERTIES ENABLE_EXPORTS ON)
+    endif()
     target_link_libraries(rx_${name}_differential PRIVATE rx_runtime Threads::Threads ${CMAKE_DL_LIBS})
     set_source_files_properties(${generated} PROPERTIES COMPILE_OPTIONS "-O2;-w;-mcx16")
     add_dependencies(rx_${name}_differential rx_${name}_functions)
@@ -61,7 +65,7 @@ if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING AND CMAKE_SYSTEM_PROCESSOR MATCHES
     rx_differential_test(integer Functions.c
         OPTIONS -O2 -fno-tree-vectorize
         CASES rx_arithmetic rx_mixed_widths rx_loop_sum rx_gcd rx_signed_division rx_wide_multiply rx_shifts rx_switch rx_fibonacci rx_calls
-            rx_compare rx_bits rx_array_sum:bytes rx_records:bytes rx_string_length:bytes rx_linked_list:pointers rx_struct_copy:bytes rx_carry_chain rx_double_shift)
+            rx_compare rx_bits rx_array_sum:bytes rx_records:bytes rx_string_length:bytes rx_linked_list:pointers rx_struct_copy:bytes rx_carry_chain rx_double_shift rx_strings:bytes rx_struct_copies:bytes)
     rx_differential_test(float Floats.c
         OPTIONS -O2 -fno-tree-vectorize -fno-math-errno -msse4.1
         CASES rx_f_arithmetic rx_f_compare rx_f_convert rx_f_min_max rx_f_sqrt_abs rx_f_polynomial rx_f_round rx_f_mixed)
@@ -76,4 +80,8 @@ if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING AND CMAKE_SYSTEM_PROCESSOR MATCHES
     rx_differential_test(atomic Atomics.c
         OPTIONS -O2 -mcx16 -msse2
         CASES rx_atomic_fetch:bytes rx_atomic_exchange:bytes rx_atomic_bits:bytes rx_atomic_asm:bytes rx_atomic_threads:threads)
+    rx_differential_test(bridge Bridges.c
+        HOST BridgeHost.cpp
+        OPTIONS -O2
+        CASES rx_bridge_integers rx_bridge_floats rx_bridge_structs rx_bridge_sort:bytes rx_bridge_callbacks rx_bridge_pointers rx_bridge_variadic)
 endif()
