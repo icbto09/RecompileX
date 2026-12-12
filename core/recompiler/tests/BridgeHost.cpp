@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdarg>
 #include <cstdlib>
+#include <typeinfo>
 
 template <>
 struct rx::GuestAggregate<Vec2> {
@@ -16,9 +17,17 @@ struct rx::GuestAggregate<Mixed> {
     static constexpr ArgumentClass parts[2] = {ArgumentClass::Sse, ArgumentClass::Integer};
 };
 
+struct HostVaList {
+    std::uint32_t gpOffset;
+    std::uint32_t fpOffset;
+    void* overflow;
+    void* save;
+};
+
 extern "C" {
 
 double host_vformat_sum(const char* types, rx::GuestVaList* list);
+double host_vweighted(int64_t bias, const char* types, HostVaList* list);
 
 uint64_t host_add_many(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t f, uint64_t g, uint64_t h) {
     return a + b * 2 + c * 3 + d * 5 + e * 7 + f * 11 + g * 13 + h * 17;
@@ -130,11 +139,40 @@ double host_format_sum(const char* types, ...) {
 #endif
 }
 
+int64_t host_join_ints(int count, ...) {
+    va_list arguments;
+    va_start(arguments, count);
+    int64_t result = 0;
+    for (int index = 0; index < count; ++index) result = result * 7 + va_arg(arguments, int);
+    va_end(arguments);
+    return result;
+}
+
+double host_vweighted(int64_t bias, const char* types, HostVaList* list) {
+    return host_vformat_sum(types, reinterpret_cast<rx::GuestVaList*>(list)) + static_cast<double>(bias % 1000);
+}
+
+double host_weighted(int64_t bias, const char* types, ...) {
+#if defined(__x86_64__)
+    va_list arguments;
+    va_start(arguments, types);
+    const double result = host_vweighted(bias, types, reinterpret_cast<HostVaList*>(arguments));
+    va_end(arguments);
+    return result;
+#else
+    static_cast<void>(bias);
+    static_cast<void>(types);
+    std::abort();
+#endif
+}
+
 }
 
 namespace {
 
 [[maybe_unused]] const bool registered = [] {
+    static const rx::AggregateClass classes[] = {{typeid(Pair).name(), rx::ArgumentClass::Integer, rx::ArgumentClass::Integer}};
+    rx::RegisterAggregateClasses(classes, 1);
     rx::RegisterBridge<&host_add_many>();
     rx::RegisterBridge<&host_mix>();
     rx::RegisterBridge<&host_scale>();
@@ -155,6 +193,8 @@ namespace {
     rx::RegisterBridge<&host_call_binary>();
     rx::RegisterBridge<&host_vformat_sum>();
     rx::RegisterVariadicBridge<&host_vformat_sum>(reinterpret_cast<std::uint64_t>(&host_format_sum));
+    rx::RegisterVariadicForward<&host_join_ints>();
+    rx::RegisterVariadicBridge<&host_vweighted>(reinterpret_cast<std::uint64_t>(&host_weighted));
     return true;
 }();
 

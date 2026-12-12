@@ -40,6 +40,7 @@ FFmpeg comes from the same vcpkg recipe as the desktop packages (`3rdparty/ffmpe
 | The relinker and the library oracle are not built | They are tools that run on the Mac, not on the phone |
 | `cmake/IosDarwinHeaders.cmake` copies `mach/mach_vm.h`, `libproc.h`, `sys/proc_info.h`, `net/route.h`, `net/if_media.h`, `netinet/tcp_fsm.h` and `sys/random.h` from the macOS SDK into the build | The iOS SDK leaves these out (or stubs `mach_vm.h` with an error) although the iPhone runs the same XNU kernel and exports what they declare |
 | pixman builds its SSE2 and SSSE3 code only on x86-64; libusb builds its null backend on iOS | There is no SSE on ARM64, and no USB access for apps |
+| `ANYPS5_RX_BRIDGES` (on by default) generates `rx_bridges/<library>/Bridges.cpp` for every library and links `rx_runtime` as a shared library ([RECOMPILER.md](RECOMPILER.md#bridges-for-anyps5s-libraries)) | Recompiled game code calls the libraries by the x86-64 convention, and each bridge converts one export's arguments and result; the probe that classifies structs compiles the headers for `x86_64-apple-macos`, so the macOS SDK must be installed, as it is with Xcode |
 
 ### What to expect from the first build
 

@@ -53,6 +53,8 @@ uint64_t host_add2(uint64_t a, uint64_t b);
 Binary host_get_adder(void);
 uint64_t host_call_binary(Binary callback, uint64_t a, uint64_t b);
 double host_format_sum(const char* types, ...);
+int64_t host_join_ints(int count, ...);
+double host_weighted(int64_t bias, const char* types, ...);
 
 #ifdef __cplusplus
 }

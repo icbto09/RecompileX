@@ -1756,7 +1756,8 @@ TranslationOutput Translate(const ElfImage& image, const std::vector<ImageSymbol
     source << "    }\n";
     source << "    if (low < sizeof(rx_functions) / sizeof(rx_functions[0]) && rx_functions[low].address == offset) return rx_functions[low].function;\n";
     source << "    return nullptr;\n";
-    source << "}\n";
+    source << "}\n\n";
+    source << "static const bool rx_module_registered = (rx::RegisterGuestModule(&rx_lookup), true);\n";
     output.source = source.str();
     return output;
 }

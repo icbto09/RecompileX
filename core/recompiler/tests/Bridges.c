@@ -109,3 +109,12 @@ uint64_t rx_bridge_variadic(uint64_t a, uint64_t b, uint64_t c) {
     __builtin_memcpy(&bits[3], &fourth, 8);
     return bits[0] ^ (bits[1] >> 1) ^ (bits[2] << 1) ^ (bits[3] >> 2);
 }
+
+uint64_t rx_bridge_forward(uint64_t a, uint64_t b, uint64_t c) {
+    const int64_t three = host_join_ints(3, (int)a, (long)b, (short)c);
+    const int64_t eight = host_join_ints(8, 1, (int)b, 3, 4, (int)c, 6, 7, (int)a);
+    const double weighted = host_weighted((int64_t)c, "ddii", (double)(int16_t)a, 0.25, (int)b, 7);
+    uint64_t bits;
+    __builtin_memcpy(&bits, &weighted, sizeof(bits));
+    return (uint64_t)three ^ ((uint64_t)eight << 1) ^ bits;
+}

@@ -44,14 +44,32 @@ A bridge is generated at compile time from the library function's own declaratio
 - integers, enums, pointers and `bool` from the next integer register, then 8-byte stack slots above the return address;
 - `float` and `double` from the next `xmm` register, then the stack;
 - `long double` (80-bit x87 on the PS5) from a 16-byte stack slot, converted to the host's `long double` (which is `double` on Apple ARM64, the agreed precision for now);
-- structs up to 16 bytes from one or two registers by their System V class, which `rx::GuestAggregate<T>` declares (integer by default; a struct of floats is specialized as SSE). If the registers run out the whole struct goes on the stack, as System V requires;
-- larger structs from the stack, and a large struct result through the hidden pointer in `rdi`.
+- trivially copyable structs and unions up to 16 bytes from one or two registers by the System V class of each eightbyte. If the registers run out the whole struct goes on the stack, as System V requires;
+- larger trivially copyable structs from the stack, and a large struct result through the hidden pointer in `rdi`;
+- classes that are not trivial for calls (a user-defined copy constructor or destructor) by invisible reference, as the Itanium C++ ABI passes them: a pointer in the next integer register. Such a result is constructed directly in the guest's result buffer, so a class that cannot be copied or moved can still be returned;
+- references as pointers.
+
+The class of each eightbyte of a small struct comes from `rx::GuestAggregate<T>` when the code specializes it, and otherwise from a table keyed by the type's `typeid` name that the generated bridges register (`rx::RegisterAggregateClasses`). A bridge looks its types up the first time it runs. A struct that is in neither stops the program with its name instead of reading the wrong registers.
 
 It then calls the function as an ordinary C++ call, so the ARM64 compiler applies AAPCS64 itself, writes the result to `rax`/`rdx` or `xmm0`/`xmm1`, and pops the return address like a guest `ret`. Nothing in a bridge depends on the host architecture.
 
 A parameter of function-pointer type is a callback: the library will call it later as a native function, for example a thread entry or a sort comparator. When the value is a guest function, the bridge replaces it with a thunk from `rx::CallbackPool<Signature>`, a pool of 64 functions per signature compiled ahead of time (iOS allows no generated code). The thunk places its arguments by System V on the guest stack and registers of the calling thread's guest context (`rx::CallGuest`), runs the translated function and returns its result. A guest that later calls the thunk's address reaches its own function directly. A host function pointer passed by the guest stays as it is, and a host function pointer returned to the guest is called through its bridge. Callbacks stored inside structs are not converted automatically; the library converts them with `rx::GuestCallable<T>`. A thread the library creates gets a guest context and a 1 MiB guest stack the first time it calls into the game.
 
 Variadic functions take a System V `va_list` (`rx::GuestVaList`, 24 bytes, read with `rx::GuestVaReader`). `rx::RegisterVariadicBridge<&vfunction>(address of function)` binds a variadic export such as `printf` to its `va_list` counterpart: the bridge reads the fixed arguments, saves the six integer and eight vector argument registers and starts the list after the fixed ones, exactly as `va_start` in the guest would. A `va_list` the guest builds and passes itself (`vprintf`) arrives as a pointer to that same structure.
+
+A variadic function with no `va_list` counterpart is forwarded with `rx::RegisterVariadicForward`: its fixed arguments and up to eight further integer arguments, which is exact for `open`, `fcntl`, `execl` or `curl_easy_setopt`. When the guest passed floating-point arguments (System V reports their count in `al`), the order of integer and floating-point arguments cannot be rebuilt without the format, so the bridge stops with the function's address.
+
+### Bridges for AnyPS5's libraries
+
+`tools/rx_bridges.py` writes the registrations for one library. It reads the library's headers (comments and string literals removed, `#if` conditions evaluated for iOS, unknown conditions kept), collects the `APS5_VABI` declarations inside `extern "C"` blocks with their namespaces, skips class bodies, and keeps the names the library's own sources define. A header that defines a type the exports take by value but the public headers only declare is included too. It then writes one source file that includes those headers and calls `rx::RegisterBridge` for each export from a static initializer, so a library registers its bridges when it loads.
+
+A variadic export is paired with the export whose name has a `v` inserted and whose parameters are the fixed ones followed by a `VaList*`: `printf` with `vprintf`, `snprintf` with `vsnprintf`, `curl_mprintf` with `curl_mvprintf`. A short table covers the names that do not follow the pattern (`libc_printf` uses `vprintf`).
+
+The System V class of each small struct passed by value comes from the compiler itself. The generator writes a probe that instantiates `rx_probe::Probe<T>`, a function taking and returning `T`, for every such type in the library's exports, compiles it for x86-64 to LLVM IR with the library's own include directories and definitions, and reads the classes from the IR signature: `{ double, double }` is SSE and SSE, `{ i64, float }` is INTEGER and SSE, `<2 x float>` is one SSE eightbyte. Each function also refers to its type's `typeinfo`, whose symbol gives the name the table is keyed by, so nothing has to be demangled. Clang applies the same rules it uses for real x86-64 code, so classes with private members, unions and mixed eightbytes come out right without anyone writing them down.
+
+`cmake/RxBridges.cmake` runs the generator for every library when `ANYPS5_RX_BRIDGES` is on, which is the default for the iOS build only. It writes the probe's response file from the library target's include directories and definitions, compiles the probe with the build's compiler for `x86_64-apple-macos` against the macOS SDK (or `x86_64-unknown-linux-gnu` elsewhere), adds the generated `Bridges.cpp` to the library and links it with `rx_runtime`, built as a shared library so all libraries register into one table. The generated files live in the build directory under `rx_bridges/<library>/`, with a `report.json` that counts the bridges and lists the exports that are defined but declared in no header.
+
+Across all 414 libraries this gives 38,686 typed bridges, 42 variadic exports paired with their `va_list` counterparts, 47 forwarded variadic exports and 97 struct types classified by the probe. Every generated file compiles against the library headers. About 1,500 exports are defined only in source files, mostly placeholders for functions not yet implemented; they get no bridge yet, and a call to one stops with its address.
 
 ### Memory ordering and atomics
 
@@ -119,7 +137,7 @@ All 62 functions match in every run with the test libraries built at each of `-O
 
 ## Next
 
-1. **Bridges for AnyPS5's libraries**: generate the `RegisterBridge` lists from the libraries' `APS5_VABI` declarations, give the variadic exports their `va_list` counterparts, and port libc and libkernel (guest CPU state, TLS through `fsBase`, fibers, exceptions) onto the guest context.
+1. **libc and libkernel on iOS**: port their x86-specific parts onto the guest context (guest CPU state, `long double`, TLS through `fsBase`, fibers, exceptions and the x86 intrinsics), the remaining libraries the iOS build does not compile yet, and bridges for the exports declared only in source files.
 2. **x87**: translate the x87 instructions that `long double` code uses, as `double`.
 3. **Faster calls**: pass the argument and return registers in host registers instead of through the context.
 4. **Relinked PS5 executables as input**: the relinker's output in place of a test ELF, functions from `.eh_frame`, and a report of what Dreaming Sarah needs.

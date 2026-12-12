@@ -9,7 +9,7 @@ else()
     set(rxStandalone OFF)
 endif()
 
-if(NOT TARGET Zydis)
+if(NOT CMAKE_CROSSCOMPILING AND NOT TARGET Zydis)
     set(ZYDIS_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
     set(ZYDIS_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
     set(ZYDIS_BUILD_MAN OFF CACHE BOOL "" FORCE)
@@ -20,7 +20,12 @@ if(NOT TARGET Zydis)
     add_subdirectory(${rxRoot}/3rdparty/zydis ${CMAKE_BINARY_DIR}/3rdparty/zydis EXCLUDE_FROM_ALL)
 endif()
 
-add_library(rx_runtime STATIC src/RuntimeSupport.cpp src/Bridge.cpp)
+option(RX_RUNTIME_SHARED "Build rx_runtime as a shared library, so every library registers its bridges in one table" OFF)
+if(RX_RUNTIME_SHARED)
+    add_library(rx_runtime SHARED src/RuntimeSupport.cpp src/Bridge.cpp)
+else()
+    add_library(rx_runtime STATIC src/RuntimeSupport.cpp src/Bridge.cpp)
+endif()
 target_include_directories(rx_runtime PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_features(rx_runtime PUBLIC cxx_std_20)
 target_compile_options(rx_runtime INTERFACE $<$<COMPILE_LANGUAGE:CXX>:-ffp-contract=off>)
@@ -83,5 +88,5 @@ if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING AND CMAKE_SYSTEM_PROCESSOR MATCHES
     rx_differential_test(bridge Bridges.c
         HOST BridgeHost.cpp
         OPTIONS -O2
-        CASES rx_bridge_integers rx_bridge_floats rx_bridge_structs rx_bridge_sort:bytes rx_bridge_callbacks rx_bridge_pointers rx_bridge_variadic)
+        CASES rx_bridge_integers rx_bridge_floats rx_bridge_structs rx_bridge_sort:bytes rx_bridge_callbacks rx_bridge_pointers rx_bridge_variadic rx_bridge_forward)
 endif()

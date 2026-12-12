@@ -5,7 +5,9 @@
 #include <cstdlib>
 #include <memory>
 #include <shared_mutex>
+#include <string>
 #include <unordered_map>
+#include <vector>
 
 namespace rx {
 namespace {
@@ -20,6 +22,11 @@ std::unordered_map<std::uint64_t, GuestFunction>& HostTable() {
     return table;
 }
 
+std::vector<GuestFunction (*)(std::uint64_t)>& GuestModules() {
+    static std::vector<GuestFunction (*)(std::uint64_t)> modules;
+    return modules;
+}
+
 constexpr std::size_t ThreadStackBytes = 1 << 20;
 
 struct ThreadState {
@@ -32,8 +39,47 @@ thread_local std::unique_ptr<ThreadState> owned;
 
 }
 
+namespace {
+
+std::unordered_map<std::string, AggregateParts>& AggregateTable() {
+    static std::unordered_map<std::string, AggregateParts> table;
+    return table;
+}
+
+}
+
+void RegisterAggregateClasses(const AggregateClass* table, std::size_t count) {
+    std::unique_lock lock(HostMutex());
+    for (std::size_t index = 0; index < count; ++index) AggregateTable()[table[index].name] = AggregateParts{table[index].first, table[index].second};
+}
+
+AggregateParts LookupAggregate(const char* name, std::size_t size) {
+    {
+        std::shared_lock lock(HostMutex());
+        if (const auto found = AggregateTable().find(name); found != AggregateTable().end()) return found->second;
+    }
+    std::fprintf(stderr, "rx: no System V classification for the %zu-byte type %s passed by value\n", size, name);
+    std::abort();
+}
+
+void RegisterGuestModule(GuestFunction (*lookup)(std::uint64_t)) {
+    std::unique_lock lock(HostMutex());
+    GuestModules().push_back(lookup);
+}
+
+GuestFunction FindGuest(std::uint64_t address) {
+    std::shared_lock lock(HostMutex());
+    for (const auto lookup : GuestModules()) {
+        if (const GuestFunction function = lookup(address); function != nullptr) return function;
+    }
+    return nullptr;
+}
+
 GuestFunction HostLookup(std::uint64_t address) {
     std::shared_lock lock(HostMutex());
+    for (const auto lookup : GuestModules()) {
+        if (const GuestFunction function = lookup(address); function != nullptr) return function;
+    }
     const auto found = HostTable().find(address);
     return found == HostTable().end() ? nullptr : found->second;
 }
@@ -62,8 +108,7 @@ void SetCurrentContext(GuestContext* context) {
 void CallGuestFunction(GuestContext* context, std::uint64_t target) {
     GuestContext* const previous = current;
     current = context;
-    GuestFunction function = rx_lookup(target);
-    if (function == nullptr) function = HostLookup(target);
+    const GuestFunction function = HostLookup(target);
     if (function == nullptr) UnknownTarget(context, 0, target);
     function(context);
     current = previous;
@@ -72,6 +117,12 @@ void CallGuestFunction(GuestContext* context, std::uint64_t target) {
 std::mutex& CallbackMutex() {
     static std::mutex mutex;
     return mutex;
+}
+
+void VariadicFloatsUnsupported(GuestContext* context, std::uint64_t function) {
+    std::fprintf(stderr, "rx: the native variadic function at 0x%llx has no va_list counterpart and was passed floating-point arguments\n",
+        static_cast<unsigned long long>(function));
+    UnknownTarget(context, 0, function);
 }
 
 void CallbackPoolExhausted(const char* signature) {

@@ -94,6 +94,7 @@ template <typename T>
 [[noreturn]] void DivideError(GuestContext* context, std::uint64_t address);
 [[noreturn]] void UnknownTarget(GuestContext* context, std::uint64_t address, std::uint64_t target);
 GuestFunction HostLookup(std::uint64_t address);
+void RegisterGuestModule(GuestFunction (*lookup)(std::uint64_t));
 
 }
 
