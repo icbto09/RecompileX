@@ -10,11 +10,11 @@ cxx=${CXX:-clang++-18}
 "$cxx" -std=c++20 -O1 -Wall -Wextra -Werror -o "$work/shaders" "$source_dir/ShaderCompileTest.cpp"
 "$work/shaders"
 printf 'fragment float4 main0() { return 1.0; }\n' > "$work/one.metal"
-python3 "$source_dir/shader_trials.py" "$work/trials" "whole:first=$work/one.metal" "part:second=$work/one.metal"
+python3 "$source_dir/shader_trials.py" "$work/trials" "use+before:first=$work/one.metal" "during+fresh:second=$work/one.metal"
 python3 -c 'import struct, sys, zlib
 data = open(sys.argv[1], "rb").read()
-name, size, whole = struct.unpack_from("<III", data, 8)
-assert struct.unpack_from("<II", data) == (0x54585253, 2) and whole == 1 and data[20:20 + name] == b"first\0"
+name, size, flags = struct.unpack_from("<III", data, 8)
+assert struct.unpack_from("<II", data) == (0x32585253, 2) and flags == 3 and data[20:20 + name] == b"first\0"
 assert zlib.decompress(data[20 + name:20 + name + size], -15) == open(sys.argv[2], "rb").read()
 print("ok trials file")' "$work/trials" "$work/one.metal"
 STOP_REPORT_TRIALS=$work/trials "$source_dir/build.sh" "$work/trying"

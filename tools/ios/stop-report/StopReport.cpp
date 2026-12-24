@@ -730,6 +730,24 @@ void WriteMemory(Line& line) {
     }
     line.Text(" available MB");
     line.Decimal(os_proc_available_memory() >> 20);
+    constexpr int HostMemory = 4;
+    constexpr uint64_t HostPageBytes = 0x4000;
+    unsigned int host[38] = {};
+    count = 38;
+    const auto statistics = reinterpret_cast<int (*)(unsigned int, int, int*, unsigned int*)>(Find("host_statistics64"));
+    const auto self = reinterpret_cast<unsigned int (*)()>(Find("mach_host_self"));
+    if (statistics == nullptr || self == nullptr || statistics(self(), HostMemory, reinterpret_cast<int*>(host), &count) != 0 || count < 36) return;
+    const auto megabytes = [&](int word) { return host[word] * HostPageBytes >> 20; };
+    line.Text(" phone free MB");
+    line.Decimal(megabytes(0));
+    line.Text(" files MB");
+    line.Decimal(megabytes(34));
+    line.Text(" apps MB");
+    line.Decimal(megabytes(35));
+    line.Text(" compressed MB");
+    line.Decimal(megabytes(32));
+    line.Text(" wired MB");
+    line.Decimal(megabytes(3));
 }
 
 void WriteStackUse(Line& line) {
@@ -1117,7 +1135,12 @@ struct ShaderHost {
     static void* Find(const char* name) { return ::Find(name); }
     static void* Allocate(size_t size) { return malloc(size); }
     static uint64_t Now() { return ::Now(); }
-    static uint64_t AvailableMegabytes() { return os_proc_available_memory() >> 20; }
+    static void WriteMemory(Line& line) { ::WriteMemory(line); }
+    static void* Thread() { return pthread_self(); }
+    static bool Run(void* (*entry)(void*), void* argument) {
+        void* thread = nullptr;
+        return pthread_create(&thread, nullptr, entry, argument) == 0;
+    }
     static void Sleep(unsigned int microseconds) { usleep(microseconds); }
 };
 
@@ -1415,7 +1438,7 @@ void Prepare() {
     constexpr const char* Kernel = "EnterGuestMainStack_nid_no_patch";
     constexpr const char* Runtime = "LibcRunEndFlush_nid_no_patch";
     Line line;
-    line.Text(" version 11");
+    line.Text(" version 12");
     line.Write();
     Redirect(Kernel, "_pthread_create", reinterpret_cast<const void*>(CreateThread));
     Redirect(Kernel, "_pthread_attr_setstacksize", reinterpret_cast<const void*>(LargerStack));

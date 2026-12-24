@@ -6,6 +6,7 @@
 #include <cstring>
 #include <map>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -33,9 +34,11 @@ bool lastWayWorks = true;
 std::string errorText = "Compilation failed due to an interrupted connection: XPC_ERROR_CONNECTION_INTERRUPTED. This error occurred after multiple retries.";
 int blocks = 0;
 int sleeps = 0;
+bool stuck = false;
 std::uint64_t clockNow = 0;
 std::map<std::string, const void*> methods;
 Object device{"device", "", {}};
+Object unusable{"device", "", {}};
 Object* options = nullptr;
 
 Object* Make(const std::string& kind, const std::string& text) {
@@ -58,7 +61,7 @@ std::uintptr_t Send(void* target, void* selector, std::uintptr_t first, std::uin
     if (name == "newLibraryWithSource:options:error:") return MakeLibrary(reinterpret_cast<Object*>(first)->text, reinterpret_cast<void**>(third));
     if (name == "newRenderPipelineStateWithDescriptor:error:") {
         const auto text = reinterpret_cast<Object*>(first)->text;
-        pipelines.push_back(text);
+        pipelines.push_back(text.substr(0, text.find('\n')) + "/" + std::to_string(static_cast<Object*>(reinterpret_cast<Object*>(first))->values["setPixelFormat:"]));
         if (text.find("wide") == std::string::npos) return pointer(Make("state", ""));
         *reinterpret_cast<void**>(second) = Make("error", "too wide");
         return 0;
@@ -69,6 +72,8 @@ std::uintptr_t Send(void* target, void* selector, std::uintptr_t first, std::uin
     if (name == "initWithData:encoding:") return pointer(Make("text", reinterpret_cast<Object*>(first)->text));
     if (name == "alloc" || name == "new") return pointer(Make(object->kind, ""));
     if (name == "autorelease" || name == "colorAttachments" || name == "objectAtIndexedSubscript:") return pointer(object);
+    if (name == "stringByAppendingString:") return pointer(Make("text", object->text + reinterpret_cast<Object*>(first)->text));
+    if (name == "pixelFormat" || name == "depthAttachmentPixelFormat" || name == "rasterSampleCount") return 7;
     if (name == "retain") return ++object->references, pointer(object);
     if (name == "isEqualToString:") return object->text == reinterpret_cast<Object*>(first)->text;
     if (name == "newFunctionWithName:") return pointer(Make("function", object->text + "/" + reinterpret_cast<Object*>(first)->text));
@@ -111,9 +116,16 @@ void Compile(void*, void*, void* source, void* given, void* handler) {
     reinterpret_cast<void (*)(const void*, void*, void*)>(reinterpret_cast<std::uintptr_t>(block->invoke))(block, fails ? nullptr : source, error);
 }
 
+int renderCrashes = 0;
+
 void Render(void*, void*, void* descriptor, void* handler) {
     const auto* const block = static_cast<const Block*>(handler);
-    reinterpret_cast<void (*)(const void*, void*, void*)>(reinterpret_cast<std::uintptr_t>(block->invoke))(block, descriptor, descriptor != nullptr ? nullptr : Make("error", "no state"));
+    if (renderCrashes > 0) {
+        --renderCrashes;
+        reinterpret_cast<void (*)(const void*, void*, void*)>(reinterpret_cast<std::uintptr_t>(block->invoke))(block, nullptr, Make("error", "XPC_ERROR"));
+        return;
+    }
+    reinterpret_cast<void (*)(const void*, void*, void*)>(reinterpret_cast<std::uintptr_t>(block->invoke))(block, descriptor != &unusable ? descriptor : nullptr, descriptor != &unusable ? nullptr : Make("error", "no state"));
 }
 
 void Compute(void*, void*, void* descriptor, std::uint64_t, void* handler) {
@@ -148,7 +160,16 @@ struct Host {
     }
     static void* Allocate(std::size_t size) { return std::malloc(size); }
     static std::uint64_t Now() { return clockNow; }
-    static std::uint64_t AvailableMegabytes() { return 2686; }
+    static void WriteMemory(Line& line) { line.text += " memory"; }
+    static void* Thread() {
+        static thread_local int mark = 0;
+        return &mark;
+    }
+    static bool Run(void* (*entry)(void*), void* argument) {
+        if (stuck) return true;
+        std::thread(entry, argument).join();
+        return true;
+    }
     static void Sleep(unsigned int) { ++sleeps; }
 };
 
@@ -166,17 +187,17 @@ bool Expect(const char* what, bool passed) {
     return passed;
 }
 
-std::string Trials(const std::vector<std::pair<std::string, bool>>& sources) {
+std::string Trials(const std::vector<std::pair<std::string, unsigned int>>& sources) {
     std::string bytes;
     const auto word = [&](std::size_t value) {
         for (int shift = 0; shift < 32; shift += 8) bytes += static_cast<char>(value >> shift & 255);
     };
-    word(0x54585253);
+    word(0x32585253);
     word(sources.size());
-    for (const auto& [text, whole] : sources) {
+    for (const auto& [text, flags] : sources) {
         word(text.size() + 1);
         word(text.size() + 1);
-        word(whole);
+        word(flags);
         bytes += text + '\0' + "z" + text;
     }
     return bytes;
@@ -208,7 +229,7 @@ int main() {
     crashes = 2;
     const std::string text(2000, 'm');
     passed = Expect("retried for size", CompileOnce(text) == "made;" && sleeps == 2 && options->values["setOptimizationLevel:"] == 1 && !options->values.contains("setMathMode:") && blocks == 0 &&
-        Has(" shader 2 failed, way first, ms 1500 source bytes 2000 math 0 language 0x40000 others underway 0 compiled before 1 available MB 2686\n") && Has(" shader error Compilation failed due to") &&
+        Has(" shader 2 failed, way first, ms 1500 source bytes 2000 math 0 language 0x40000 others underway 0 compiled before 1 memory\n") && Has(" shader error Compilation failed due to") &&
         Has(" shader source 2 deflate\n shader part 2 bzmmm") && Has(" shader source end 2\n") && Has(" shader 2 failed, way again,") && Has(" shader 2 compiled after all, way for size,")) && passed;
     crashes = 1;
     passed = Expect("useful way first", CompileOnce("next") == "made;" && sleeps == 1 && options->values["setOptimizationLevel:"] == 1 && !Has("way again")) && passed;
@@ -225,19 +246,35 @@ int main() {
     render(&device, nullptr, &device, &two);
     compute(&device, nullptr, &device, 0, &three);
     passed = Expect("quiet pipelines", results == std::vector<std::string>{"made", "computed"} && output.empty() && blocks == 0) && passed;
-    render(&device, nullptr, nullptr, &two);
-    passed = Expect("failed pipeline", results.back() == "error no state" && Has(" render pipeline failed, ms 0 ") && Has(" shader error no state\n") && Has(" deflate\n") && blocks == 0) && passed;
-    const auto trials = Trials({{"crash", true}, {"wide", true}, {"part", false}, {"small", true}, {"smaller", true}});
+    render(&device, nullptr, &unusable, &two);
+    passed = Expect("failed pipeline", results.back() == "error no state" && Has(" render pipeline failed, ms 0 try 1 color formats") && Has(" shader error no state\n") && Has(" deflate\n") && blocks == 0) && passed;
+    renderCrashes = 2;
+    output.clear();
+    sleeps = 0;
+    render(&device, nullptr, &device, &two);
+    passed = Expect("pipeline tried again", results.back() == "made" && sleeps == 2 && Has(" try 2 ") && !Has(" shader source") && blocks == 0) && passed;
+    const auto trials = Trials({{"crash", 3}, {"wide", 3}, {"part", 2}, {"small", 3}, {"smaller", 11}, {"later", 12}});
+    output.clear();
+    sleeps = 0;
+    stuck = true;
+    stop_report::ShaderCompile<Host>::Try(reinterpret_cast<const std::uint8_t*>(trials.data()), trials.size());
+    stuck = false;
+    passed = Expect("a trial that hangs", sleeps == 360 && Has(" shader trials take too long, the game starts without the rest\n")) && passed;
     output.clear();
     pipelines.clear();
     stop_report::ShaderCompile<Host>::Try(reinterpret_cast<const std::uint8_t*>(trials.data()), trials.size());
-    passed = Expect("trials", pipelines == std::vector<std::string>{"wide/main0", "part/main0", "small/main0", "smaller/main0"} && Has(" shader trial 0 crash, library failed, ms 1000\n") &&
-        Has(" shader trial 1 wide, library made, ms 1000\n shader trial 1 wide, pipeline failed, ms 0\n shader error too wide\n") && Has(" shader trial 3 small, pipeline made, ms 0\n") &&
-        Has(" with a version that works\n")) && passed;
+    passed = Expect("trials", pipelines == std::vector<std::string>{"wide/main0/115", "part/main0/115", "small/main0/115", "small/main0/92", "small/main0/90", "small/main0/70", "small/main0/80", "smaller/115"} &&
+        Has(" shader trial 0 crash, library failed, ms 1000 memory\n") && Has(" shader trial 1 wide, library made, ms 1000 memory\n shader trial 1 wide, pipeline failed, ms 0 memory\n shader error too wide\n") &&
+        Has(" shader trial 3 small, pipeline made, ms 0 memory\n") && Has(" with a version that works\n") && !Has("trials take too long")) && passed;
     crashes = 1;
     lastWayWorks = true;
     errorText = "XPC_ERROR";
-    passed = Expect("replaced", CompileOnce("crash") == "made;" && Has(" the shader is replaced by its first working version\n") && !Has("shader source") && sleeps == 1) && passed;
+    pipelines.clear();
+    passed = Expect("replaced", CompileOnce("crash") == "made;" && Has(" shader trial 5 later, pipeline made,") && Has(" the shader is replaced by its first working version\n") && !Has("shader source") && sleeps == 1 &&
+        pipelines == std::vector<std::string>{"later/115"} && blocks == 0) && passed;
+    output.clear();
+    render(&device, nullptr, &device, &two);
+    passed = Expect("next pipeline reported", Has(" render pipeline made, ms 0 try 1 color formats 7 7 7 7 depth format 7 samples 7 libraries compiled") && blocks == 0) && passed;
     crashes = 1;
     passed = Expect("others still retried", CompileOnce("other") == "made;" && Has("compiled after all") && Has("shader error XPC_ERROR")) && passed;
     std::puts(passed ? "ok shader compile" : "failed shader compile");

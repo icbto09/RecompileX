@@ -3,16 +3,18 @@ import struct
 import sys
 import zlib
 
+FLAGS = {"use": 1, "before": 2, "during": 4, "fresh": 8}
+
 if len(sys.argv) < 3:
-    sys.exit("usage: shader_trials.py <output> <whole|part>:<name>=<Metal source> ...")
-packed = [struct.pack("<II", 0x54585253, len(sys.argv) - 2)]
+    sys.exit("usage: shader_trials.py <output> <use+before+during+fresh>:<name>=<Metal source> ...")
+packed = [struct.pack("<II", 0x32585253, len(sys.argv) - 2)]
 for argument in sys.argv[2:]:
     label, path = argument.split("=", 1)
-    kind, name = label.split(":", 1)
-    if kind not in ("whole", "part"):
-        sys.exit(f"unknown kind {kind}")
+    words, name = label.split(":", 1)
+    if any(word not in FLAGS for word in words.split("+")):
+        sys.exit(f"unknown word in {words}")
     shrink = zlib.compressobj(9, zlib.DEFLATED, -15)
     source = shrink.compress(pathlib.Path(path).read_bytes()) + shrink.flush()
     text = name.encode() + b"\0"
-    packed += [struct.pack("<III", len(text), len(source), kind == "whole"), text, source]
+    packed += [struct.pack("<III", len(text), len(source), sum(FLAGS[word] for word in set(words.split("+")))), text, source]
 pathlib.Path(sys.argv[1]).write_bytes(b"".join(packed))

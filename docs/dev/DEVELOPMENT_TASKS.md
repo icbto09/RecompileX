@@ -101,8 +101,11 @@ reset or discard unique commits or edits to recover repository access.
 ## Current tasks — PRAGMATA runtime (P0); Preview 4 suspended
 
 - **P0 — PRAGMATA startup: seventh stop, a fragment shader ends Apple's shader
-  compiler.** Needs a run with version 11 of the stop-report tweak and its versions of
-  the shader. No build or conversion is needed for it. Then, for every title: share
+  compiler.** Needs a run with version 12 of the stop-report tweak, which measures whether
+  memory is the reason. No build or conversion is needed for it. If it is, for every
+  title: write a pipeline whose build fails to the pipeline journal, and build it at
+  the next start before the title fills the memory (`CachedPipeline` records only
+  pipelines that were built). Independent of that, make such shaders smaller: share
   repeated code with `SpirvOutline`, split functions that are too large, and make
   MoltenVK keep `DontInline` functions as functions, which SPIRV-Cross does not. If area 0 runs out again, take space from areas 1 and 2.
   Later hurdles: memory (5.5 GB used, about 8.2 GB allowed), no mesh shaders, no

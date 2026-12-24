@@ -40,42 +40,18 @@ public:
         return true;
     }
 
-    static void Try(const uint8_t* trials, uint64_t bytes) {
-        constexpr uint32_t Magic = 0x54585253;
-        constexpr uint64_t LongestNanoseconds = 480000000000;
-        if (compileLibrary == nullptr || bytes < 8 || Word(trials) != Magic) return;
-        const auto type = reinterpret_cast<void* (*)(const char*)>(Host::Find("objc_getClass"));
-        if (type == nullptr) return;
-        findClass = type;
-        const uint64_t began = Host::Now();
-        const uint32_t count = Word(trials + 4);
-        const uint8_t* at = trials + 8;
-        const uint8_t* const end = trials + bytes;
-        __atomic_store_n(&trying, true, __ATOMIC_RELEASE);
-        void* const pool = runtime.pushPool();
-        void* const vertex = CompileText(MakeText("#include <metal_stdlib>\nusing namespace metal;\nvertex float4 rx_vertex(uint index [[vertex_id]]) { return float4(float(index & 1u), float(index >> 1u), 0.0, 1.0); }\n"), nullptr);
-        for (uint32_t index = 0; index < count && end - at >= 12; ++index) {
-            const uint32_t nameBytes = Word(at);
-            const uint32_t sourceBytes = Word(at + 4);
-            const bool complete = Word(at + 8) != 0;
-            const char* const name = reinterpret_cast<const char*>(at + 12);
-            const uint8_t* const packed = at + 12 + nameBytes;
-            if (static_cast<uint64_t>(end - at) < uint64_t{12} + nameBytes + sourceBytes) break;
-            at = packed + sourceBytes;
-            void* const inner = runtime.pushPool();
-            if (void* const source = Unpack(packed, sourceBytes); source != nullptr) {
-                if (index == 0) original = Send<void*>(source, "retain");
-                if (Host::Now() - began < LongestNanoseconds) TryOne(index, name, source, vertex, complete);
-            }
-            runtime.popPool(inner);
+    static void Try(const uint8_t* source, uint64_t bytes) {
+        constexpr uint32_t Magic = 0x32585253;
+        if (compileLibrary == nullptr || bytes < 8 || Word(source) != Magic) return;
+        findClass = reinterpret_cast<void* (*)(const char*)>(Host::Find("objc_getClass"));
+        if (findClass == nullptr) return;
+        trials = source;
+        trialBytes = bytes;
+        if (!Wait(TryBefore, beforeDone, 180)) {
+            Line line;
+            line.Text(" shader trials take too long, the game starts without the rest");
+            line.Write();
         }
-        runtime.popPool(pool);
-        __atomic_store_n(&trying, false, __ATOMIC_RELEASE);
-        Line line;
-        line.Text(" shader trials end, ms");
-        line.Decimal((Host::Now() - began) / 1000000);
-        line.Text(substitute != nullptr ? " with a version that works" : " without a version that works");
-        line.Write();
     }
 
 private:
@@ -122,6 +98,14 @@ private:
         void* handler;
         uint64_t started;
         const char* kind;
+        void* target;
+        void* selector;
+        void* descriptor;
+        int tries;
+    };
+    struct Replacement {
+        LibraryRequest* request;
+        void* error;
     };
     struct Way {
         const char* name;
@@ -134,6 +118,11 @@ private:
         {"for size in language 3.2", true, true, false}, {"for size in language 3.2 with fast math", true, true, true}};
     static constexpr unsigned int WayCount = sizeof(Ways) / sizeof(Ways[0]);
     static constexpr uint64_t SlowNanoseconds = 3000000000;
+    static constexpr uint32_t Usable = 1;
+    static constexpr uint32_t Before = 2;
+    static constexpr uint32_t During = 4;
+    static constexpr uint32_t Fresh = 8;
+    static constexpr uint64_t HalfFloats = 115;
     static constexpr uint64_t LargeSource = 200000;
     static constexpr unsigned int MostWritten = 8;
     static constexpr unsigned int RecentSources = 4;
@@ -152,7 +141,12 @@ private:
     static inline void* (*findClass)(const char*) = nullptr;
     static inline void* original = nullptr;
     static inline void* substitute = nullptr;
-    static inline bool trying = false;
+    static inline void* tryingThread = nullptr;
+    static inline const uint8_t* trials = nullptr;
+    static inline uint64_t trialBytes = 0;
+    static inline int beforeDone = 0;
+    static inline int duringDone = 0;
+    static inline int nextPipelines = 0;
 
     template <typename Result, typename... Arguments>
     static Result Send(void* object, const char* selector, Arguments... arguments) {
@@ -204,7 +198,7 @@ private:
     }
 
     static void WaitForCompiler() {
-        const bool before = __atomic_exchange_n(&trying, true, __ATOMIC_ACQ_REL);
+        void* const before = __atomic_exchange_n(&tryingThread, Host::Thread(), __ATOMIC_ACQ_REL);
         for (char letter = 'a'; letter <= 'z'; ++letter) {
             char text[] = "kernel void rx_check_a() {}";
             text[21] = letter;
@@ -214,7 +208,7 @@ private:
                 break;
             }
         }
-        __atomic_store_n(&trying, before, __ATOMIC_RELEASE);
+        __atomic_store_n(&tryingThread, before, __ATOMIC_RELEASE);
     }
 
     static void WriteTrial(uint32_t index, const char* name, const char* step, bool made, uint64_t nanoseconds, void* error) {
@@ -226,12 +220,21 @@ private:
         line.Text(step);
         line.Text(made ? " made, ms" : " failed, ms");
         line.Decimal(nanoseconds / 1000000);
+        Host::WriteMemory(line);
         line.Write();
         if (!made) WriteError(ErrorText(error));
     }
 
-    static void TryOne(uint32_t index, const char* name, void* source, void* vertex, bool complete) {
-        constexpr uint64_t HalfFloats = 115;
+    static void* MakeState(void* library, void* vertex, uint64_t format, void** error) {
+        void* const descriptor = Send<void*>(Send<void*>(findClass("MTLRenderPipelineDescriptor"), "new"), "autorelease");
+        Send<void>(descriptor, "setVertexFunction:", Send<void*>(Send<void*>(vertex, "newFunctionWithName:", MakeText("rx_vertex")), "autorelease"));
+        Send<void>(descriptor, "setFragmentFunction:", Send<void*>(Send<void*>(library, "newFunctionWithName:", MakeText("main0")), "autorelease"));
+        Send<void>(Send<void*>(Send<void*>(descriptor, "colorAttachments"), "objectAtIndexedSubscript:", uint64_t{0}), "setPixelFormat:", format);
+        return Send<void*>(device, "newRenderPipelineStateWithDescriptor:error:", descriptor, error);
+    }
+
+    static void TryOne(uint32_t index, const char* name, void* source, void* vertex, bool usable) {
+        constexpr uint64_t OtherFormats[] = {92, 90, 70, 80};
         void* error = nullptr;
         uint64_t started = Host::Now();
         void* const library = CompileText(source, &error);
@@ -240,18 +243,123 @@ private:
             WaitForCompiler();
             return;
         }
-        void* const descriptor = Send<void*>(Send<void*>(findClass("MTLRenderPipelineDescriptor"), "new"), "autorelease");
-        Send<void>(descriptor, "setVertexFunction:", Send<void*>(Send<void*>(vertex, "newFunctionWithName:", MakeText("rx_vertex")), "autorelease"));
-        Send<void>(descriptor, "setFragmentFunction:", Send<void*>(Send<void*>(library, "newFunctionWithName:", MakeText("main0")), "autorelease"));
-        Send<void>(Send<void*>(Send<void*>(descriptor, "colorAttachments"), "objectAtIndexedSubscript:", uint64_t{0}), "setPixelFormat:", HalfFloats);
         error = nullptr;
         started = Host::Now();
-        void* const state = Send<void*>(device, "newRenderPipelineStateWithDescriptor:error:", descriptor, &error);
+        void* const state = MakeState(library, vertex, HalfFloats, &error);
         WriteTrial(index, name, ", pipeline", state != nullptr, Host::Now() - started, error);
-        if (state == nullptr) WaitForCompiler();
-        else Send<void>(state, "release");
-        if (state != nullptr && complete && substitute == nullptr) substitute = library;
-        else Send<void>(library, "release");
+        if (state == nullptr) {
+            WaitForCompiler();
+            Send<void>(library, "release");
+            return;
+        }
+        Send<void>(state, "release");
+        if (!usable || __atomic_load_n(&substitute, __ATOMIC_ACQUIRE) != nullptr) {
+            Send<void>(library, "release");
+            return;
+        }
+        for (const uint64_t format : OtherFormats) {
+            error = nullptr;
+            started = Host::Now();
+            void* const other = MakeState(library, vertex, format, &error);
+            WriteTrial(index, name, ", other color format", other != nullptr, Host::Now() - started, error);
+            if (other != nullptr) Send<void>(other, "release");
+        }
+        __atomic_store_n(&substitute, library, __ATOMIC_RELEASE);
+    }
+
+    static void TryAll(uint32_t when) {
+        constexpr uint64_t LongestNanoseconds = 120000000000;
+        const uint64_t began = Host::Now();
+        const uint32_t count = Word(trials + 4);
+        const uint8_t* at = trials + 8;
+        const uint8_t* const end = trials + trialBytes;
+        void* const pool = runtime.pushPool();
+        void* const vertex = CompileText(MakeText("#include <metal_stdlib>\nusing namespace metal;\nvertex float4 rx_vertex(uint index [[vertex_id]]) { return float4(float(index & 1u), float(index >> 1u), 0.0, 1.0); }\n"), nullptr);
+        for (uint32_t index = 0; vertex != nullptr && index < count && end - at >= 12; ++index) {
+            const uint32_t nameBytes = Word(at);
+            const uint32_t sourceBytes = Word(at + 4);
+            const uint32_t flags = Word(at + 8);
+            const char* const name = reinterpret_cast<const char*>(at + 12);
+            const uint8_t* const packed = at + 12 + nameBytes;
+            if (static_cast<uint64_t>(end - at) < uint64_t{12} + nameBytes + sourceBytes) break;
+            at = packed + sourceBytes;
+            const bool first = index == 0 && original == nullptr;
+            if (!first && ((flags & when) == 0 || Host::Now() - began >= LongestNanoseconds)) continue;
+            void* const inner = runtime.pushPool();
+            if (void* source = Unpack(packed, sourceBytes); source != nullptr) {
+                if (first) __atomic_store_n(&original, Send<void*>(source, "retain"), __ATOMIC_RELEASE);
+                if ((flags & Fresh) != 0) {
+                    char comment[] = "\n// 0000000000000000";
+                    uint64_t value = Host::Now();
+                    for (int digit = 19; digit > 3; --digit, value >>= 4) comment[digit] = "0123456789abcdef"[value & 15];
+                    source = Send<void*>(source, "stringByAppendingString:", MakeText(comment));
+                }
+                if ((flags & when) != 0) TryOne(index, name, source, vertex, (flags & Usable) != 0);
+            }
+            runtime.popPool(inner);
+        }
+        runtime.popPool(pool);
+        Line line;
+        line.Text(" shader trials end, ms");
+        line.Decimal((Host::Now() - began) / 1000000);
+        line.Text(__atomic_load_n(&substitute, __ATOMIC_ACQUIRE) != nullptr ? " with a version that works" : " without a version that works");
+        line.Write();
+    }
+
+    static bool Wait(void* (*entry)(void*), int& done, int seconds) {
+        if (!Host::Run(entry, nullptr)) return true;
+        for (int wait = 0; wait < 2 * seconds; ++wait) {
+            if (__atomic_load_n(&done, __ATOMIC_ACQUIRE) != 0) return true;
+            Host::Sleep(500000);
+        }
+        __atomic_store_n(&done, 1, __ATOMIC_RELEASE);
+        return false;
+    }
+
+    static void* TryBefore(void*) {
+        __atomic_store_n(&tryingThread, Host::Thread(), __ATOMIC_RELEASE);
+        TryAll(Before);
+        __atomic_store_n(&tryingThread, nullptr, __ATOMIC_RELEASE);
+        __atomic_store_n(&beforeDone, 1, __ATOMIC_RELEASE);
+        return nullptr;
+    }
+
+    static void* TryDuring(void*) {
+        void* const pool = runtime.pushPool();
+        WaitForCompiler();
+        runtime.popPool(pool);
+        __atomic_store_n(&tryingThread, Host::Thread(), __ATOMIC_RELEASE);
+        TryAll(During);
+        __atomic_store_n(&tryingThread, nullptr, __ATOMIC_RELEASE);
+        __atomic_store_n(&duringDone, 1, __ATOMIC_RELEASE);
+        return nullptr;
+    }
+
+    static void* Replace(void* argument) {
+        auto* const replacement = static_cast<Replacement*>(argument);
+        void* const pool = runtime.pushPool();
+        if (__atomic_load_n(&duringDone, __ATOMIC_ACQUIRE) == 0 && !Wait(TryDuring, duringDone, 150)) {
+            Line line;
+            line.Text(" shader trials take too long, the game goes on without the rest");
+            line.Write();
+        }
+        void* const library = __atomic_load_n(&substitute, __ATOMIC_ACQUIRE);
+        Line line;
+        line.Text(library != nullptr ? " the shader is replaced by its first working version" : " no version of the shader works");
+        line.Write();
+        if (library != nullptr) Send<void*>(library, "retain");
+        __atomic_store_n(&nextPipelines, 4, __ATOMIC_RELEASE);
+        Finish(replacement->request, library, replacement->error);
+        runtime.popPool(pool);
+        return nullptr;
+    }
+
+    static void Finish(LibraryRequest* request, void* library, void* error) {
+        const auto* const handler = static_cast<const Block*>(request->handler);
+        reinterpret_cast<void (*)(const void*, void*, void*)>(reinterpret_cast<uintptr_t>(handler->invoke))(handler, library, error);
+        runtime.releaseBlock(handler);
+        Send<void>(request->source, "release");
+        Send<void>(request->options, "release");
     }
 
     static void WriteError(const char* text) {
@@ -316,8 +424,7 @@ private:
         line.Decimal(__atomic_load_n(&underway, __ATOMIC_RELAXED));
         line.Text(" compiled before");
         line.Decimal(__atomic_load_n(&compiled, __ATOMIC_RELAXED));
-        line.Text(" available MB");
-        line.Decimal(Host::AvailableMegabytes());
+        Host::WriteMemory(line);
         line.Write();
     }
 
@@ -362,33 +469,25 @@ private:
             const char* const text = ErrorText(error);
             WriteRequest(*request, "failed", elapsed);
             WriteError(text);
-            if (original != nullptr && Send<bool>(request->source, "isEqualToString:", original)) {
-                library = substitute;
-                if (library != nullptr) {
-                    Send<void*>(library, "retain");
-                    WaitForCompiler();
+            void* const known = __atomic_load_n(&original, __ATOMIC_ACQUIRE);
+            if (known != nullptr && Send<bool>(request->source, "isEqualToString:", known)) {
+                auto* const replacement = static_cast<Replacement*>(Host::Allocate(sizeof(Replacement)));
+                if (replacement != nullptr) {
+                    *replacement = {request, error != nullptr ? Send<void*>(error, "retain") : nullptr};
+                    again = Host::Run(Replace, replacement);
                 }
-                Line line;
-                line.Text(library != nullptr ? " the shader is replaced by its first working version" : " no version of the shader works");
-                line.Write();
             } else {
                 if (request->way == 0) WriteSource(request->number, request->source);
                 again = Contains(text, "XPC_ERROR") && Retry(*request);
             }
         }
-        if (!again) {
-            const auto* const handler = static_cast<const Block*>(request->handler);
-            reinterpret_cast<void (*)(const void*, void*, void*)>(reinterpret_cast<uintptr_t>(handler->invoke))(handler, library, error);
-            runtime.releaseBlock(handler);
-            Send<void>(request->source, "release");
-            Send<void>(request->options, "release");
-        }
+        if (!again) Finish(request, library, error);
         runtime.popPool(pool);
     }
 
     static void CompileLibrary(void* target, void* selector, void* source, void* options, void* handler) {
         static constexpr BlockSize Size{0, sizeof(LibraryRequest)};
-        auto* const request = !__atomic_load_n(&trying, __ATOMIC_ACQUIRE) && source != nullptr && options != nullptr && handler != nullptr ? static_cast<LibraryRequest*>(Host::Allocate(sizeof(LibraryRequest))) : nullptr;
+        auto* const request = __atomic_load_n(&tryingThread, __ATOMIC_ACQUIRE) != Host::Thread() && source != nullptr && options != nullptr && handler != nullptr ? static_cast<LibraryRequest*>(Host::Allocate(sizeof(LibraryRequest))) : nullptr;
         if (request == nullptr) {
             compileLibrary(target, selector, source, options, handler);
             return;
@@ -402,33 +501,61 @@ private:
         Start(request);
     }
 
-    static void StateDone(const StateRequest& request, void* state, void* error) {
+    static void WriteFormats(Line& line, void* descriptor) {
+        void* const colors = Send<void*>(descriptor, "colorAttachments");
+        line.Text(" color formats");
+        for (uint64_t index = 0; index < 4; ++index) line.Decimal(Send<uint64_t>(Send<void*>(colors, "objectAtIndexedSubscript:", index), "pixelFormat"));
+        line.Text(" depth format");
+        line.Decimal(Send<uint64_t>(descriptor, "depthAttachmentPixelFormat"));
+        line.Text(" samples");
+        line.Decimal(Send<uint64_t>(descriptor, "rasterSampleCount"));
+    }
+
+    static bool StateDone(const StateRequest& request, void* state, void* error) {
+        constexpr int MostTries = 3;
         const uint64_t elapsed = Host::Now() - request.started;
-        if (state != nullptr && elapsed < SlowNanoseconds) return;
+        const bool watched = __atomic_load_n(&nextPipelines, __ATOMIC_ACQUIRE) > 0 && __atomic_fetch_sub(&nextPipelines, 1, __ATOMIC_ACQ_REL) > 0;
+        if (state != nullptr && elapsed < SlowNanoseconds && !watched) return false;
         void* const pool = runtime.pushPool();
+        const char* const text = state == nullptr ? ErrorText(error) : "";
+        const bool again = state == nullptr && request.descriptor != nullptr && request.tries < MostTries && Contains(text, "XPC_ERROR");
         Line line;
         line.Text(" ");
         line.Text(request.kind);
-        line.Text(state != nullptr ? " pipeline was slow, ms" : " pipeline failed, ms");
+        line.Text(state != nullptr ? " pipeline made, ms" : " pipeline failed, ms");
         line.Decimal(elapsed / 1000000);
+        line.Text(" try");
+        line.Decimal(static_cast<uint64_t>(request.tries));
+        if (request.descriptor != nullptr) WriteFormats(line, request.descriptor);
         line.Text(" libraries compiled");
         line.Decimal(__atomic_load_n(&compiled, __ATOMIC_RELAXED));
-        line.Text(" available MB");
-        line.Decimal(Host::AvailableMegabytes());
+        Host::WriteMemory(line);
         line.Write();
         if (state == nullptr) {
-            WriteError(ErrorText(error));
-            for (unsigned int index = 0; index < RecentSources; ++index)
+            WriteError(text);
+            for (unsigned int index = 0; !again && index < RecentSources; ++index)
                 if (void* const source = __atomic_exchange_n(&recent[index], nullptr, __ATOMIC_ACQ_REL); source != nullptr) WriteSource(1000000 + index, source);
         }
         runtime.popPool(pool);
+        return again;
     }
 
     static void RenderDone(StateRequest* request, void* state, void* error) {
-        StateDone(*request, state, error);
+        if (StateDone(*request, state, error)) {
+            auto* const next = static_cast<StateRequest*>(Host::Allocate(sizeof(StateRequest)));
+            if (next != nullptr) {
+                Host::Sleep(2000000);
+                *next = *request;
+                ++next->tries;
+                next->started = Host::Now();
+                createRender(next->target, next->selector, next->descriptor, next);
+                return;
+            }
+        }
         const auto* const handler = static_cast<const Block*>(request->handler);
         reinterpret_cast<void (*)(const void*, void*, void*)>(reinterpret_cast<uintptr_t>(handler->invoke))(handler, state, error);
         runtime.releaseBlock(handler);
+        Send<void>(request->descriptor, "release");
     }
 
     static void ComputeDone(StateRequest* request, void* state, void* reflection, void* error) {
@@ -438,20 +565,22 @@ private:
         runtime.releaseBlock(handler);
     }
 
-    static StateRequest* MakeState(void* handler, const void* invoke, const char* kind) {
+    static StateRequest* WatchState(void* handler, const void* invoke, const char* kind, void* target, void* selector, void* descriptor) {
         static constexpr BlockSize Size{0, sizeof(StateRequest)};
-        auto* const request = handler != nullptr ? static_cast<StateRequest*>(Host::Allocate(sizeof(StateRequest))) : nullptr;
-        if (request != nullptr) *request = {MakeBlock(invoke, Size), runtime.copyBlock(handler), Host::Now(), kind};
+        auto* const request = handler != nullptr && __atomic_load_n(&tryingThread, __ATOMIC_ACQUIRE) != Host::Thread() ? static_cast<StateRequest*>(Host::Allocate(sizeof(StateRequest))) : nullptr;
+        if (request != nullptr) *request = {MakeBlock(invoke, Size), runtime.copyBlock(handler), Host::Now(), kind, target, selector, descriptor, 1};
         return request;
     }
 
     static void CreateRenderState(void* target, void* selector, void* descriptor, void* handler) {
-        StateRequest* const request = MakeState(handler, reinterpret_cast<const void*>(RenderDone), "render");
+        void* const kept = Send<void*>(descriptor, "copy");
+        StateRequest* const request = WatchState(handler, reinterpret_cast<const void*>(RenderDone), "render", target, selector, kept);
+        if (request == nullptr) Send<void>(kept, "release");
         createRender(target, selector, descriptor, request != nullptr ? request : handler);
     }
 
     static void CreateComputeState(void* target, void* selector, void* descriptor, uint64_t options, void* handler) {
-        StateRequest* const request = MakeState(handler, reinterpret_cast<const void*>(ComputeDone), "compute");
+        StateRequest* const request = WatchState(handler, reinterpret_cast<const void*>(ComputeDone), "compute", target, selector, nullptr);
         createCompute(target, selector, descriptor, options, request != nullptr ? request : handler);
     }
 };

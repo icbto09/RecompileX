@@ -168,6 +168,24 @@ and samples the game without pause. Its signature check is tested against a sign
 a changed and an unsigned library. Its phone-only code ran on Linux against
 stand-ins for the Apple functions, and has not run on a phone.
 
+**The unchanged shader compiles before the game runs (December 24, 2026, user log).**
+With version 11 of the tweak, Metal returned the library and the pipeline of all the
+first eight versions within 2 ms, including the unchanged source. That is too fast to
+compile 2.4 MB, so iOS most likely had them in its shader cache from an earlier start
+of the game, when the tweak had compiled them. The log shows one start only and does
+not prove it. The run then stayed in the ninth version, compiled without optimization,
+until the user quit; the time limit was only checked between versions.
+
+The likely reason for the failure in the game is therefore memory: before the game
+starts the app uses 30 MB, at the failure 5.5 GB. Others report a memory limit of the
+compiler process, on macOS a soft limit of 500 MB, which counts when memory is short.
+On the phone neither the limit nor the reason is measured yet.
+
+Version 12 compiles the shader before the game and again when the game asks for it,
+with a new comment each time so that no cache can answer, and logs the memory of the
+whole phone. Both phases have a time limit that holds during a compile. It then gives
+the game the library that worked. It is tested on the host only.
+
 **The shader that ends Apple's compiler (December 24, 2026, user log).** Version 10 of
 the stop-report tweak worked on the phone and caught it: the title's lighting pixel
 shader, 403,348 SPIR-V words and 2.4 MB of Metal source, with 30,000 lines in one
