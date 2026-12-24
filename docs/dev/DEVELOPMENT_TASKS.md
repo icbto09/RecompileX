@@ -100,13 +100,15 @@ reset or discard unique commits or edits to recover repository access.
 
 ## Current tasks — PRAGMATA runtime (P0); Preview 4 suspended
 
-- **P0 — PRAGMATA: about 2 to 3 frames per second, limited by the GPU.** The opening
-  video plays and the settings screen appears. Run version 14 of the stop-report tweak:
-  it offers native 16-bit floats to the driver if the phone computes them exactly.
-  Compare the `[gputime]` lines with the run before (264 to 288 ms per frame before the
-  video, 412 to 507 ms after it). Then find out what the untimed GPU work is.
+- **P0 — PRAGMATA: about 2 to 3 frames per second, limited by the GPU.** The phone
+  computes 16-bit floats exactly. Run version 15 of the stop-report tweak, which offers
+  them to the driver, and compare the `[gputime]` lines with 258 to 282 ms per frame.
+  Then find out what the untimed GPU work is.
+- **P0 — PRAGMATA: no sound.** Read the `mixer` and `[audioout2]` lines of the version
+  15 run. Then run the panner jobs in `libSceAcm` and after them the reverb jobs.
 - **P0 — Full player build with the fixes that the tweak proved.** It carries the video
-  callbacks, the json2 callbacks, the 16 GiB host limit and native f16. It needs the
+  callbacks, the json2 callbacks, the 16 GiB host limit, native f16 and the root
+  certificates. It needs the
   user's approval and the Mac. Inspect the scripts for a local one-command build first.
 - **P0 — Large shaders in the player, for every title.** Until now only the tweak
   handles them. When Apple's compiler ends, compile for size (MoltenVK has no option for

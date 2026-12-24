@@ -168,6 +168,25 @@ and samples the game without pause. Its signature check is tested against a sign
 a changed and an unsigned library. Its phone-only code ran on Linux against
 stand-ins for the Apple functions, and has not run on a phone.
 
+**PRAGMATA runs for almost six minutes; no sound; ninth stop (December 24, 2026, user report and log).**
+With version 14 of the tweak the game went past the settings screen and stopped after about
+340 seconds.
+
+- *16-bit floats are exact on the A20 Pro.* All 143,363 results of the tweak's own
+  measurement match. The driver did not learn this: the tweak looked for the driver
+  library by the name `sceAgcDriverAcquireRazorACQ`, which is in the symbol table of the
+  library but not among its exports, where NIDs replace such names. The run therefore
+  used the emulation again, at 258 to 282 ms of GPU time per frame. Version 15 finds the
+  library by its file name.
+- *The stop.* `SSL: cannot open the system CA list`. The game opens a secure connection,
+  and libkernel finds no list of root certificates on iOS. The packaged player now
+  carries one, and version 15 of the tweak supplies one for the installed player.
+- *No sound.* The game mixes its sound with `sceAcm_Panner` and `sceAcm_ConvReverb_SharedInput`.
+  `libSceAcm` encodes these jobs and does not run them, so their outputs keep what they
+  held before. That is the likely cause. It is not proven: no run has traced the audio
+  output. The upstream project does not run them either (`e5c728b7`). Version 15 logs
+  what the game passes, because the format of the parameters and gains is unknown.
+
 **PRAGMATA plays its opening video and reaches its settings screen (December 24, 2026, user report and logs).**
 With version 13 of the stop-report tweak the video started, delivered pictures and was
 closed by the game. The player then quit from the settings screen after 203 seconds.

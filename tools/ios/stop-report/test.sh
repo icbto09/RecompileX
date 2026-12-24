@@ -11,6 +11,8 @@ cxx=${CXX:-clang++-18}
 "$work/half"
 "$cxx" -std=c++20 -O1 -Wall -Wextra -Werror -o "$work/video" "$source_dir/VideoPlayerTest.cpp"
 "$work/video"
+"$cxx" -std=c++20 -O1 -Wall -Wextra -Werror -o "$work/mixer" "$source_dir/MixerWatchTest.cpp"
+"$work/mixer"
 "$cxx" -std=c++20 -O1 -Wall -Wextra -Werror -o "$work/shaders" "$source_dir/ShaderCompileTest.cpp"
 "$work/shaders"
 printf 'fragment float4 main0() { return 1.0; }\n' > "$work/one.metal"
@@ -30,6 +32,11 @@ python3 -c 'import sys
 library, trials = (open(path, "rb").read() for path in sys.argv[1:])
 assert trials in library
 print("ok trials in the tweak")' "$work/trying/RecompileX-StopReport.dylib" "$work/trials"
+printf -- '-----BEGIN CERTIFICATE-----\nTEST\n-----END CERTIFICATE-----\n' > "$work/roots.pem"
+STOP_REPORT_CERTIFICATES=$work/roots.pem "$source_dir/build.sh" "$work/certified"
+strings -a "$work/certified/RecompileX-StopReport.dylib" > "$work/certified/texts"
+grep -qx TEST "$work/certified/texts" && grep -qx SSL_CERT_FILE "$work/certified/texts"
+echo "ok certificates in the tweak"
 "$cxx" -std=c++20 -O1 -Wall -Wextra -Werror -o "$work/rebind" "$source_dir/RebindTest.cpp"
 "$source_dir/build.sh" "$work/ios"
 library=$work/ios/RecompileX-StopReport.dylib

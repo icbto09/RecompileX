@@ -1,5 +1,6 @@
 #include "HalfMath.hpp"
 #include "Inventory.hpp"
+#include "MixerWatch.hpp"
 #include "ShaderCompile.hpp"
 #include "Signature.hpp"
 #include "VideoPlayer.hpp"
@@ -76,6 +77,10 @@ long write(int descriptor, const void* bytes, size_t size);
 #ifdef STOP_REPORT_TRIALS
 extern const uint8_t stopReportTrials[];
 extern const uint8_t stopReportTrialsEnd[];
+#endif
+#ifdef STOP_REPORT_CERTIFICATES
+extern const char stopReportCertificates[];
+extern const char stopReportCertificatesEnd[];
 #endif
 }
 #else
@@ -1132,7 +1137,7 @@ void WaitForArrival() {
 }
 
 void RedirectExits();
-bool Redirect(const char* librarySymbol, const char* import, const void* replacement);
+bool WritePointer(uint64_t slot, uint64_t value);
 
 struct ShaderHost {
     using Line = ::Line;
@@ -1155,7 +1160,46 @@ struct HalfHost {
 
     static void* Find(const char* name) { return ::Find(name); }
     static void* Lookup(void* library, const char* name) { return dlsym(library, name); }
-    static bool RedirectLookup(const void* replacement) { return Redirect("sceAgcDriverAcquireRazorACQ", "_dlsym", replacement); }
+    static bool RedirectLookup(const void* replacement) {
+        int changed = 0;
+        for (uint32_t index = 0; index < _dyld_image_count(); ++index) {
+            const char* const path = _dyld_get_image_name(index);
+            const auto* const header = static_cast<const uint8_t*>(static_cast<const void*>(_dyld_get_image_header(index)));
+            if (path == nullptr || header == nullptr || !stop_report::Same(FileName(path), "libSceAgcDriver.prx", 64)) continue;
+            changed += stop_report::RebindImport(header, "_dlsym", reinterpret_cast<uint64_t>(replacement), WritePointer);
+        }
+        Line line;
+        line.Text(" driver lookups redirected");
+        line.Decimal(static_cast<uint64_t>(changed));
+        line.Write();
+        return changed > 0;
+    }
+};
+
+template <typename Visit>
+void EachLoadedLibrary(const char* start, Visit&& visit) {
+    constexpr int AlreadyLoaded = 0x11;
+    for (uint32_t index = 0; index < _dyld_image_count(); ++index) {
+        const char* const path = _dyld_get_image_name(index);
+        const char* const name = path != nullptr ? FileName(path) : "";
+        size_t same = 0;
+        while (start[same] != 0 && name[same] == start[same]) ++same;
+        if (start[same] != 0) continue;
+        if (void* const library = dlopen(path, AlreadyLoaded); library != nullptr) visit(library);
+    }
+}
+
+struct MixerHost {
+    using Line = ::Line;
+
+    static void* Find(const char* name) { return ::Find(name); }
+    static void* FindIn(void* library, const char* name) { return dlsym(library, name); }
+    static bool Copy(uint64_t address, void* bytes, uint64_t size) {
+        uintptr_t copied = 0;
+        return address != 0 && vm_read_overwrite(mach_task_self_, address, size, reinterpret_cast<uintptr_t>(bytes), &copied) == 0 && copied == size;
+    }
+    template <typename Visit>
+    static void EachMixerLibrary(Visit&& visit) { EachLoadedLibrary("libSceAcm", visit); }
 };
 
 struct VideoHost {
@@ -1165,19 +1209,37 @@ struct VideoHost {
     static void* FindIn(void* library, const char* name) { return dlsym(library, name); }
     static bool Read(uint64_t address, uint64_t& value) { return ::Read(address, value); }
     template <typename Visit>
-    static void EachVideoLibrary(Visit&& visit) {
-        constexpr int AlreadyLoaded = 0x11;
-        const char start[] = "libSceAvPlayer";
-        for (uint32_t index = 0; index < _dyld_image_count(); ++index) {
-            const char* const path = _dyld_get_image_name(index);
-            const char* const name = path != nullptr ? FileName(path) : "";
-            size_t same = 0;
-            while (same + 1 < sizeof(start) && name[same] == start[same]) ++same;
-            if (same + 1 != sizeof(start)) continue;
-            if (void* const library = dlopen(path, AlreadyLoaded); library != nullptr) visit(library);
-        }
-    }
+    static void EachVideoLibrary(Visit&& visit) { EachLoadedLibrary("libSceAvPlayer", visit); }
 };
+
+#ifdef STOP_REPORT_CERTIFICATES
+bool WriteCertificates(const char* path) {
+    constexpr int WriteCreateEmpty = 0x601;
+    const int file = open(path, WriteCreateEmpty, 0644);
+    if (file < 0) return false;
+    const char* at = stopReportCertificates;
+    while (at < stopReportCertificatesEnd) {
+        const long done = write(file, at, static_cast<size_t>(stopReportCertificatesEnd - at));
+        if (done <= 0) break;
+        at += done;
+    }
+    close(file);
+    return at == stopReportCertificatesEnd;
+}
+
+void OfferCertificates() {
+    static char path[1100];
+    const char* const home = getenv("HOME");
+    size_t size = 0;
+    for (; home != nullptr && home[size] != 0 && size < 1000; ++size) path[size] = home[size];
+    for (const char letter : "/Documents/rx-certificates.pem") path[size++] = letter;
+    const bool offered = home != nullptr && WriteCertificates(path);
+    if (offered) setenv("SSL_CERT_FILE", path, 0);
+    Line line;
+    line.Text(offered ? " certificates offered to the game" : " certificates not offered to the game");
+    line.Write();
+}
+#endif
 
 void* Watch(void*) {
     Line line;
@@ -1200,6 +1262,12 @@ void* Watch(void*) {
     line.Text(" video player functions watched");
     line.Decimal(static_cast<uint64_t>(stop_report::VideoPlayer<VideoHost>::Install()));
     line.Write();
+    line.Text(" mixer functions watched");
+    line.Decimal(static_cast<uint64_t>(stop_report::MixerWatch<MixerHost>::Install()));
+    line.Write();
+#ifdef STOP_REPORT_CERTIFICATES
+    OfferCertificates();
+#endif
     stop_report::HalfMath<HalfHost>::Offer();
     stop_report::ShaderCompile<ShaderHost>::MakeKept();
 #ifdef STOP_REPORT_TRIALS
@@ -1442,7 +1510,7 @@ bool WritePointer(uint64_t slot, uint64_t value) {
     return true;
 }
 
-bool Redirect(const char* librarySymbol, const char* import, const void* replacement) {
+void Redirect(const char* librarySymbol, const char* import, const void* replacement) {
     Dl_info info{};
     int changed = 0;
     if (const void* symbol = Find(librarySymbol); symbol != nullptr && dladdr(symbol, &info) != 0)
@@ -1454,7 +1522,6 @@ bool Redirect(const char* librarySymbol, const char* import, const void* replace
     line.Text(import);
     line.Text(changed > 0 ? " redirected" : " not redirected");
     line.Write();
-    return changed > 0;
 }
 
 void RedirectExits() {
@@ -1479,7 +1546,7 @@ void Prepare() {
     constexpr const char* Kernel = "EnterGuestMainStack_nid_no_patch";
     constexpr const char* Runtime = "LibcRunEndFlush_nid_no_patch";
     Line line;
-    line.Text(" version 14");
+    line.Text(" version 15");
     line.Write();
     Redirect(Kernel, "_pthread_create", reinterpret_cast<const void*>(CreateThread));
     Redirect(Kernel, "_pthread_attr_setstacksize", reinterpret_cast<const void*>(LargerStack));
