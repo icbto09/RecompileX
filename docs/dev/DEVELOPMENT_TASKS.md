@@ -100,12 +100,13 @@ reset or discard unique commits or edits to recover repository access.
 
 ## Current tasks — PRAGMATA runtime (P0); Preview 4 suspended
 
-- **P0 — PRAGMATA startup: sixth stop, larger memory plan ready to try.** Needs the
-  test IPA with the changed `libc.prx`, the new plan in RxProbe's `MemoryPlans` folder
-  and a conversion that keeps the cache. No RxProbe build is needed. If area 0 runs
-  out again, take space from areas 1 and 2. Later hurdles: memory (5 GB at the start
-  screen, about 8.2 GB allowed), no mesh shaders, no multisampled storage images, and
-  `v_permlanex16_b32` beyond the host subgroup.
+- **P0 — PRAGMATA startup: seventh stop, a fragment shader ends Apple's shader
+  compiler.** Needs a run with version 10 of the stop-report tweak, which logs the
+  shader's Metal source and tries other compile settings. No build or conversion is
+  needed for it. Then change the shader translation or the compile settings in the
+  driver, for every title. If area 0 runs out again, take space from areas 1 and 2.
+  Later hurdles: memory (5.5 GB used, about 8.2 GB allowed), no mesh shaders, no
+  multisampled storage images, and `v_permlanex16_b32` beyond the host subgroup.
 - **Keep the shader cache across app updates.** The player does not set
   `ANYPS5_SHADER_CACHE_DIR`, so the cache lies in the app's folder and an update
   deletes it. Set it to a folder in the app's data, with a size limit: PRAGMATA's

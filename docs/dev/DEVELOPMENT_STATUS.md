@@ -168,13 +168,32 @@ and samples the game without pause. Its signature check is tested against a sign
 a changed and an unsigned library. Its phone-only code ran on Linux against
 stand-ins for the Apple functions, and has not run on a phone.
 
+**Sixth stop passed on the phone, seventh stop is Apple's shader compiler (December
+24, 2026, user log).** With the larger plan the gray start screen came within seconds
+and PRAGMATA ran for 18 seconds. Area 0 now reaches 12.5 GiB, just past the 12 GiB of
+the previous plan. The app used 5.5 GB and iOS allowed 2.6 GB more. The shader cache
+had 3,702 hits.
+
+The presenter thread then built a graphics pipeline whose fragment shader MoltenVK
+could not compile: `Compilation failed due to an interrupted connection:
+XPC_ERROR_CONNECTION_INTERRUPTED. This error occurred after multiple retries`. iOS
+compiles Metal source in a separate process, which ended each time it tried this
+shader. Whether it crashes or runs out of memory is not known, and the log does not
+name the shader. Turning fast math off, which avoids one known crash of that
+compiler on large fragment shaders, should not help: the game shaders ask for signed
+zeros, infinities and NaNs, so MoltenVK should already compile them without it.
+
+Version 10 of the stop-report tweak logs each pipeline's shaders, writes the Metal
+source of a failed shader to the log and compiles it again with other settings. It is
+tested on the host with a stand-in for Metal and has not run on a phone.
+
 **The larger plan is converted (December 24, 2026, user log).** The plan had been in
 the wrong folder. The next conversion found 837 cached objects and compiled three:
 `Image.s`, which is assembled every time so far, and two C++ files, as expected for the
 two places the plan changes. The game library's SHA-256 changed. RxProbe did not log the
 converter's `memory plan` lines, because it kept at most one ordinary line per second.
 It now always keeps them, and those about instructions without a translation. That
-change is not built yet. The game has not run with the new plan yet.
+change is not built yet.
 
 Each PRAGMATA conversion leaves about 2 GB in RxProbe's Documents: a 1.19 GB copy in
 `RecompileX-Linked`, the IPA and its ZIP.

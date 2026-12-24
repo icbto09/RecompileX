@@ -1,4 +1,5 @@
 #include "Inventory.hpp"
+#include "ShaderCompile.hpp"
 #include "Signature.hpp"
 
 #include <stddef.h>
@@ -38,6 +39,7 @@ int mincore(const void* address, size_t size, char* pages);
 size_t os_proc_available_memory(void);
 int vm_read_overwrite(unsigned int task, uintptr_t address, uintptr_t size, uintptr_t data, uintptr_t* copied);
 void* dlsym(void* handle, const char* name);
+void* malloc(size_t size);
 int dladdr(const void* address, Dl_info* info);
 int setenv(const char* name, const char* value, int overwrite);
 int sigaction(int number, const AppleSignalAction* action, AppleSignalAction* previous);
@@ -1392,11 +1394,21 @@ void RedirectExits() {
     line.Write();
 }
 
+struct ShaderHost {
+    using Line = ::Line;
+
+    static void* Find(const char* name) { return ::Find(name); }
+    static void* Allocate(size_t size) { return malloc(size); }
+    static uint64_t Now() { return ::Now(); }
+    static uint64_t AvailableMegabytes() { return os_proc_available_memory() >> 20; }
+    static void Sleep(unsigned int microseconds) { usleep(microseconds); }
+};
+
 void Prepare() {
     constexpr const char* Kernel = "EnterGuestMainStack_nid_no_patch";
     constexpr const char* Runtime = "LibcRunEndFlush_nid_no_patch";
     Line line;
-    line.Text(" version 9");
+    line.Text(" version 10");
     line.Write();
     Redirect(Kernel, "_pthread_create", reinterpret_cast<const void*>(CreateThread));
     Redirect(Kernel, "_pthread_attr_setstacksize", reinterpret_cast<const void*>(LargerStack));
@@ -1405,6 +1417,8 @@ void Prepare() {
     Redirect(Runtime, "__exit", reinterpret_cast<const void*>(ReportedExit));
     Redirect(Runtime, "_mprotect", reinterpret_cast<const void*>(ReportedProtect));
     CatchExceptions();
+    line.Text(stop_report::ShaderCompile<ShaderHost>::Install() ? " watching the shader compiler" : " not watching the shader compiler");
+    line.Write();
     void* watcher = nullptr;
     pthread_create(&watcher, nullptr, Watch, nullptr);
     line.Text(" ready");
@@ -1427,6 +1441,7 @@ struct Install {
     Install() {
         setenv("APS5_TRACE_MEMORY", "1", 1);
         setenv("APS5_TRACE_EXIT", "1", 1);
+        setenv("APS5_LOG_PIPELINE_BUILD_START", "1", 1);
 #ifdef __APPLE__
         const AppleSignalStack stack{signalStack, sizeof(signalStack), 0};
         sigaltstack(&stack, nullptr);
