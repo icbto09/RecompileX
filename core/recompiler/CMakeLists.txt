@@ -218,7 +218,7 @@ if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING AND CMAKE_SYSTEM_PROCESSOR MATCHES
             rx_avx_shuffles:bytes rx_avx_integer_ops:bytes rx_avx_float_ops:floats rx_avx_masked:bytes rx_avx_halves:floats rx_avx_bmi rx_avx_bmi_flags)
     rx_differential_test(atomic Atomics.c
         OPTIONS -O2 -mcx16 -msse2
-        CASES rx_atomic_fetch:bytes rx_atomic_exchange:bytes rx_atomic_bits:bytes rx_atomic_asm:bytes rx_atomic_threads:threads)
+        CASES rx_atomic_fetch:bytes rx_atomic_exchange:bytes rx_atomic_bits:bytes rx_atomic_asm:bytes rx_bit_strings:bytes rx_atomic_threads:threads)
     rx_differential_test(bridge Bridges.c
         HOST BridgeHost.cpp
         OPTIONS -O2

@@ -440,6 +440,8 @@ ConvertReport ConvertGame(const std::filesystem::path& game, const std::filesyst
             std::to_string(translation.largestFunctionSourceBytes) + " bytes, largest compilation unit " +
             std::to_string(translation.largestCompilationUnitBytes) + " bytes");
         say("translated " + std::to_string(result.functions) + " functions, " + std::to_string(result.instructions) + " instructions");
+        for (const auto& [name, count] : recovered.unsupported) translation.unsupported[name] += count;
+        for (const auto& [name, count] : translation.unsupported) say("without a translation: " + name + ", " + std::to_string(count) + " places");
     });
 
     const auto imageDirectory = root / "image";

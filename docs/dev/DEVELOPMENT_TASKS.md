@@ -100,12 +100,14 @@ reset or discard unique commits or edits to recover repository access.
 
 ## Current tasks — PRAGMATA runtime (P0); Preview 4 suspended
 
-- **P0 — PRAGMATA startup: fourth stop, memory plan ready.** Needs one RxProbe build
-  on the Mac mini, a conversion that keeps the cache, and a run with version 8 of
-  `RecompileX-StopReport.dylib`. Expect one or two objects to compile. Check the use
-  of `0x3c00000000` at `0x8b7e7b5` in that log. Later hurdles: the game's pool is
-  `0x2bcc00000` bytes against about 7.9 GB that iOS allowed, and the phone's Vulkan
-  driver has no mesh shaders, which the AGC driver needs for some geometry programs.
+- **P0 — PRAGMATA startup: fifth stop, fixed in the source.** Before the next RxProbe
+  build, get a log with version 9 of `RecompileX-StopReport.dylib`. It lists the
+  instructions without a translation and the imports. Translate the listed ones
+  without changing an embedded header, which would discard the cache, and check the
+  imports against the library functions that only stop. Later hurdles: the game's pool
+  is `0x2bcc00000` bytes against about 7.9 GB that iOS allowed, the phone's Vulkan
+  driver has no mesh shaders, which the AGC driver needs for some geometry programs,
+  and four shaders need multisampled storage images, which it does not have either.
 - **Convert the remaining stored guest functions.** `libSceNpCommon` and
   `libSceAvPlayer` have the same fault, listed in
   [the debt fragment](debt/changes/fix-json2-stored-callbacks.md).

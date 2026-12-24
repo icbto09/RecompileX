@@ -168,17 +168,30 @@ and samples the game without pause. Its signature check is tested against a sign
 a changed and an unsigned library. Its phone-only code ran on Linux against
 stand-ins for the Apple functions, and has not run on a phone.
 
-**Memory plan for PRAGMATA added, host-tested, waiting for a build (December 24,
-2026).** The user allowed the exception. The
-[memory plan](RECOMPILER.md#memory-plan-for-one-title) changes six constants. The
-game's own setup code, taken from the user's private log, translates with exactly
-those six changed and the same source size. Without a plan the translation of a
-706,931-instruction game is identical to the previous translator's; with a test plan
-one of its 25 files changes. The app code that passes the folders has not been
-compiled, because this environment has no Apple SDK. Nothing has run on the phone.
-Version 8 of the stop report tweak also logs the code around addresses the game uses
-at most four times, their last bytes and their negated values. One of them,
-`0x3c00000000` at `0x8b7e7b5`, is the end of area 0 and has not been read yet.
+**Fourth stop passed on the phone, fifth stop fixed in the source (December 24, 2026,
+user log).** With the [memory plan](RECOMPILER.md#memory-plan-for-one-title) PRAGMATA
+maps blocks at `0x7500000000` and `0x7300000000`, 367 MiB in all, and registers its
+shaders. Areas 2 and 3 were not used yet. The game then stops at `0x554c39`:
+`lock bts [rdi], r8` had no translation. The translator handled `bt`, `bts`, `btr` and
+`btc` on memory only with a constant bit number. It now handles a register too, which
+selects a word before or after the address. `rx_bit_strings` compares all four, with
+and without `lock`, in 16, 32 and 64 bits, with the host CPU. This is not built or run
+on the phone yet.
+
+The conversion now logs every instruction without a translation, with its count. Two
+functions for each of 1,119 intrinsics of GCC's headers for this CPU showed what else
+the translator lacks: `crc32`, the AVX2 gathers, `vpcmpistrm`, `vpcmpestrm`,
+`vpcmpistri`, `vpcmpestri`, `vmpsadbw`, `vmaskmovdqu`, AES, SHA, `vpclmulqdq`,
+`movntss`, `movntsd`, `pushfq`, `popfq`, `clflush`, `emms` and `rdpmc`. Which of them
+PRAGMATA uses is not known. Version 9 of the stop report tweak lists the texts of the
+converted game, which name them, and its imports.
+
+`0x3c00000000` at `0x8b7e7b5` is not an address: the game stores its halves as two
+32-bit values. The two other places that looked related, `0x1926302` and `0x1926515`,
+pack sizes and physical offsets in one number. The plan needs no more changes there.
+
+In the same log four shaders fail with `storage image multisampling is unavailable on
+the target device`, and MoltenVK reports `mesh=0`. Neither stopped the game.
 
 **Fourth stop explained (December 24, 2026, user log).** Version 7
 of the tweak shows that PRAGMATA chooses its graphics addresses itself, from

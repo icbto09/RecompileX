@@ -782,6 +782,38 @@ private:
         }
     }
 
+    static bool IsBitString(const Decoded& decoded) {
+        switch (decoded.instruction.mnemonic) {
+        case ZYDIS_MNEMONIC_BT:
+        case ZYDIS_MNEMONIC_BTS:
+        case ZYDIS_MNEMONIC_BTR:
+        case ZYDIS_MNEMONIC_BTC:
+            return IsMemory(decoded.Op(0)) && decoded.Op(1).type == ZYDIS_OPERAND_TYPE_REGISTER;
+        default:
+            return false;
+        }
+    }
+
+    void EmitBitString(const Decoded& decoded) {
+        const auto mnemonic = decoded.instruction.mnemonic;
+        const unsigned w = decoded.Op(0).size;
+        const std::string type = Unsigned(w);
+        const bool locked = (decoded.instruction.attributes & ZYDIS_ATTRIB_HAS_LOCK) != 0;
+        Line(std::format("{{ const std::int64_t bit = static_cast<std::int{0}_t>({1}); const std::uint64_t at = ea + static_cast<std::uint64_t>((bit >> {2}) * {3}); "
+                         "const {4} mask = static_cast<{4}>({4}{{1}} << (bit & {5}));",
+            w, Read(decoded.Op(1), w), std::countr_zero(w), w / 8, type, w - 1));
+        if (mnemonic == ZYDIS_MNEMONIC_BT) {
+            Line(std::format("flags.cf = (rx::Load<{}>(at) & mask) != 0; }}", type));
+        } else if (locked) {
+            Line(std::format("const {0} old = rx::AtomicFetch<{0}, rx::AtomicOp::{1}>(at, {2}); flags.cf = (old & mask) != 0; }}", type,
+                mnemonic == ZYDIS_MNEMONIC_BTS ? "Or" : mnemonic == ZYDIS_MNEMONIC_BTR ? "And" : "Xor",
+                mnemonic == ZYDIS_MNEMONIC_BTR ? std::format("static_cast<{}>(~mask)", type) : "mask"));
+        } else {
+            Line(std::format("const {0} old = rx::Load<{0}>(at); rx::Store<{0}>(at, static_cast<{0}>({1})); flags.cf = (old & mask) != 0; }}", type,
+                mnemonic == ZYDIS_MNEMONIC_BTS ? "old | mask" : mnemonic == ZYDIS_MNEMONIC_BTR ? "old & ~mask" : "old ^ mask"));
+        }
+    }
+
     bool EmitAtomic(const Decoded& decoded) {
         const auto mnemonic = decoded.instruction.mnemonic;
         const auto& op0 = decoded.Op(0);
@@ -841,7 +873,7 @@ private:
         case ZYDIS_MNEMONIC_BTS:
         case ZYDIS_MNEMONIC_BTR:
         case ZYDIS_MNEMONIC_BTC: {
-            if (!memory || op1.type != ZYDIS_OPERAND_TYPE_IMMEDIATE) return false;
+            if (!memory) return false;
             const std::string mask = std::format("static_cast<{0}>({0}{{1}} << {1})", type, op1.imm.value.u & (w - 1));
             const std::string op = mnemonic == ZYDIS_MNEMONIC_BTS ? "Or" : mnemonic == ZYDIS_MNEMONIC_BTR ? "And" : "Xor";
             const std::string value = mnemonic == ZYDIS_MNEMONIC_BTR ? std::format("static_cast<{}>(~{})", type, mask) : mask;
@@ -919,6 +951,8 @@ private:
             if (!EmitAvx(decoded)) Unsupported(decoded);
         } else if (StringWidth(decoded) != 0) {
             if (!EmitString(decoded)) Unsupported(decoded, "string");
+        } else if (IsBitString(decoded)) {
+            EmitBitString(decoded);
         } else if (IsAtomic(decoded)) {
             if (!EmitAtomic(decoded)) Unsupported(decoded, "lock");
         } else {
@@ -1103,19 +1137,11 @@ private:
         case ZYDIS_MNEMONIC_CDQ: Line("r2 = (r0 & 0x80000000ull) ? 0xFFFFFFFFull : 0;"); return;
         case ZYDIS_MNEMONIC_CQO: Line("r2 = (r0 >> 63) ? ~0ull : 0;"); return;
         case ZYDIS_MNEMONIC_BT:
-            if (IsMemory(op0) && decoded.Op(1).type == ZYDIS_OPERAND_TYPE_REGISTER) {
-                Unsupported(decoded, "memory bit string");
-                return;
-            }
             Line(std::format("flags.cf = (({} >> ({} & {})) & 1) != 0;", Read(op0, width), Read(decoded.Op(1), width), width - 1));
             return;
         case ZYDIS_MNEMONIC_BTS:
         case ZYDIS_MNEMONIC_BTR:
         case ZYDIS_MNEMONIC_BTC: {
-            if (IsMemory(op0) && decoded.Op(1).type == ZYDIS_OPERAND_TYPE_REGISTER) {
-                Unsupported(decoded, "memory bit string");
-                return;
-            }
             const std::string update = mnemonic == ZYDIS_MNEMONIC_BTS ? "value | mask" : mnemonic == ZYDIS_MNEMONIC_BTR ? "value & ~mask" : "value ^ mask";
             Line(std::format("{{ const {0} value = {1}; const {0} mask = static_cast<{0}>({0}{{1}} << ({2} & {3})); flags.cf = (value & mask) != 0; {4} }}",
                 Unsigned(width), Read(op0, width), Read(decoded.Op(1), width), width - 1, Write(op0, width, std::format("static_cast<{}>({})", Unsigned(width), update))));

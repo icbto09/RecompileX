@@ -118,6 +118,30 @@ uint64_t rx_atomic_asm(uint64_t a, uint64_t b, uint64_t c) {
     return result;
 }
 
+#define BIT_STRING(instruction, type, index) \
+    __asm__ volatile(instruction " %2, %0" : "+m"(*(type*)middle), "=@ccc"(carry) : "r"((type)(index)) : "cc", "memory"); \
+    result = (result << 1 | (uint64_t)carry) ^ result >> 63
+
+#define BIT_STRINGS(prefix, suffix, type, bits) \
+    BIT_STRING("bt" suffix, type, ((int64_t)(b << (64 - bits))) >> (64 - bits)); \
+    BIT_STRING(prefix "bts" suffix, type, ((int64_t)((b >> 7) << (64 - bits))) >> (64 - bits)); \
+    BIT_STRING(prefix "btr" suffix, type, ((int64_t)((c >> 3) << (64 - bits))) >> (64 - bits)); \
+    BIT_STRING(prefix "btc" suffix, type, ((int64_t)((c >> 11) << (64 - bits))) >> (64 - bits)); \
+    BIT_STRING("bt" suffix, type, ((int64_t)((c >> 11) << (64 - bits))) >> (64 - bits))
+
+uint64_t rx_bit_strings(uint64_t a, uint64_t b, uint64_t c) {
+    char* middle = (char*)(a + 128);
+    uint64_t result = 0;
+    char carry;
+    BIT_STRINGS("", "q", uint64_t, 11);
+    BIT_STRINGS("", "l", uint32_t, 10);
+    BIT_STRINGS("", "w", uint16_t, 11);
+    BIT_STRINGS("lock ", "q", uint64_t, 10);
+    BIT_STRINGS("lock ", "l", uint32_t, 11);
+    BIT_STRINGS("lock ", "w", uint16_t, 9);
+    return result;
+}
+
 uint64_t rx_atomic_threads(uint64_t a, uint64_t b, uint64_t c) {
     uint64_t* counters = (uint64_t*)a;
     uint32_t* lock = (uint32_t*)(a + 64);
