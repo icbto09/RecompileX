@@ -15,6 +15,7 @@ int main(int argc, char** argv) {
         if (argc >= 9) options.parts = std::stoul(argv[8]);
         if (argc == 10) options.playerUpdate = argv[9];
         if (const char* cache = std::getenv("RX_CONVERT_CACHE"); cache != nullptr && *cache != '\0') options.cache = cache;
+        if (const char* plans = std::getenv("RX_MEMORY_PLANS"); plans != nullptr && *plans != '\0') options.memoryPlans = {plans};
         options.authorizeCompilation = [](const RxConvert::CompilePreflight& preflight) {
             std::cerr << "compile preflight: " << preflight.verifiedHits << " verified hits, " << preflight.misses.size()
                       << " misses, " << preflight.uncachedCppSourceBytes << " uncached C++ bytes. Type COMPILE to authorize.\n";

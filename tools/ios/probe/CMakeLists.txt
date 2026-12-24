@@ -89,12 +89,16 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
             "${rx_root}/tools/ios/convert/ConversionJournal.cpp"
             "${rx_root}/tools/ios/convert/LinkedGameRecovery.cpp"
             "${rx_root}/tools/ios/convert/SelfUnwrap.cpp"
-            "${rx_root}/core/recompiler/src/ElfImage.cpp" "${rx_root}/core/recompiler/src/Translator.cpp" "${rx_root}/core/recompiler/src/GuestImage.cpp")
+            "${rx_root}/core/recompiler/src/ElfImage.cpp" "${rx_root}/core/recompiler/src/Translator.cpp" "${rx_root}/core/recompiler/src/GuestImage.cpp"
+            "${rx_root}/core/recompiler/src/MemoryPlan.cpp")
         target_include_directories(rx_convert PUBLIC "${rx_root}/tools/ios/convert" "${CMAKE_CURRENT_SOURCE_DIR}" PRIVATE "${rx_root}/core/recompiler/src")
         target_compile_features(rx_convert PUBLIC cxx_std_20)
         target_link_libraries(rx_convert PUBLIC rx_toolchain probe_image relinker_core Zydis)
         target_link_libraries(RxProbe PRIVATE rx_convert)
         target_compile_definitions(RxProbe PRIVATE RXPROBE_CONVERT=1)
+        add_custom_command(TARGET RxProbe POST_BUILD
+            COMMAND "${CMAKE_COMMAND}" -E rm -rf "$<TARGET_BUNDLE_DIR:RxProbe>/MemoryPlans"
+            COMMAND "${CMAKE_COMMAND}" -E copy_directory "${rx_root}/tools/ios/convert/memory-plans" "$<TARGET_BUNDLE_DIR:RxProbe>/MemoryPlans")
         set(rx_player_dir "${rx_root}/core/recompiler/player")
         add_executable(RxPlayerUpdate MACOSX_BUNDLE "${rx_player_dir}/Player.mm")
         set_target_properties(RxPlayerUpdate PROPERTIES

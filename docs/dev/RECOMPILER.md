@@ -62,6 +62,47 @@ the end of the host's space; only its use as a limit is meant to work. Both
 limits have the same number of digits, so source sizes and the split into parts
 stay, and only objects that contain the constant are compiled again.
 
+## Memory plan for one title
+
+PRAGMATA (PPSA02530) hard-codes four graphics areas, 133 GiB in total, at addresses
+iOS never lets an app map. They have to move and shrink, and no general rule finds
+them: their values also serve as bit flags elsewhere in the code. A memory plan
+lists the instructions instead. It is an exception to the rule against
+title-specific changes, allowed by the repository's owner for this title on
+December 24, 2026. A new plan needs the same decision.
+
+A plan is a text file named after the title ID. The first line is `title` and the
+title ID; every other line has an instruction's address in the relinked file, the
+value it loads and the new value. Only 64-bit constant loads can be listed.
+
+| Area | Console | iPhone |
+| --- | --- | --- |
+| 0 | `0x2000000000`, 112 GiB | `0x7500000000`, 12 GiB |
+| 1 | `0x1d00000000`, 12 GiB less 64 KiB | `0x7300000000`, 4 GiB less 64 KiB |
+| 2 | `0x1b00000000`, 8 GiB | `0x7200000000`, 4 GiB |
+| 3 | `0x1ac0000000`, 1 GiB | `0x71c0000000`, 1 GiB |
+
+Area 0 stays larger than the 11 GiB of physical memory behind all four. Areas 1 and
+2 may turn out too small: nothing measured yet shows how much of them the game uses.
+Ordinary allocations keep 5.9 GiB below area 3, and the game's main pool keeps 4 GiB
+at `0x7400000000`. Each area keeps the low 32 bits of its address. Nothing reserves
+the areas, so an ordinary allocation larger than the space below them could land in
+one.
+
+- The plan is used only when every listed instruction loads the listed value.
+  Otherwise the log says so and the game is converted without it, as for another
+  version of the game.
+- The conversion fails if a listed instruction was not translated, so a plan is
+  never applied in part.
+- A new value has at most as many digits as the old one and is padded with zeros.
+  Source sizes and the split into parts stay, the cache key is unchanged, and only
+  the objects with a changed constant are compiled again.
+
+`tools/ios/convert/memory-plans` holds the plans; the RxProbe build copies them into
+the app. A file with the same name in the `MemoryPlans` folder of the app's Documents
+comes first, so a plan can be changed without a new build. `convert_game.py` uses the
+repository's plans, and `rx` takes one as `--memory-plan`.
+
 ## Large executable translation and current limits
 
 The user reports a PRAGMATA `eboot.bin` of about 220 MB. An earlier physical

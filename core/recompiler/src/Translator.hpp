@@ -21,8 +21,16 @@ struct PartComplexity {
 
 inline constexpr std::uint64_t ConsoleApplicationAreaEnd = 0xfc00000000;
 
+struct ConstantChange {
+    std::uint64_t expected = 0;
+    std::uint64_t replacement = 0;
+};
+
+using ConstantChanges = std::map<std::uint64_t, ConstantChange>;
+
 struct TranslationTarget {
     std::uint64_t applicationAreaEnd = ConsoleApplicationAreaEnd;
+    ConstantChanges constants;
 };
 
 struct TranslationReport {
@@ -36,6 +44,7 @@ struct TranslationReport {
     std::size_t largestCompilationUnitBytes = 0;
     std::map<std::string, std::size_t> unsupported;
     std::vector<std::uint64_t> movedAreaEnds;
+    std::vector<std::uint64_t> changedConstants;
 };
 
 struct TranslationOutput {

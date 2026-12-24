@@ -5,6 +5,7 @@
 #include "LinkedGameRecovery.hpp"
 #include "ElfImage.hpp"
 #include "GuestImage.hpp"
+#include "MemoryPlan.hpp"
 #include "SelfUnwrap.hpp"
 #include "Translator.hpp"
 #include <relinker/pipeline/Conversion.hpp>
@@ -272,6 +273,24 @@ std::string TitleName(const std::filesystem::path& game) {
     return name;
 }
 
+namespace {
+
+rx::ConstantChanges FindMemoryPlan(const std::vector<std::filesystem::path>& directories, const std::string& titleId, const Reporter& say) {
+    for (const auto& directory : directories) {
+        const auto path = directory / (titleId + ".txt");
+        if (!std::filesystem::is_regular_file(path)) continue;
+        const auto bytes = ReadFile(path);
+        auto plan = rx::ParseMemoryPlan(std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()));
+        if (plan.title != titleId) throw std::runtime_error("memory plan " + path.filename().string() + " is for " + plan.title);
+        say("memory plan for " + titleId + ": " + std::to_string(plan.changes.size()) + " constants, from " +
+            (directory.parent_path().filename() / directory.filename() / path.filename()).string());
+        return std::move(plan.changes);
+    }
+    return {};
+}
+
+}
+
 ConvertReport ConvertGame(const std::filesystem::path& game, const std::filesystem::path& baseIpa, const std::filesystem::path& work,
                           const std::filesystem::path& outputIpa, const std::filesystem::path& outputZip,
                           const std::vector<RxToolchain::VirtualFile>& headers, const ConvertOptions& options,
@@ -293,6 +312,7 @@ ConvertReport ConvertGame(const std::filesystem::path& game, const std::filesyst
     result.titleId = TitleId(game);
     result.title = TitleName(game);
     say("title " + result.titleId + " (" + result.title + ")");
+    auto memoryPlan = FindMemoryPlan(options.memoryPlans, result.titleId, say);
 
     std::vector<std::string> baseFrameworks;
     const auto base = root / "base.ipa";
@@ -369,7 +389,11 @@ ConvertReport ConvertGame(const std::filesystem::path& game, const std::filesyst
         std::sort(pointers.begin(), pointers.end());
         pointers.erase(std::unique(pointers.begin(), pointers.end()), pointers.end());
         say("jump imports discovered: " + std::to_string(jumps.size()));
-        const rx::TranslationTarget target{PhoneApplicationAreaEnd};
+        if (const auto mismatch = rx::MemoryPlanMismatch(image, memoryPlan); !mismatch.empty()) {
+            say("memory plan not used, it is for another version of the game: " + mismatch);
+            memoryPlan.clear();
+        }
+        const rx::TranslationTarget target{PhoneApplicationAreaEnd, memoryPlan};
         say("translation stage sizing and streaming generated C++" +
             std::string(targetPartBytes ? "; target source unit " + std::to_string(targetPartBytes) + " bytes, complete guest functions remain indivisible" : ""));
         auto translation = rx::TranslateSplitToDirectory(image, functions, parts, jumps, translated, [&](std::string_view checkpoint) {
@@ -394,6 +418,11 @@ ConvertReport ConvertGame(const std::filesystem::path& game, const std::filesyst
         std::string limits;
         for (const auto address : moved) limits += std::format("{}{:#x}", limits.empty() ? " at " : ", ", address);
         say(std::format("console address limit {:#x} moved to {:#x} in {} instructions{}", rx::ConsoleApplicationAreaEnd, PhoneApplicationAreaEnd, moved.size(), limits));
+        auto changed = std::move(translation.changedConstants);
+        changed.insert(changed.end(), recovered.changedConstants.begin(), recovered.changedConstants.end());
+        rx::RequireAppliedChanges(target.constants, changed);
+        for (const auto& [address, change] : target.constants)
+            say(std::format("memory plan changed {:#x} to {:#x} at {:#x}", change.expected, change.replacement, address));
         AddCount(translation.instructions, recovered.instructions);
         AddCount(translation.unsupportedInstructions, recovered.unsupportedInstructions);
         AddCount(translation.generatedSourceBytes, recovered.generatedSourceBytes);

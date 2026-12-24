@@ -35,6 +35,10 @@ std::string Literal(std::uint64_t value) {
     return std::format("0x{:x}ull", value);
 }
 
+std::string LiteralAsLongAs(std::uint64_t value, std::uint64_t other) {
+    return std::format("0x{:0{}x}ull", value, std::format("{:x}", other).size());
+}
+
 std::string Unsigned(unsigned bits) {
     switch (bits) {
     case 8: return "std::uint8_t";
@@ -426,6 +430,16 @@ private:
         const auto& source = decoded.Op(1);
         return target_.applicationAreaEnd != ConsoleApplicationAreaEnd && decoded.instruction.operand_width == 64 && IsGpr(decoded.Op(0)) &&
             source.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && source.imm.value.u == ConsoleApplicationAreaEnd;
+    }
+
+    const ConstantChange* PlannedChange(const Decoded& decoded) const {
+        const auto found = target_.constants.find(decoded.address);
+        if (found == target_.constants.end()) return nullptr;
+        const auto& source = decoded.Op(1);
+        if (decoded.instruction.operand_width != 64 || !IsGpr(decoded.Op(0)) || source.type != ZYDIS_OPERAND_TYPE_IMMEDIATE ||
+            source.imm.value.u != found->second.expected)
+            throw std::runtime_error(std::format("memory plan: the instruction at {:#x} does not load {:#x}", decoded.address, found->second.expected));
+        return &found->second;
     }
 
     static bool IsStack(const ZydisDecodedOperand& operand) {
@@ -982,7 +996,10 @@ private:
         case ZYDIS_MNEMONIC_PREFETCHNTA:
             return;
         case ZYDIS_MNEMONIC_MOV:
-            if (LoadsApplicationAreaEnd(decoded)) {
+            if (const auto* change = PlannedChange(decoded)) {
+                report_.changedConstants.push_back(decoded.address);
+                Line(Write(op0, width, std::format("static_cast<{}>({})", Unsigned(width), LiteralAsLongAs(change->replacement, change->expected))));
+            } else if (LoadsApplicationAreaEnd(decoded)) {
                 report_.movedAreaEnds.push_back(decoded.address);
                 Line(Write(op0, width, std::format("static_cast<{}>({})", Unsigned(width), Literal(target_.applicationAreaEnd))));
             } else if (IsGpr(op0) || IsMemory(op0)) Line(Write(op0, width, Read(decoded.Op(1), width)));
@@ -2463,7 +2480,8 @@ TranslationReport TranslateSplitToDirectory(const ElfImage& image, const std::ve
     }
     if (report.functions != emittedReport.functions || report.instructions != emittedReport.instructions ||
         report.unsupportedInstructions != emittedReport.unsupportedInstructions || report.traps != emittedReport.traps ||
-        report.unsupported != emittedReport.unsupported || report.movedAreaEnds != emittedReport.movedAreaEnds)
+        report.unsupported != emittedReport.unsupported || report.movedAreaEnds != emittedReport.movedAreaEnds ||
+        report.changedConstants != emittedReport.changedConstants)
         throw std::runtime_error("translation sizing and source emission passes produced different analysis results");
     report.generatedSourceBytes = moduleBytes;
     for (std::size_t index = 0; index < parts; ++index) {

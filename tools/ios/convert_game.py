@@ -263,7 +263,9 @@ def main():
     translated.mkdir(exist_ok=True)
     for stale in [*translated.glob("Part*.cpp"), *translated.glob("Entries*.cpp")]:
         stale.unlink()
-    run([rx, app, "--output-dir", translated, "--parts", parts, "--application-area-end", "0x8400000000", "--report"])
+    plan = REPO / "tools" / "ios" / "convert" / "memory-plans" / f"{title_id(game)}.txt"
+    run([rx, app, "--output-dir", translated, "--parts", parts, "--application-area-end", "0x8400000000", "--report",
+         *(["--memory-plan", plan] if plan.is_file() else [])])
     entry, _ = elf_entry_and_low(source / "eboot.elf")
     _, low = elf_entry_and_low(app)
     image = work / "image"

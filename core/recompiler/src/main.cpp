@@ -1,5 +1,6 @@
 #include "ElfImage.hpp"
 #include "GuestImage.hpp"
+#include "MemoryPlan.hpp"
 #include "Translator.hpp"
 
 #include <algorithm>
@@ -14,7 +15,7 @@
 namespace {
 
 int Usage() {
-    std::cerr << "usage: rx <input.elf> (-o <output.cpp> | --output-dir <directory> --parts <count> [--target-part-bytes <bytes>]) [--application-area-end <address>] [--function <name>]... [--report]\n";
+    std::cerr << "usage: rx <input.elf> (-o <output.cpp> | --output-dir <directory> --parts <count> [--target-part-bytes <bytes>]) [--application-area-end <address>] [--memory-plan <file>] [--function <name>]... [--report]\n";
     return 2;
 }
 
@@ -27,6 +28,7 @@ int main(int argc, char** argv) {
         std::string directory;
         std::size_t parts = 0;
         std::size_t targetPartBytes = 0;
+        std::string memoryPlan;
         rx::TranslationTarget target;
         std::vector<std::string> names;
         bool report = false;
@@ -38,6 +40,7 @@ int main(int argc, char** argv) {
             else if (argument == "--parts" && index + 1 < argc) parts = std::stoul(argv[++index]);
             else if (argument == "--target-part-bytes" && index + 1 < argc) targetPartBytes = std::stoull(argv[++index]);
             else if (argument == "--application-area-end" && index + 1 < argc) target.applicationAreaEnd = std::stoull(argv[++index], nullptr, 0);
+            else if (argument == "--memory-plan" && index + 1 < argc) memoryPlan = argv[++index];
             else if (argument == "--report") report = true;
             else if (!argument.empty() && argument[0] != '-' && input.empty()) input = argument;
             else return Usage();
@@ -46,6 +49,15 @@ int main(int argc, char** argv) {
             (targetPartBytes != 0 && directory.empty())) return Usage();
 
         const auto image = rx::ElfImage::Load(input);
+        if (!memoryPlan.empty()) {
+            std::ifstream stream(memoryPlan, std::ios::binary);
+            if (!stream) throw std::runtime_error("cannot read " + memoryPlan);
+            target.constants = rx::ParseMemoryPlan(std::string(std::istreambuf_iterator<char>(stream), {})).changes;
+            if (const auto mismatch = rx::MemoryPlanMismatch(image, target.constants); !mismatch.empty()) {
+                std::cout << "rx: memory plan not used: " << mismatch << "\n";
+                target.constants.clear();
+            }
+        }
         std::vector<std::uint64_t> pointers;
         const auto jumps = rx::ReadJumpImports(input, [&](std::uint64_t address) { if (image.IsExecutable(address)) pointers.push_back(address); });
         std::vector<rx::ImageSymbol> functions;
@@ -87,6 +99,7 @@ int main(int argc, char** argv) {
             summary.largestFunctionSourceBytes = std::max(summary.largestFunctionSourceBytes, recovered.largestFunctionSourceBytes);
             summary.largestCompilationUnitBytes = std::max(summary.largestCompilationUnitBytes, recovered.largestCompilationUnitBytes);
             summary.movedAreaEnds.insert(summary.movedAreaEnds.end(), recovered.movedAreaEnds.begin(), recovered.movedAreaEnds.end());
+            summary.changedConstants.insert(summary.changedConstants.end(), recovered.changedConstants.begin(), recovered.changedConstants.end());
             for (const auto& [mnemonic, count] : recovered.unsupported) summary.unsupported[mnemonic] += count;
         }
         std::cout << "rx: " << summary.functions << " functions, " << summary.instructions << " instructions, " << summary.unsupportedInstructions
@@ -95,6 +108,9 @@ int main(int argc, char** argv) {
         std::cout << "rx: " << entries.size() << " entries recovered beside the function table\n";
         for (const auto address : summary.movedAreaEnds)
             std::cout << "rx: application area end moved to 0x" << std::hex << target.applicationAreaEnd << " at 0x" << address << std::dec << "\n";
+        rx::RequireAppliedChanges(target.constants, summary.changedConstants);
+        for (const auto address : summary.changedConstants)
+            std::cout << "rx: memory plan changed the constant at 0x" << std::hex << address << " to 0x" << target.constants.at(address).replacement << std::dec << "\n";
         if (report) {
             std::vector<std::pair<std::string, std::size_t>> missing(summary.unsupported.begin(), summary.unsupported.end());
             std::sort(missing.begin(), missing.end(), [](const auto& left, const auto& right) { return left.second > right.second; });

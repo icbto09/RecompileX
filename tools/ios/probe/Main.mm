@@ -952,6 +952,8 @@ static bool ConversionStageTransition(std::string_view message) {
             NSURL* cacheRoot = [[NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject
                 URLByAppendingPathComponent:@"ConvertCache" isDirectory:YES];
             options.cache = cacheRoot.fileSystemRepresentation;
+            options.memoryPlans = {std::filesystem::path(documents.fileSystemRepresentation) / "MemoryPlans",
+                std::filesystem::path(NSBundle.mainBundle.bundlePath.fileSystemRepresentation) / "MemoryPlans"};
 #if defined(RXPROBE_PLAYER_UPDATE)
             NSString* playerUpdate = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"PlayerUpdate.zip"];
             if ([NSFileManager.defaultManager fileExistsAtPath:playerUpdate]) options.playerUpdate = playerUpdate.fileSystemRepresentation;

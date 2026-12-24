@@ -56,7 +56,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
 endif()
 
 if(NOT CMAKE_CROSSCOMPILING)
-    add_executable(rx src/main.cpp src/ElfImage.cpp src/Translator.cpp src/GuestImage.cpp)
+    add_executable(rx src/main.cpp src/ElfImage.cpp src/Translator.cpp src/GuestImage.cpp src/MemoryPlan.cpp)
     target_compile_features(rx PRIVATE cxx_std_20)
     target_link_libraries(rx PRIVATE Zydis)
     add_executable(rx_image src/image_main.cpp src/GuestImage.cpp)
@@ -195,6 +195,10 @@ if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING AND CMAKE_SYSTEM_PROCESSOR MATCHES
     target_compile_options(rx_address_limit_functions PRIVATE -O2 -fcf-protection=none)
     add_test(NAME rx_address_limit COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/tests/AddressLimit.py"
         $<TARGET_FILE:rx> $<TARGET_FILE:rx_address_limit_functions>)
+    add_library(rx_memory_plan_functions SHARED tests/MemoryPlan.c)
+    target_compile_options(rx_memory_plan_functions PRIVATE -O2 -fcf-protection=none)
+    add_test(NAME rx_memory_plan COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/tests/MemoryPlan.py"
+        $<TARGET_FILE:rx> $<TARGET_FILE:rx_memory_plan_functions> "${rxRoot}/tools/ios/convert/memory-plans")
     enable_language(ASM)
     rx_differential_test(integer_split Functions.c
         PARTS 3

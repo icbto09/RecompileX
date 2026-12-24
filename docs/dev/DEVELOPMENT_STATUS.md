@@ -168,7 +168,19 @@ and samples the game without pause. Its signature check is tested against a sign
 a changed and an unsigned library. Its phone-only code ran on Linux against
 stand-ins for the Apple functions, and has not run on a phone.
 
-**Fourth stop explained, decision open (December 24, 2026, user log).** Version 7
+**Memory plan for PRAGMATA added, host-tested, waiting for a build (December 24,
+2026).** The user allowed the exception. The
+[memory plan](RECOMPILER.md#memory-plan-for-one-title) changes six constants. The
+game's own setup code, taken from the user's private log, translates with exactly
+those six changed and the same source size. Without a plan the translation of a
+706,931-instruction game is identical to the previous translator's; with a test plan
+one of its 25 files changes. The app code that passes the folders has not been
+compiled, because this environment has no Apple SDK. Nothing has run on the phone.
+Version 8 of the stop report tweak also logs the code around addresses the game uses
+at most four times, their last bytes and their negated values. One of them,
+`0x3c00000000` at `0x8b7e7b5`, is the end of area 0 and has not been read yet.
+
+**Fourth stop explained (December 24, 2026, user log).** Version 7
 of the tweak shows that PRAGMATA chooses its graphics addresses itself, from
 constants in its code. One function registers four areas:
 
@@ -186,8 +198,7 @@ rest of the guest's memory. Moving the areas is therefore not enough: they have 
 shrink too. Replacing the constants by value is unsafe, because the same values are
 used as bit flags: `0x2000000000` appears 72 times in the code. No general method
 that fits has been found. The remaining method is a memory plan for this title, a
-list of instruction addresses with replacement constants, which the rule against
-title-specific changes excludes. The user decides. Nothing has been changed for it.
+list of instruction addresses with replacement constants.
 
 **Third stop fixed on the phone, fourth stop open (December 24, 2026, user log).** With
 the `libSceJson2` fix PRAGMATA passes `Initializer::initialize`, starts its threads,

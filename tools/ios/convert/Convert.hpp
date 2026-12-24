@@ -25,6 +25,7 @@ struct ConvertOptions {
     std::filesystem::path playerUpdate;
     std::filesystem::path cache;
     std::filesystem::path recoveryDocuments;
+    std::vector<std::filesystem::path> memoryPlans;
     std::string recoveryIdentifier;
     std::function<std::optional<std::uint64_t>()> availableProcessMemory;
     std::function<bool(const CompilePreflight&)> authorizeCompilation;
