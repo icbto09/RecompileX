@@ -2421,7 +2421,11 @@ static void CheckSharedArenaEnd() {
     constexpr std::uintptr_t base = 8 * gib;
     constexpr std::uintptr_t page = 0x4000;
     const Range guarded[] = {{393 * gib, 512 * gib}};
-    Require(GuestArena::SharedArenaEnd(guarded, base, page) == 452 * gib + gib / 2);
+    Require(GuestArena::SharedArenaEnd(guarded, base, page) == 496 * gib);
+    const Range small[] = {{393 * gib, 413 * gib}};
+    Require(GuestArena::SharedArenaEnd(small, base, page) == 403 * gib);
+    const Range split[] = {{393 * gib, 413 * gib}, {420 * gib, 462 * gib}};
+    Require(GuestArena::SharedArenaEnd(split, base, page) == 446 * gib);
     const Range scattered[] = {{base, base + page}, {64 * gib, 64 * gib + 4 * page}, {128 * gib, 128 * gib + 2 * page}};
     Require(GuestArena::SharedArenaEnd(scattered, base, page) == 64 * gib + 3 * page);
     const Range equal[] = {{base, base + gib}, {64 * gib, 65 * gib}};
