@@ -1,6 +1,12 @@
 include(${CMAKE_CURRENT_SOURCE_DIR}/AvPlayerLibrary.cmake)
 add_sce_avplayer_library(libSceAvPlayer)
 
+if(BUILD_TESTING AND ANYPS5_RX_GUEST AND UNIX)
+    add_test_executable(guest_avplayer_stored_callbacks_tests ${LIBS_INCLUDE_DIR}/tests/GuestAvPlayerStoredCallbacks.cpp)
+    target_include_directories(guest_avplayer_stored_callbacks_tests PRIVATE ${LIBS_INCLUDE_DIR})
+    target_link_libraries(guest_avplayer_stored_callbacks_tests PRIVATE libkernel libc rx_runtime)
+    add_test(NAME guest_avplayer_stored_callbacks COMMAND guest_avplayer_stored_callbacks_tests)
+endif()
 if(BUILD_TESTING)
     add_test_executable(avplayer_file_seek_tests ${LIBS_INCLUDE_DIR}/tests/AvPlayerFileSeek.cpp)
     target_include_directories(avplayer_file_seek_tests PRIVATE ${LIBS_INCLUDE_DIR})

@@ -106,9 +106,14 @@ reset or discard unique commits or edits to recover repository access.
   `0x2bcc00000` bytes against about 7.9 GB that iOS allowed, the phone's Vulkan
   driver has no mesh shaders, which the AGC driver needs for some geometry programs,
   and four shaders need multisampled storage images, which it does not have either.
-- **Convert the remaining stored guest functions.** `libSceNpCommon` and
-  `libSceAvPlayer` have the same fault, listed in
-  [the debt fragment](debt/changes/fix-json2-stored-callbacks.md).
+- **Build the video player library for the phone.** `libSceAvPlayer` and
+  `libSceAvPlayer.native` stored the game's memory, file, event and log functions and
+  called them at guest addresses, which closes the app on iOS at the first video. The
+  source converts them now. The library contains FFmpeg and uses Apple frameworks, so
+  `tools/ios/build_library_cross.py` cannot build it: it needs a Mac.
+- **Convert the remaining stored guest functions.** `libSceNpCommon` has the same
+  fault, listed in [the debt fragment](debt/changes/fix-json2-stored-callbacks.md).
+  PRAGMATA does not import it.
 - **Player regression in `c6b2ea39`: reverted, cause unknown.** Find why that
   player closes at launch before changing the settings rows or adding a
   terminate handler again. Do not convert or update with an RxProbe built from

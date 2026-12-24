@@ -15,6 +15,7 @@
 #include <string_view>
 #include "SceTypes.hpp"
 #include "prx/libSceAvPlayer/include/AvPlayer.hpp"
+#include "prx/libSceAvPlayer/include/HostCallbacks.hpp"
 #include "prx/libSceAvPlayer/include/LogCallback.hpp"
 #include "prx/libc/include/WindowsFormatting.hpp"
 
@@ -72,7 +73,7 @@ extern "C" {
 
 void SceAvPlayerSetLogCallbackState(void* callback, void* user_data) {
     std::lock_guard lock(LogCallbackMutex);
-    LogCallback = reinterpret_cast<SceAvPlayerLogCallback>(callback);
+    LogCallback = HostFunction(reinterpret_cast<SceAvPlayerLogCallback>(callback));
     LogUserData = user_data;
 }
 

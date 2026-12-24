@@ -195,6 +195,13 @@ The tweak also listed 828 imports. The libraries of Release 3 export all of them
 only stop the game, all for PlayStation VR2 controllers (`scePadVrController...`).
 Functions that stop only in some cases were not searched completely.
 
+PRAGMATA imports 17 functions of `libSceAvPlayer.native`. That library had the fault of
+the third stop: it called the game's memory, file and event functions at guest
+addresses. The source converts them now. `guest_avplayer_stored_callbacks` crashes on
+the host without the conversion and passes with it. The library in the player IPA still
+has the fault. `libSceNpWebApi2` and `libSceShare` take callbacks too, but never call
+them.
+
 `0x3c00000000` at `0x8b7e7b5` is not an address: the game stores its halves as two
 32-bit values. The two other places that looked related, `0x1926302` and `0x1926515`,
 pack sizes and physical offsets in one number. The plan needs no more changes there.

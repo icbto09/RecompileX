@@ -7,6 +7,7 @@
 #include <cerrno>
 #include <cstring>
 #include "prx/libSceAvPlayer/include/AvPlayer.hpp"
+#include "prx/libSceAvPlayer/include/HostCallbacks.hpp"
 #include "prx/libc/include/HostThread.hpp"
 #include "prx/libc/include/General.hpp"
 #include "prx/libc/include/GuestHeap.hpp"
@@ -80,9 +81,9 @@ std::uint32_t DetectSourceType(std::string_view path) {
 }
 
 Player::Player(const AvPlayerInitData& init, std::uint32_t bufferCount)
-    : memory(WithGuestHeapFallback(init.memory_replacement)), callback(init.event_replacement), ps4Process(IsPs4Process()), videoBuffers(bufferCount) {
+    : memory(WithGuestHeapFallback(HostCallbacks(init.memory_replacement))), callback(HostCallbacks(init.event_replacement)), ps4Process(IsPs4Process()), videoBuffers(bufferCount) {
     if (init.file_replacement.open && init.file_replacement.close && init.file_replacement.read_offset && init.file_replacement.size) {
-        file = init.file_replacement;
+        file = HostCallbacks(init.file_replacement);
     }
     autoStartEnabled = init.auto_start || callback.event_callback == nullptr;
     if (init.default_language) {
