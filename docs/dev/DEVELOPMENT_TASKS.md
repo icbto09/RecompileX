@@ -100,12 +100,12 @@ reset or discard unique commits or edits to recover repository access.
 
 ## Current tasks — PRAGMATA runtime (P0); Preview 4 suspended
 
-- **P0 — PRAGMATA startup: fifth stop, ready to build.** Needs one RxProbe build on the
-  Mac mini and a conversion that keeps the cache. Keep the conversion log: it lists
-  instructions that still have no translation. Later hurdles: the game's pool is
-  `0x2bcc00000` bytes against about 7.9 GB that iOS allowed, the phone's Vulkan
-  driver has no mesh shaders, which the AGC driver needs for some geometry programs,
-  and four shaders need multisampled storage images, which it does not have either.
+- **P0 — PRAGMATA startup: sixth stop, larger memory plan ready to try.** Needs the
+  test IPA with the changed `libc.prx`, the new plan in RxProbe's `MemoryPlans` folder
+  and a conversion that keeps the cache. No RxProbe build is needed. If area 0 runs
+  out again, take space from areas 1 and 2. Later hurdles: memory (5 GB at the start
+  screen, about 8.2 GB allowed), no mesh shaders, no multisampled storage images, and
+  `v_permlanex16_b32` beyond the host subgroup.
 - **Build the video player library for the phone.** `libSceAvPlayer` and
   `libSceAvPlayer.native` stored the game's memory, file, event and log functions and
   called them at guest addresses, which closes the app on iOS at the first video. The

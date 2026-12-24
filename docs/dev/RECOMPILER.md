@@ -77,17 +77,23 @@ value it loads and the new value. Only 64-bit constant loads can be listed.
 
 | Area | Console | iPhone |
 | --- | --- | --- |
-| 0 | `0x2000000000`, 112 GiB | `0x7500000000`, 12 GiB |
-| 1 | `0x1d00000000`, 12 GiB less 64 KiB | `0x7300000000`, 4 GiB less 64 KiB |
-| 2 | `0x1b00000000`, 8 GiB | `0x7200000000`, 4 GiB |
-| 3 | `0x1ac0000000`, 1 GiB | `0x71c0000000`, 1 GiB |
+| 0 | `0x2000000000`, 112 GiB | `0x7400000000`, 31 GiB |
+| 1 | `0x1d00000000`, 12 GiB less 64 KiB | `0x7200000000`, 4 GiB less 64 KiB |
+| 2 | `0x1b00000000`, 8 GiB | `0x7100000000`, 4 GiB |
+| 3 | `0x1ac0000000`, 1 GiB | `0x70c0000000`, 1 GiB |
 
-Area 0 stays larger than the 11 GiB of physical memory behind all four. Areas 1 and
-2 may turn out too small: nothing measured yet shows how much of them the game uses.
-Ordinary allocations keep 5.9 GiB below area 3, and the game's main pool keeps 4 GiB
-at `0x7400000000`. Each area keeps the low 32 bits of its address. Nothing reserves
-the areas, so an ordinary allocation larger than the space below them could land in
-one.
+The game reserves far more of area 0 than it maps: two blocks of 4 GiB that it fills
+from the start, and textures with only some of their levels. With 12 GiB it ran out
+while 1.45 GiB were mapped. The plan also moves the main pool, whose address follows
+from the application area's end, from `0x7400000000` to `0x7300000000`, 4 GiB. Areas
+1 and 2 may turn out too small: 29 MiB of area 1 were touched so far, and nothing of
+areas 2 and 3. Ordinary allocations keep 1.9 GiB below area 3 and used 0.8 GiB. Each
+area keeps the low 32 bits of its address. Nothing reserves the areas, so an ordinary
+allocation larger than the space below them could land in one.
+
+The plan needs a `libc.prx` that leaves the host at most 16 GiB of address space
+(`HostShareLimit` in `GuestArenaLayout.hpp`). With an older one the arena ends at
+`0x7807d70000`, and a mapping above that stops the game.
 
 - The plan is used only when every listed instruction loads the listed value.
   Otherwise the log says so and the game is converted without it, as for another

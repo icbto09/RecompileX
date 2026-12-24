@@ -168,6 +168,24 @@ and samples the game without pause. Its signature check is tested against a sign
 a changed and an unsigned library. Its phone-only code ran on Linux against
 stand-ins for the Apple functions, and has not run on a phone.
 
+**Fifth stop passed on the phone, sixth stop answered with a larger memory plan
+(December 24, 2026, user log).** PRAGMATA ran for 155 seconds and showed its gray
+start screen. It stopped when area 0 had no room for a block of 128 MiB: the game's
+allocator returned address 0, and `sceKernelBatchMap` rejected it. The area spanned
+12,180 of its 12,288 MiB, with 1,450 MiB mapped. Two reservations of 4 GiB took most
+of it. The app used 4,956 MB of memory, and iOS allowed 3,235 MB more.
+
+The host got half of the usable address space, 31 GiB, and the log shows it using
+about 1 GiB. It now gets at most 16 GiB, so the game's part grows from 31 to 47 GiB,
+and the [memory plan](RECOMPILER.md#memory-plan-for-one-title) gives area 0 31 GiB
+instead of 12. The rule and the plan are tested on the host only. For the phone, a
+test IPA carries Release 3's `libc.prx` with this rule changed in one instruction, and
+the plan can be replaced in the `MemoryPlans` folder without a new RxProbe.
+
+Four shaders fail because `v_permlanex16_b32` needs lanes that a host subgroup does
+not have, and four because the device has no multisampled storage images. 104 were
+left for their first use because they jump to a computed address.
+
 **Fourth stop passed on the phone, fifth stop fixed in the source (December 24, 2026,
 user log).** With the [memory plan](RECOMPILER.md#memory-plan-for-one-title) PRAGMATA
 maps blocks at `0x7500000000` and `0x7300000000`, 367 MiB in all, and registers its
