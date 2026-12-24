@@ -57,6 +57,9 @@ void PlaceImage() {
     load(0x20001, 0x48, 0xb8, OtherAddress);
     load(0x20101, 0x48, 0xb9, OtherAddress);
     load(0x20201, 0x48, 0xb9, OtherAddress + 1);
+    load(0x28001, 0x48, 0xba, OtherAddress - 1);
+    load(0x2a001, 0x48, 0xbe, 0 - OtherAddress);
+    for (std::uint64_t index = 0; index < 5; ++index) load(0x2c001 + index * 0x400, 0x48, 0xb8, OtherAddress * 2 / 3);
     const unsigned char shift[] = {0x49, 0xc1, 0xe4, 37, 0x48, 0x0f, 0xba, 0xe8, 37, 0x48, 0xc1, 0xe0, 36};
     std::memcpy(image + 0x30003, shift, sizeof(shift));
     const std::uint64_t value = Suspect;
@@ -169,8 +172,10 @@ int main(int count, char** arguments) {
         return parts;
     };
     bool passed = Check("abort", library, SIGABRT, with({"stop-report: stopped by signal 6 abort on thread \"host\"\n",
-        "stop-report: suspect addresses 0x2000000000\n", "stop-report: scanned 0x400000 to 0x450000 of 0x450000\n", "address in code 0x2000000000 count 1 at 0x40fffb\n",
-        "address in code 0x6000000000 count 2 at 0x420001 0x420101\n", "address in code values 2 uses not listed 0\n", "suspect uses 0x40fffb 0x430003 0x430007\n",
+        "stop-report: suspect addresses 0x2000000000\n", "stop-report: scanned 0x400000 to 0x450000 of 0x450000\n", "stop-report: address in code 0x2000000000 count 1 at 0x40fffb\n",
+        "stop-report: address in code 0x6000000000 count 2 at 0x420001 0x420101\n", "stop-report: address in code 0x4000000000 count 5 at 0x42c001 ", "stop-report: address in code values 3 uses not listed 0\n",
+        "area end in code 0x5fffffffff count 1 at 0x428001\n", "negated address in code 0xffffffa000000000 count 1 at 0x42a001\n",
+        "code 0x420000 ", "code 0x427f00 ", "code 0x428100 ", "code 0x429f00 ", "suspect uses 0x40fffb 0x430003 0x430007\n",
         "suspect in data 0x2000000000 at 0x440010\n", "code 0x40ff00 ", "code 0x430000 "}));
     passed = Check("fault", library, SIGSEGV, with({"stop-report: stopped by signal 11 memory fault on thread \"host\"\n", "fault address 0x7123456000 ", "native pc host+0x", "(main) "})) && passed;
     passed = Check("many", library, SIGSEGV, {"stop-report: stopped by signal 11 memory fault", "fault address 0x7123456000 ", "frame chain"}) && passed;

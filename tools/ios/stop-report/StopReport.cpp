@@ -415,6 +415,8 @@ struct Suspects {
 };
 
 AddressTable addressesInCode;
+AddressTable areaEndsInCode;
+AddressTable negatedInCode;
 constexpr size_t ScanBytes = size_t{1} << 16;
 constexpr size_t ScanOverlap = 16;
 uint8_t scanned[ScanBytes + ScanOverlap];
@@ -431,6 +433,8 @@ void ScanBlock(Suspects& suspects, uint64_t offset, size_t size, size_t availabl
         if (index + 10 <= available && wide && (at[1] & 0xf8) == 0xb8) {
             const auto value = stop_report::Value<uint64_t>(at + 2);
             if (Unusable(value)) addressesInCode.Add(value, offset + index);
+            if (Unusable(value + 1)) areaEndsInCode.Add(value, offset + index);
+            if (Unusable(0 - value)) negatedInCode.Add(value, offset + index);
             if (suspects.Has(value)) suspects.Use(offset + index);
         }
         if (index + 5 <= available && wide)
@@ -449,6 +453,17 @@ void ScanBlock(Suspects& suspects, uint64_t offset, size_t size, size_t availabl
             line.Hex(offset + index);
             line.Write();
         }
+    }
+}
+
+void WriteRareUses(const GuestImage& image, const AddressTable& table) {
+    constexpr uint32_t MostUses = 4;
+    constexpr uint64_t Before = 256;
+    constexpr uint64_t After = 512;
+    static_assert(MostUses <= AddressTable::MostOffsets);
+    for (int index = 0; index < table.size; ++index) {
+        if (table.counts[index] > MostUses) continue;
+        for (uint32_t at = 0; at < table.counts[index]; ++at) WriteGuestRows(image, table.offsets[index][at] - Before, table.offsets[index][at] + After);
     }
 }
 
@@ -477,10 +492,15 @@ void ReportUnusableAddresses(const GuestImage& image, Suspects& suspects) {
     line.Hex(image.end);
     line.Write();
     addressesInCode.Write("address in code");
+    areaEndsInCode.Write("area end in code");
+    negatedInCode.Write("negated address in code");
     line.Text(" suspect uses");
     for (int index = 0; index < suspects.useCount; ++index) line.Hex(suspects.uses[index]);
     line.Write();
     for (int index = 0; index < suspects.useCount; ++index) WriteGuestRows(image, suspects.uses[index] - 512, suspects.uses[index] + 768);
+    WriteRareUses(image, addressesInCode);
+    WriteRareUses(image, areaEndsInCode);
+    WriteRareUses(image, negatedInCode);
 }
 
 void ReportStoppedCode(const uint64_t* registers, ModuleBaseOf moduleBase) {
@@ -1321,7 +1341,7 @@ void Prepare() {
     constexpr const char* Kernel = "EnterGuestMainStack_nid_no_patch";
     constexpr const char* Runtime = "LibcRunEndFlush_nid_no_patch";
     Line line;
-    line.Text(" version 7");
+    line.Text(" version 8");
     line.Write();
     Redirect(Kernel, "_pthread_create", reinterpret_cast<const void*>(CreateThread));
     Redirect(Kernel, "_pthread_attr_setstacksize", reinterpret_cast<const void*>(LargerStack));
