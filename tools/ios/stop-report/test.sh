@@ -7,6 +7,8 @@ cxx=${CXX:-clang++-18}
 "$cxx" -std=c++20 -O2 -Wall -Wextra -Werror -fno-omit-frame-pointer -shared -fPIC -Wl,-z,lazy -o "$work/libstopreport.so" "$source_dir/StopReport.cpp"
 "$cxx" -std=c++20 -O2 -Wall -Wextra -Werror -fno-omit-frame-pointer -rdynamic -pthread -o "$work/host" "$source_dir/StopReportTest.cpp" -ldl
 "$work/host" "$work/libstopreport.so"
+"$cxx" -std=c++20 -O1 -Wall -Wextra -Werror -I "$source_dir/../../../3rdparty/Vulkan-Headers/include" -o "$work/half" "$source_dir/HalfMathTest.cpp"
+"$work/half"
 "$cxx" -std=c++20 -O1 -Wall -Wextra -Werror -o "$work/video" "$source_dir/VideoPlayerTest.cpp"
 "$work/video"
 "$cxx" -std=c++20 -O1 -Wall -Wextra -Werror -o "$work/shaders" "$source_dir/ShaderCompileTest.cpp"

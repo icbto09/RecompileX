@@ -100,12 +100,14 @@ reset or discard unique commits or edits to recover repository access.
 
 ## Current tasks — PRAGMATA runtime (P0); Preview 4 suspended
 
-- **P0 — PRAGMATA: the opening video, eighth stop.** The first screens appear. Run
-  version 13 of the stop-report tweak, which converts the video callbacks in the
-  running game. If the video starts, the next full build carries the fix.
-- **P0 — PRAGMATA: about 2 frames per second, limited by the GPU.** Compare the
-  `[gputime]` lines of the two version 13 builds, with and without `APS5_FAST_F32`.
-  Then work on the passes that take the most time.
+- **P0 — PRAGMATA: about 2 to 3 frames per second, limited by the GPU.** The opening
+  video plays and the settings screen appears. Run version 14 of the stop-report tweak:
+  it offers native 16-bit floats to the driver if the phone computes them exactly.
+  Compare the `[gputime]` lines with the run before (264 to 288 ms per frame before the
+  video, 412 to 507 ms after it). Then find out what the untimed GPU work is.
+- **P0 — Full player build with the fixes that the tweak proved.** It carries the video
+  callbacks, the json2 callbacks, the 16 GiB host limit and native f16. It needs the
+  user's approval and the Mac. Inspect the scripts for a local one-command build first.
 - **P0 — Large shaders in the player, for every title.** Until now only the tweak
   handles them. When Apple's compiler ends, compile for size (MoltenVK has no option for
   it, so the Metal call must be replaced as the tweak does). Write a pipeline whose

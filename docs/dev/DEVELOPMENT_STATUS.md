@@ -168,6 +168,31 @@ and samples the game without pause. Its signature check is tested against a sign
 a changed and an unsigned library. Its phone-only code ran on Linux against
 stand-ins for the Apple functions, and has not run on a phone.
 
+**PRAGMATA plays its opening video and reaches its settings screen (December 24, 2026, user report and logs).**
+With version 13 of the stop-report tweak the video started, delivered pictures and was
+closed by the game. The player then quit from the settings screen after 203 seconds.
+The converted video callbacks were therefore the cause of the eighth stop.
+
+- *Speed.* The driver spent 264 to 288 ms of GPU time per frame before the video, about
+  3 frames per second, and 412 to 507 ms from the video on, about 2. The most expensive
+  timed shader took 30 to 225 ms per use. Much of the time lies outside the timed
+  ranges, so the split between shaders is not reliable.
+- *`APS5_FAST_F32`.* The second run stopped after 140 seconds. The compute shader of
+  4.6 MB failed in every way with 280 to 690 MB free on the phone. It has almost the same
+  size in this mode (1,300,891 instead of 1,302,585 SPIR-V words), while the lighting
+  shaders shrink from about 403,000 to 241,000. The run ended before a screen that could
+  be compared, and nothing in it shows that the mode is faster.
+- *Cause of the large shader.* It is emulated 16-bit float arithmetic: 3,218
+  conversions to f32, 2,482 back, and 1,092 corrections for double rounding. The driver
+  has a native f16 path, but MoltenVK does not report that `half` keeps denormals, so
+  the path is off on every iPhone.
+
+The source now measures f16 arithmetic on MoltenVK at startup and uses native f16 when
+it is exact. In a test of 16 packed and 16 scalar multiply-adds the Metal source shrinks
+from 101,903 to 20,987 bytes. The probe, both of its outcomes and the existing f16 tests
+pass on llvmpipe treated like MoltenVK. Version 14 of the tweak makes the same
+measurement for the libraries that are on the phone. Neither has run on an Apple GPU.
+
 **PRAGMATA shows its first screens (December 24, 2026, user log and screenshots).**
 With version 12 of the stop-report tweak the health warning and the publisher's logo
 appeared, at about 2 frames per second. The app closed after 180 seconds, when the

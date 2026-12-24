@@ -40,17 +40,21 @@ std::map<std::string, const void*> methods;
 Object device{"device", "", {}};
 Object unusable{"device", "", {}};
 Object* options = nullptr;
+std::string lastSource;
 
 Object* Make(const std::string& kind, const std::string& text) {
     return new Object{kind, text, {}};
 }
 
 std::vector<std::string> pipelines;
+std::map<std::string, std::string> files;
+std::vector<std::string> libraries;
 
 std::uintptr_t MakeLibrary(const std::string& text, void** error) {
     const bool fails = text.find("crash") != std::string::npos;
     if (fails && error != nullptr) *error = Make("error", errorText);
     clockNow += 1000000000;
+    libraries.push_back(text);
     return fails ? 0 : reinterpret_cast<std::uintptr_t>(Make("library", text));
 }
 
@@ -70,6 +74,19 @@ std::uintptr_t Send(void* target, void* selector, std::uintptr_t first, std::uin
     if (name == "dataWithBytes:length:") return pointer(Make("data", std::string(reinterpret_cast<const char*>(first), second)));
     if (name == "decompressedDataUsingAlgorithm:error:") return first == 3 && object->text[0] == 'z' ? pointer(Make("data", object->text.substr(1))) : 0;
     if (name == "initWithData:encoding:") return pointer(Make("text", reinterpret_cast<Object*>(first)->text));
+    if (name == "stringWithContentsOfFile:encoding:error:") {
+        const auto file = files.find(reinterpret_cast<Object*>(first)->text);
+        return file != files.end() ? pointer(Make("text", file->second)) : 0;
+    }
+    if (name == "writeToFile:atomically:encoding:error:") return files[reinterpret_cast<Object*>(first)->text] = object->text, second == 1 && third == 4;
+    if (name == "containsString:") return object->text.find(reinterpret_cast<Object*>(first)->text) != std::string::npos;
+    if (name == "stringByReplacingOccurrencesOfString:withString:") {
+        std::string text = object->text;
+        const std::string from = reinterpret_cast<Object*>(first)->text;
+        const std::string to = reinterpret_cast<Object*>(second)->text;
+        for (std::size_t at = 0; (at = text.find(from, at)) != std::string::npos; at += to.size()) text.replace(at, from.size(), to);
+        return pointer(Make("text", text));
+    }
     if (name == "alloc" || name == "new") return pointer(Make(object->kind, ""));
     if (name == "autorelease" || name == "colorAttachments" || name == "objectAtIndexedSubscript:") return pointer(object);
     if (name == "stringByAppendingString:") return pointer(Make("text", object->text + reinterpret_cast<Object*>(first)->text));
@@ -107,6 +124,7 @@ void* FindClass(const char* name) { return Make(name, ""); }
 
 void Compile(void*, void*, void* source, void* given, void* handler) {
     options = static_cast<Object*>(given);
+    lastSource = static_cast<Object*>(source)->text;
     const auto* const block = static_cast<const Block*>(handler);
     if ((block->flags >> 28 & 1) == 0 || block->type != &blocks) std::exit(1);
     const bool fails = crashes > 0 || !lastWayWorks;
@@ -171,6 +189,7 @@ struct Host {
         return true;
     }
     static void Sleep(unsigned int) { ++sleeps; }
+    static const char* Home() { return "/home"; }
 };
 
 void TwoResults(const Block* block, void* value, void* error) {
@@ -277,6 +296,26 @@ int main() {
     passed = Expect("next pipeline reported", Has(" render pipeline made, ms 0 try 1 color formats 7 7 7 7 depth format 7 samples 7 libraries compiled") && blocks == 0) && passed;
     crashes = 1;
     passed = Expect("others still retried", CompileOnce("other") == "made;" && Has("compiled after all") && Has("shader error XPC_ERROR")) && passed;
+    files.clear();
+    output.clear();
+    stop_report::ShaderCompile<Host>::MakeKept();
+    passed = Expect("nothing kept", output.empty()) && passed;
+    crashes = 1;
+    passed = Expect("failed shader kept", CompileOnce("large") == "made;" && files == std::map<std::string, std::string>{{"/home/Documents/rx-shader-1.metal", "large"}} && Has(" shader kept for the next start 1\n")) && passed;
+    crashes = 1;
+    passed = Expect("kept once", CompileOnce("large") == "made;" && files.size() == 1 && !Has("kept")) && passed;
+    crashes = 1;
+    passed = Expect("second shader kept", CompileOnce("larger") == "made;" && files["/home/Documents/rx-shader-2.metal"] == "larger") && passed;
+    output.clear();
+    libraries.clear();
+    stop_report::ShaderCompile<Host>::MakeKept();
+    passed = Expect("kept shaders made", libraries == std::vector<std::string>{"large", "larger"} && Has(" shader trial 1 kept, library made, ms 1000 memory\n shader trial 2 kept, library made, ms 1000 memory\n")) && passed;
+    for (int index = 1; index <= 8; ++index) files["/home/Documents/rx-shader-" + std::to_string(index) + ".metal"] = std::to_string(index);
+    crashes = 1;
+    passed = Expect("no room to keep", CompileOnce("largest") == "made;" && files.size() == 8 && Has(" no room to keep the shader\n")) && passed;
+    const std::string slow = "[[clang::optnone]] T spvFMul(T l, T r)\n{\n    return fma(l, r, T(0));\n}\n[[clang::optnone]] T spvFAdd(T l, T r)\n";
+    passed = Expect("half functions inline", CompileOnce(slow + "half2 a;") == "made;" && lastSource == "inline T spvFMul(T l, T r)\n{\n    return fma(l, r, T(-0.0));\n}\ninline T spvFAdd(T l, T r)\nhalf2 a;" && blocks == 0) && passed;
+    passed = Expect("others unchanged", CompileOnce(slow + "float2 a;") == "made;" && lastSource == slow + "float2 a;") && passed;
     std::puts(passed ? "ok shader compile" : "failed shader compile");
     return passed ? 0 : 1;
 }

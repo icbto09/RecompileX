@@ -1,3 +1,4 @@
+#include "HalfMath.hpp"
 #include "Inventory.hpp"
 #include "ShaderCompile.hpp"
 #include "Signature.hpp"
@@ -44,6 +45,7 @@ void* dlopen(const char* path, int mode);
 void* malloc(size_t size);
 int dladdr(const void* address, Dl_info* info);
 int setenv(const char* name, const char* value, int overwrite);
+char* getenv(const char* name);
 int sigaction(int number, const AppleSignalAction* action, AppleSignalAction* previous);
 int sigaltstack(const AppleSignalStack* stack, AppleSignalStack* previous);
 int raise(int number);
@@ -1130,6 +1132,7 @@ void WaitForArrival() {
 }
 
 void RedirectExits();
+bool Redirect(const char* librarySymbol, const char* import, const void* replacement);
 
 struct ShaderHost {
     using Line = ::Line;
@@ -1144,6 +1147,15 @@ struct ShaderHost {
         return pthread_create(&thread, nullptr, entry, argument) == 0;
     }
     static void Sleep(unsigned int microseconds) { usleep(microseconds); }
+    static const char* Home() { return getenv("HOME"); }
+};
+
+struct HalfHost {
+    using Line = ::Line;
+
+    static void* Find(const char* name) { return ::Find(name); }
+    static void* Lookup(void* library, const char* name) { return dlsym(library, name); }
+    static bool RedirectLookup(const void* replacement) { return Redirect("sceAgcDriverAcquireRazorACQ", "_dlsym", replacement); }
 };
 
 struct VideoHost {
@@ -1188,6 +1200,8 @@ void* Watch(void*) {
     line.Text(" video player functions watched");
     line.Decimal(static_cast<uint64_t>(stop_report::VideoPlayer<VideoHost>::Install()));
     line.Write();
+    stop_report::HalfMath<HalfHost>::Offer();
+    stop_report::ShaderCompile<ShaderHost>::MakeKept();
 #ifdef STOP_REPORT_TRIALS
     stop_report::ShaderCompile<ShaderHost>::Try(stopReportTrials, static_cast<uint64_t>(stopReportTrialsEnd - stopReportTrials));
 #endif
@@ -1428,7 +1442,7 @@ bool WritePointer(uint64_t slot, uint64_t value) {
     return true;
 }
 
-void Redirect(const char* librarySymbol, const char* import, const void* replacement) {
+bool Redirect(const char* librarySymbol, const char* import, const void* replacement) {
     Dl_info info{};
     int changed = 0;
     if (const void* symbol = Find(librarySymbol); symbol != nullptr && dladdr(symbol, &info) != 0)
@@ -1440,6 +1454,7 @@ void Redirect(const char* librarySymbol, const char* import, const void* replace
     line.Text(import);
     line.Text(changed > 0 ? " redirected" : " not redirected");
     line.Write();
+    return changed > 0;
 }
 
 void RedirectExits() {
@@ -1464,7 +1479,7 @@ void Prepare() {
     constexpr const char* Kernel = "EnterGuestMainStack_nid_no_patch";
     constexpr const char* Runtime = "LibcRunEndFlush_nid_no_patch";
     Line line;
-    line.Text(" version 13");
+    line.Text(" version 14");
     line.Write();
     Redirect(Kernel, "_pthread_create", reinterpret_cast<const void*>(CreateThread));
     Redirect(Kernel, "_pthread_attr_setstacksize", reinterpret_cast<const void*>(LargerStack));

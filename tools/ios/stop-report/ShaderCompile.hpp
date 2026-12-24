@@ -54,6 +54,17 @@ public:
         }
     }
 
+    static void MakeKept() {
+        findClass = reinterpret_cast<void* (*)(const char*)>(Host::Find("objc_getClass"));
+        if (compileLibrary == nullptr || findClass == nullptr) return;
+        __atomic_store_n(&keptDone, 0, __ATOMIC_RELEASE);
+        if (!Wait(MakeKeptOnes, keptDone, 120)) {
+            Line line;
+            line.Text(" kept shaders take too long, the game starts without the rest");
+            line.Write();
+        }
+    }
+
 private:
     using Line = typename Host::Line;
     using Compile = void (*)(void*, void*, void*, void*, void*);
@@ -125,6 +136,7 @@ private:
     static constexpr uint64_t HalfFloats = 115;
     static constexpr uint64_t LargeSource = 200000;
     static constexpr unsigned int MostWritten = 8;
+    static constexpr int MostKept = 8;
     static constexpr unsigned int RecentSources = 4;
 
     static inline Runtime runtime;
@@ -147,6 +159,7 @@ private:
     static inline int beforeDone = 0;
     static inline int duringDone = 0;
     static inline int nextPipelines = 0;
+    static inline int keptDone = 0;
 
     template <typename Result, typename... Arguments>
     static Result Send(void* object, const char* selector, Arguments... arguments) {
@@ -335,6 +348,70 @@ private:
         return nullptr;
     }
 
+    static void* KeptPath(int index) {
+        constexpr size_t Most = 1000;
+        const char* const home = Host::Home();
+        if (home == nullptr) return nullptr;
+        char path[Most + 40];
+        size_t size = 0;
+        while (size < Most && home[size] != 0) path[size] = home[size], ++size;
+        if (home[size] != 0) return nullptr;
+        for (const char letter : "/Documents/rx-shader-") if (letter != 0) path[size++] = letter;
+        path[size++] = static_cast<char>('0' + index);
+        for (const char letter : ".metal") path[size++] = letter;
+        return MakeText(path);
+    }
+
+    static void* ReadKept(int index) {
+        void* const path = KeptPath(index);
+        return path != nullptr ? Send<void*>(findClass("NSString"), "stringWithContentsOfFile:encoding:error:", path, uint64_t{4}, static_cast<void*>(nullptr)) : nullptr;
+    }
+
+    static void Keep(void* source) {
+        Line line;
+        for (int index = 1; findClass != nullptr && index <= MostKept; ++index) {
+            void* const known = ReadKept(index);
+            if (known != nullptr && Send<bool>(known, "isEqualToString:", source)) return;
+            if (known != nullptr) continue;
+            void* const path = KeptPath(index);
+            const bool done = path != nullptr && Send<bool>(source, "writeToFile:atomically:encoding:error:", path, true, uint64_t{4}, static_cast<void*>(nullptr));
+            line.Text(done ? " shader kept for the next start" : " shader not kept for the next start");
+            line.Decimal(static_cast<uint64_t>(index));
+            line.Write();
+            return;
+        }
+        line.Text(" no room to keep the shader");
+        line.Write();
+    }
+
+    static void* MakeKeptOnes(void*) {
+        __atomic_store_n(&tryingThread, Host::Thread(), __ATOMIC_RELEASE);
+        for (int index = 1; index <= MostKept && __atomic_load_n(&keptDone, __ATOMIC_ACQUIRE) == 0; ++index) {
+            void* const pool = runtime.pushPool();
+            if (void* const source = ReadKept(index); source != nullptr) {
+                void* error = nullptr;
+                const uint64_t started = Host::Now();
+                void* const library = CompileText(source, &error);
+                WriteTrial(static_cast<uint32_t>(index), "kept", ", library", library != nullptr, Host::Now() - started, error);
+                if (library != nullptr) Send<void>(library, "release");
+                else WaitForCompiler();
+            }
+            runtime.popPool(pool);
+        }
+        __atomic_store_n(&tryingThread, nullptr, __ATOMIC_RELEASE);
+        __atomic_store_n(&keptDone, 1, __ATOMIC_RELEASE);
+        return nullptr;
+    }
+
+    static bool HasText(void* text, const char* part) { return Send<bool>(text, "containsString:", MakeText(part)); }
+
+    static void* WithInlineHalves(void* source) {
+        constexpr const char* Slow = "[[clang::optnone]] T spvF";
+        if (findClass == nullptr || !HasText(source, Slow) || !HasText(source, "half2")) return source;
+        void* const faster = Send<void*>(source, "stringByReplacingOccurrencesOfString:withString:", MakeText(Slow), MakeText("inline T spvF"));
+        return Send<void*>(faster, "stringByReplacingOccurrencesOfString:withString:", MakeText("return fma(l, r, T(0));"), MakeText("return fma(l, r, T(-0.0));"));
+    }
+
     static void* Replace(void* argument) {
         auto* const replacement = static_cast<Replacement*>(argument);
         void* const pool = runtime.pushPool();
@@ -478,6 +555,7 @@ private:
                 }
             } else {
                 if (request->way == 0) WriteSource(request->number, request->source);
+                if (request->way == 0 && Contains(text, "XPC_ERROR")) Keep(request->source);
                 again = Contains(text, "XPC_ERROR") && Retry(*request);
             }
         }
@@ -493,11 +571,14 @@ private:
             return;
         }
         constexpr uint64_t Utf8 = 4;
+        void* const pool = runtime.pushPool();
+        source = WithInlineHalves(source);
         const uint64_t number = __atomic_add_fetch(&requests, 1, __ATOMIC_RELAXED);
         *request = {MakeBlock(reinterpret_cast<const void*>(LibraryDone), Size), target, selector, Send<void*>(source, "copy"), Send<void*>(options, "copy"),
             runtime.copyBlock(handler), 0, Send<uint64_t>(source, "lengthOfBytesUsingEncoding:", Utf8), number, 1, 0};
         void* const old = __atomic_exchange_n(&recent[number % RecentSources], Send<void*>(source, "copy"), __ATOMIC_ACQ_REL);
         if (old != nullptr) Send<void>(old, "release");
+        runtime.popPool(pool);
         Start(request);
     }
 
