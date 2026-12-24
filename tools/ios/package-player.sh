@@ -34,6 +34,13 @@ cp "$build"/core/libs/libs/*.prx "$frameworks/"
 cp "$build/core/recompiler/librx_runtime.dylib" "$frameworks/"
 cp "$moltenvk" "$frameworks/libMoltenVK.dylib"
 install_name_tool -id @rpath/libMoltenVK.dylib "$frameworks/libMoltenVK.dylib"
+roots=${RECOMPILEX_TRUSTED_ROOTS:-/etc/ssl/cert.pem}
+if grep -q -- '-----BEGIN CERTIFICATE-----' "$roots" 2>/dev/null; then
+    cp "$roots" "$work/Payload/RxPlayer.app/TrustedRoots.pem"
+    chmod 644 "$work/Payload/RxPlayer.app/TrustedRoots.pem"
+else
+    echo "warning: no certificates in $roots, so games cannot open secure connections" >&2
+fi
 manifest="$script_dir/../../ios-build-manifest.json"
 if [ -f "$manifest" ]; then
     cp "$manifest" "$work/Payload/$(basename "$app")/RecompileXBuildManifest.json"
