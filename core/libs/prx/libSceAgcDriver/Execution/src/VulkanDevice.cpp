@@ -23,6 +23,7 @@
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
 #include "prx/libSceAgcDriver/Execution/include/InstanceExtensionNegotiation.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/MemoryAccounting.hpp"
+#include "prx/libSceAgcDriver/Execution/include/Float16ArithmeticProbe.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Float16ConversionProbe.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Float16NanProbe.hpp"
 #include "prx/libSceAgcDriver/Execution/include/FloatFlushProbe.hpp"
@@ -719,6 +720,7 @@ struct VulkanDevice::State {
     bool narrowSubgroupClock = false;
     bool float64DenormPreserve = false;
     bool float16DenormPreserve = false;
+    bool float16PreserveCandidate = false;
     bool float32FlushToZeroCandidate = false;
     bool float32FlushToZero = false;
     bool float32FlushComputeOnly = false;
@@ -2083,8 +2085,9 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
         VkPhysicalDeviceFeatures2 features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &float16Features};
         state->InstanceFunction<PFN_vkGetPhysicalDeviceFeatures2>("vkGetPhysicalDeviceFeatures2")(selected, &features);
     }
-    const bool float16Rte = float16Features.shaderFloat16 == VK_TRUE && floatControls.shaderRoundingModeRTEFloat16 == VK_TRUE &&
-        floatControls.shaderDenormPreserveFloat16 == VK_TRUE && floatControls.shaderSignedZeroInfNanPreserveFloat16 == VK_TRUE;
+    const bool float16Nearest = float16Features.shaderFloat16 == VK_TRUE && floatControls.shaderRoundingModeRTEFloat16 == VK_TRUE && floatControls.shaderSignedZeroInfNanPreserveFloat16 == VK_TRUE;
+    state->float16PreserveCandidate = float16Nearest && Float16PreserveNeedsProbe(driverId, floatControls.shaderDenormPreserveFloat16) && std::getenv("APS5_NO_HW_F16_PRESERVE") == nullptr;
+    const bool float16Rte = float16Nearest && (floatControls.shaderDenormPreserveFloat16 == VK_TRUE || state->float16PreserveCandidate);
     float16Features = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES_KHR};
     float16Features.shaderFloat16 = VK_TRUE;
     state->float16HostNanCandidate = float16Rte && std::getenv("APS5_NO_HOST_F16_NANS") == nullptr;
@@ -2094,8 +2097,8 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
         state->capabilities.push_back(spv::CapabilityRoundingModeRTE);
         state->capabilities.push_back(spv::CapabilityDenormPreserve);
     }
-    state->float16DenormPreserve = floatControls.shaderDenormPreserveFloat16 == VK_TRUE &&
-        floatControls.denormBehaviorIndependence == VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_ALL;
+    state->float16DenormPreserve = state->float16PreserveCandidate || (floatControls.shaderDenormPreserveFloat16 == VK_TRUE &&
+        floatControls.denormBehaviorIndependence == VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_ALL);
     const auto float32Flush = Float32FlushControlFor(driverId, floatControls.shaderDenormFlushToZeroFloat32, floatControls.denormBehaviorIndependence);
     state->float32FlushToZeroCandidate = float32Flush.probe && std::getenv("APS5_NO_HW_F32_FLUSH") == nullptr;
     state->float32FlushComputeOnly = float32Flush.computeOnly;
@@ -2988,6 +2991,7 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
     APS5_LOG_OUT("Vulkan selected feature support meshShader=%u fragmentShaderBarycentric=%u shaderTerminateInvocation=%u fragmentShaderPixelInterlock=%u shaderClock=%u demoteToHelperInvocation=%u descriptorIndexing=%u runtimeDescriptorArray=%u portabilitySubset=%u", state->meshShader ? 1u : 0u, state->fragmentShaderBarycentric ? 1u : 0u, state->shaderTerminateInvocation ? 1u : 0u, state->fragmentShaderPixelInterlock ? 1u : 0u, state->shaderClock ? 1u : 0u, state->demoteToHelperInvocation ? 1u : 0u, state->descriptorIndexing ? 1u : 0u, state->runtimeDescriptorArray ? 1u : 0u, portabilitySubset ? 1u : 0u);
     for (auto feature = reinterpret_cast<const VkBaseInStructure*>(&bdaFeatures); feature != nullptr; feature = feature->pNext) APS5_LOG_OUT("Vulkan feature chain requested sType=%u", static_cast<unsigned>(feature->sType));
     deviceInfo.pNext = &bdaFeatures;
+    if (compileOnly && state->float16PreserveCandidate) withdrawFloat16();
     auto shaderProfile = std::make_unique<const ShaderDeviceProfile>(buildTarget(), deviceInfo, state->properties.limits);
     check(state->InstanceFunction<PFN_vkCreateDevice>("vkCreateDevice")(selected, &deviceInfo, nullptr, &state->device), "vkCreateDevice");
     state->shaderProfile = std::move(shaderProfile);
@@ -3284,6 +3288,23 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
         }
     }
     std::optional<RdnaProbeShaders> rdnaProbeShaders(std::in_place);
+    if (state->float16PreserveCandidate) {
+        const auto probeStart = std::chrono::steady_clock::now();
+        state->probingFloatControls = true;
+        const auto probe = ProbeFloat16Arithmetic(*this, Target());
+        state->probingFloatControls = false;
+        if (probe.mismatches != 0u) {
+            withdrawFloat16();
+            state->shaderProfile = std::make_unique<const ShaderDeviceProfile>(buildTarget(), deviceInfo, state->properties.limits);
+        }
+        std::string first;
+        if (probe.first) {
+            char text[160];
+            std::snprintf(text, sizeof(text), ", first result %u of 0x%08x 0x%08x 0x%08x: 0x%08x emulated, 0x%08x native", probe.first->result, probe.first->input[0], probe.first->input[1], probe.first->input[2], probe.first->emulated, probe.first->native);
+            first = text;
+        }
+        std::fprintf(stderr, "[float-controls] f16 arithmetic: %s (%u of %u probe results differ from the emulated arithmetic%s, %.0f ms)\n", probe.mismatches == 0u ? "native" : "emulated", probe.mismatches, probe.compared, first.c_str(), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - probeStart).count());
+    }
     if (state->float32FlushToZeroCandidate) {
         const auto probeStart = std::chrono::steady_clock::now();
         state->probingFloatControls = true;
@@ -5557,6 +5578,16 @@ ShaderRecompiler::SpirvTarget VulkanDevice::Target() const {
 Graphics::SampleOrder VulkanDevice::HostSampleOrder(const Graphics::State& graphics) const {
     if (!graphics.sampleLocationGrid) return {};
     return Graphics::HostSampleLocationsFor(graphicsContext(), graphics).order;
+}
+
+void VulkanDevice::withdrawFloat16() {
+    std::erase_if(state->capabilities, [&](const std::uint32_t capability) {
+        return capability == spv::CapabilityFloat16 || capability == spv::CapabilityRoundingModeRTE || capability == spv::CapabilityFMAKHR ||
+            (capability == spv::CapabilityDenormPreserve && !state->float32DenormPreserve && !state->float64DenormPreserve);
+    });
+    state->float16PreserveCandidate = false;
+    state->float16DenormPreserve = false;
+    state->float16HostNanCandidate = false;
 }
 
 ShaderRecompiler::SpirvTarget VulkanDevice::buildTarget() const {

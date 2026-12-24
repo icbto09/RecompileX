@@ -2507,13 +2507,19 @@ static std::uint32_t TypeF16x2(SpirvEmitterState& state) {
     return state.module.Type(spv::OpTypeVector, state.module.Type(spv::OpTypeFloat, 16u), 2u);
 }
 
+static bool FusedF16x2(const SpirvEmitterState& state) {
+    return state.fusedExactArithmetic && std::find(state.supportedCapabilities.begin(), state.supportedCapabilities.end(), static_cast<std::uint32_t>(spv::CapabilityFMAKHR)) != state.supportedCapabilities.end();
+}
+
 std::uint32_t EmitFPAdd16x2(SpirvEmitterState& state, std::uint32_t arg0, std::uint32_t arg1) {
+    if (FusedF16x2(state)) return EmitFPFma16x2(state, ConstantU32(state, 0x3c003c00u), arg0, arg1);
     const auto f16x2 = TypeF16x2(state);
     const auto sum = Binary(state, spv::OpFAdd, f16x2, Unary(state, spv::OpBitcast, f16x2, arg0), Unary(state, spv::OpBitcast, f16x2, arg1));
     return Unary(state, spv::OpBitcast, TypeU32(state), Exact(state, sum));
 }
 
 std::uint32_t EmitFPMul16x2(SpirvEmitterState& state, std::uint32_t arg0, std::uint32_t arg1) {
+    if (FusedF16x2(state)) return EmitFPFma16x2(state, arg0, arg1, ConstantU32(state, 0x80008000u));
     const auto f16x2 = TypeF16x2(state);
     const auto product = Binary(state, spv::OpFMul, f16x2, Unary(state, spv::OpBitcast, f16x2, arg0), Unary(state, spv::OpBitcast, f16x2, arg1));
     return Unary(state, spv::OpBitcast, TypeU32(state), Exact(state, product));
