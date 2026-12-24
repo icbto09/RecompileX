@@ -101,10 +101,10 @@ reset or discard unique commits or edits to recover repository access.
 ## Current tasks — PRAGMATA runtime (P0); Preview 4 suspended
 
 - **P0 — PRAGMATA startup: seventh stop, a fragment shader ends Apple's shader
-  compiler.** Needs a run with version 10 of the stop-report tweak, which logs the
-  shader's Metal source and tries other compile settings. No build or conversion is
-  needed for it. Then change the shader translation or the compile settings in the
-  driver, for every title. If area 0 runs out again, take space from areas 1 and 2.
+  compiler.** Needs a run with version 11 of the stop-report tweak and its versions of
+  the shader. No build or conversion is needed for it. Then, for every title: share
+  repeated code with `SpirvOutline`, split functions that are too large, and make
+  MoltenVK keep `DontInline` functions as functions, which SPIRV-Cross does not. If area 0 runs out again, take space from areas 1 and 2.
   Later hurdles: memory (5.5 GB used, about 8.2 GB allowed), no mesh shaders, no
   multisampled storage images, and `v_permlanex16_b32` beyond the host subgroup.
 - **Keep the shader cache across app updates.** The player does not set

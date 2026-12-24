@@ -1644,6 +1644,8 @@ Before the game runs, the tweak lists the libraries the game needs, its imports 
 
 A failed shader's source is written as lines `shader part <number> <text>`. Join the texts, decode them as base64 and inflate them as raw deflate (`zlib.decompress(data, -15)` in Python). At most eight sources are written.
 
+To find what the compiler accepts, build the tweak with versions of one shader. `shader_trials.py <output> <whole|part>:<name>=<Metal source> ...` packs them, the first being the unchanged source, and `STOP_REPORT_TRIALS=<output> build.sh <folder>` adds them to the tweak. Before the game starts, the tweak compiles each version and builds a pipeline with it, for up to 8 minutes, and logs `shader trial` lines. When the game then compiles the unchanged source and that fails, it gets the first `whole` version that worked. Such a tweak holds parts of the game: do not share it or add it to the repository.
+
 The tweak exports nothing and replaces no function of the game. Before the game starts, it writes over entries in the import tables of the app's libraries. An entry it cannot find is logged as `not redirected` and leaves the game as it is. The tweak:
 
 - redirects `exit`, `_Exit` and `_exit` in every library of the app and in the game, so an exit is logged with its caller;

@@ -42,10 +42,37 @@ Object* Make(const std::string& kind, const std::string& text) {
     return new Object{kind, text, {}};
 }
 
-std::uintptr_t Send(void* target, void* selector, std::uintptr_t first, std::uintptr_t) {
+std::vector<std::string> pipelines;
+
+std::uintptr_t MakeLibrary(const std::string& text, void** error) {
+    const bool fails = text.find("crash") != std::string::npos;
+    if (fails && error != nullptr) *error = Make("error", errorText);
+    clockNow += 1000000000;
+    return fails ? 0 : reinterpret_cast<std::uintptr_t>(Make("library", text));
+}
+
+std::uintptr_t Send(void* target, void* selector, std::uintptr_t first, std::uintptr_t second, std::uintptr_t third) {
     auto* const object = static_cast<Object*>(target);
     const std::string name = static_cast<const char*>(selector);
     const auto pointer = [](auto* value) { return reinterpret_cast<std::uintptr_t>(value); };
+    if (name == "newLibraryWithSource:options:error:") return MakeLibrary(reinterpret_cast<Object*>(first)->text, reinterpret_cast<void**>(third));
+    if (name == "newRenderPipelineStateWithDescriptor:error:") {
+        const auto text = reinterpret_cast<Object*>(first)->text;
+        pipelines.push_back(text);
+        if (text.find("wide") == std::string::npos) return pointer(Make("state", ""));
+        *reinterpret_cast<void**>(second) = Make("error", "too wide");
+        return 0;
+    }
+    if (name == "stringWithUTF8String:") return pointer(Make("text", reinterpret_cast<const char*>(first)));
+    if (name == "dataWithBytes:length:") return pointer(Make("data", std::string(reinterpret_cast<const char*>(first), second)));
+    if (name == "decompressedDataUsingAlgorithm:error:") return first == 3 && object->text[0] == 'z' ? pointer(Make("data", object->text.substr(1))) : 0;
+    if (name == "initWithData:encoding:") return pointer(Make("text", reinterpret_cast<Object*>(first)->text));
+    if (name == "alloc" || name == "new") return pointer(Make(object->kind, ""));
+    if (name == "autorelease" || name == "colorAttachments" || name == "objectAtIndexedSubscript:") return pointer(object);
+    if (name == "retain") return ++object->references, pointer(object);
+    if (name == "isEqualToString:") return object->text == reinterpret_cast<Object*>(first)->text;
+    if (name == "newFunctionWithName:") return pointer(Make("function", object->text + "/" + reinterpret_cast<Object*>(first)->text));
+    if (name == "setFragmentFunction:") return object->text = reinterpret_cast<Object*>(first)->text, 0;
     if (name == "copy" && object->kind == "text") return ++object->references, pointer(object);
     if (name == "copy") return pointer(new Object{object->kind, object->text, object->values});
     if (name == "release") return --object->references, 0;
@@ -71,6 +98,7 @@ void* Method(void*, void* selector) { return selector; }
 const void* Implementation(void* method) { return methods[static_cast<const char*>(method)]; }
 const void* Replace(void* method, const void* value) { return std::exchange(methods[static_cast<const char*>(method)], value); }
 void* CreateDevice() { return &device; }
+void* FindClass(const char* name) { return Make(name, ""); }
 
 void Compile(void*, void*, void* source, void* given, void* handler) {
     options = static_cast<Object*>(given);
@@ -114,7 +142,7 @@ struct Host {
             {"objc_autoreleasePoolPush", reinterpret_cast<void*>(Push)}, {"objc_autoreleasePoolPop", reinterpret_cast<void*>(Pop)}, {"_Block_copy", reinterpret_cast<void*>(CopyBlock)},
             {"_Block_release", reinterpret_cast<void*>(ReleaseBlock)}, {"_NSConcreteGlobalBlock", &blocks}, {"object_getClass", reinterpret_cast<void*>(ClassOf)},
             {"class_getInstanceMethod", reinterpret_cast<void*>(Method)}, {"method_getImplementation", reinterpret_cast<void*>(Implementation)},
-            {"method_setImplementation", reinterpret_cast<void*>(Replace)}, {"MTLCreateSystemDefaultDevice", reinterpret_cast<void*>(CreateDevice)}};
+            {"method_setImplementation", reinterpret_cast<void*>(Replace)}, {"MTLCreateSystemDefaultDevice", reinterpret_cast<void*>(CreateDevice)}, {"objc_getClass", reinterpret_cast<void*>(FindClass)}};
         const auto at = found.find(name);
         return at == found.end() ? nullptr : at->second;
     }
@@ -136,6 +164,22 @@ bool Expect(const char* what, bool passed) {
     std::printf("%s %s\n", passed ? "ok" : "failed", what);
     if (!passed) std::printf("%s", output.c_str());
     return passed;
+}
+
+std::string Trials(const std::vector<std::pair<std::string, bool>>& sources) {
+    std::string bytes;
+    const auto word = [&](std::size_t value) {
+        for (int shift = 0; shift < 32; shift += 8) bytes += static_cast<char>(value >> shift & 255);
+    };
+    word(0x54585253);
+    word(sources.size());
+    for (const auto& [text, whole] : sources) {
+        word(text.size() + 1);
+        word(text.size() + 1);
+        word(whole);
+        bytes += text + '\0' + "z" + text;
+    }
+    return bytes;
 }
 
 std::string CompileOnce(const std::string& text) {
@@ -183,6 +227,19 @@ int main() {
     passed = Expect("quiet pipelines", results == std::vector<std::string>{"made", "computed"} && output.empty() && blocks == 0) && passed;
     render(&device, nullptr, nullptr, &two);
     passed = Expect("failed pipeline", results.back() == "error no state" && Has(" render pipeline failed, ms 0 ") && Has(" shader error no state\n") && Has(" deflate\n") && blocks == 0) && passed;
+    const auto trials = Trials({{"crash", true}, {"wide", true}, {"part", false}, {"small", true}, {"smaller", true}});
+    output.clear();
+    pipelines.clear();
+    stop_report::ShaderCompile<Host>::Try(reinterpret_cast<const std::uint8_t*>(trials.data()), trials.size());
+    passed = Expect("trials", pipelines == std::vector<std::string>{"wide/main0", "part/main0", "small/main0", "smaller/main0"} && Has(" shader trial 0 crash, library failed, ms 1000\n") &&
+        Has(" shader trial 1 wide, library made, ms 1000\n shader trial 1 wide, pipeline failed, ms 0\n shader error too wide\n") && Has(" shader trial 3 small, pipeline made, ms 0\n") &&
+        Has(" with a version that works\n")) && passed;
+    crashes = 1;
+    lastWayWorks = true;
+    errorText = "XPC_ERROR";
+    passed = Expect("replaced", CompileOnce("crash") == "made;" && Has(" the shader is replaced by its first working version\n") && !Has("shader source") && sleeps == 1) && passed;
+    crashes = 1;
+    passed = Expect("others still retried", CompileOnce("other") == "made;" && Has("compiled after all") && Has("shader error XPC_ERROR")) && passed;
     std::puts(passed ? "ok shader compile" : "failed shader compile");
     return passed ? 0 : 1;
 }

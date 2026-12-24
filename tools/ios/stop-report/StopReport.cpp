@@ -69,6 +69,10 @@ const char* _dyld_get_image_name(uint32_t index);
 int pthread_getname_np(void* thread, char* name, size_t size);
 int pthread_create(void** thread, const void* attributes, void* (*entry)(void*), void* argument);
 long write(int descriptor, const void* bytes, size_t size);
+#ifdef STOP_REPORT_TRIALS
+extern const uint8_t stopReportTrials[];
+extern const uint8_t stopReportTrialsEnd[];
+#endif
 }
 #else
 #include <dlfcn.h>
@@ -1107,6 +1111,16 @@ void WaitForArrival() {
 
 void RedirectExits();
 
+struct ShaderHost {
+    using Line = ::Line;
+
+    static void* Find(const char* name) { return ::Find(name); }
+    static void* Allocate(size_t size) { return malloc(size); }
+    static uint64_t Now() { return ::Now(); }
+    static uint64_t AvailableMegabytes() { return os_proc_available_memory() >> 20; }
+    static void Sleep(unsigned int microseconds) { usleep(microseconds); }
+};
+
 void* Watch(void*) {
     Line line;
     line.Text(" waiting for the game,");
@@ -1125,6 +1139,9 @@ void* Watch(void*) {
         }
     }
     ListLoaded();
+#ifdef STOP_REPORT_TRIALS
+    stop_report::ShaderCompile<ShaderHost>::Try(stopReportTrials, static_cast<uint64_t>(stopReportTrialsEnd - stopReportTrials));
+#endif
     const bool ready = __atomic_load_n(&gameReady, __ATOMIC_ACQUIRE) != 0;
     const auto* base = static_cast<const uint64_t*>(Find("rx_module_base"));
     line.Text(" the game may run");
@@ -1291,7 +1308,7 @@ void* RunThread(void* argument) {
         line.Decimal(bytes >> 10);
         line.Text(gameContext != nullptr ? "" : " without a context");
         line.Write();
-        for (int wait = 0; wait < 60000 && __atomic_load_n(&gameReleased, __ATOMIC_ACQUIRE) == 0; ++wait) usleep(1000);
+        for (int wait = 0; wait < 900000 && __atomic_load_n(&gameReleased, __ATOMIC_ACQUIRE) == 0; ++wait) usleep(1000);
     }
     return start->entry(start->argument);
 }
@@ -1394,21 +1411,11 @@ void RedirectExits() {
     line.Write();
 }
 
-struct ShaderHost {
-    using Line = ::Line;
-
-    static void* Find(const char* name) { return ::Find(name); }
-    static void* Allocate(size_t size) { return malloc(size); }
-    static uint64_t Now() { return ::Now(); }
-    static uint64_t AvailableMegabytes() { return os_proc_available_memory() >> 20; }
-    static void Sleep(unsigned int microseconds) { usleep(microseconds); }
-};
-
 void Prepare() {
     constexpr const char* Kernel = "EnterGuestMainStack_nid_no_patch";
     constexpr const char* Runtime = "LibcRunEndFlush_nid_no_patch";
     Line line;
-    line.Text(" version 10");
+    line.Text(" version 11");
     line.Write();
     Redirect(Kernel, "_pthread_create", reinterpret_cast<const void*>(CreateThread));
     Redirect(Kernel, "_pthread_attr_setstacksize", reinterpret_cast<const void*>(LargerStack));

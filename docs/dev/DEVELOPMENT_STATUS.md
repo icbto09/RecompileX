@@ -168,6 +168,31 @@ and samples the game without pause. Its signature check is tested against a sign
 a changed and an unsigned library. Its phone-only code ran on Linux against
 stand-ins for the Apple functions, and has not run on a phone.
 
+**The shader that ends Apple's compiler (December 24, 2026, user log).** Version 10 of
+the stop-report tweak worked on the phone and caught it: the title's lighting pixel
+shader, 403,348 SPIR-V words and 2.4 MB of Metal source, with 30,000 lines in one
+function. The compute shaders built in the same run have up to 9,780 words. All five
+compile settings failed, four after about 1.6 seconds and one within 5 ms, when the
+compiler had probably not started again. Fast math made no difference.
+
+Stock clang 18 compiles the same source on Linux with a stand-in for Metal's library:
+10 seconds, 290 MB and 100,000 lines of LLVM IR in one function. The source is
+therefore not malformed. Whether Apple's compiler meets a memory limit or a bug is not
+known.
+
+SPIRV-Cross writes `static inline __attribute__((always_inline))` before every Metal
+function and ignores `DontInline`. The functions that `SpirvOutline` and the memory
+helpers create for shared code are therefore copied back into the caller on iOS.
+
+Of the shader's instructions, 253 blocks record a fault of the flattened resource
+table, each with an atomic loop, and 1,427 flush a denormal. With those, the products
+and the NaN rules in functions that are not inlined, and the three largest blocks in
+functions of their own, the largest function falls to 21,000 lines of IR.
+
+Version 11 of the tweak can compile versions of a shader before the game starts and use
+the first that works. The versions hold the game's code and are not in the repository.
+It is tested on the host only.
+
 **Sixth stop passed on the phone, seventh stop is Apple's shader compiler (December
 24, 2026, user log).** With the larger plan the gray start screen came within seconds
 and PRAGMATA ran for 18 seconds. Area 0 now reaches 12.5 GiB, just past the 12 GiB of
