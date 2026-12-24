@@ -25,6 +25,22 @@ if [ -n "$("${NM:-llvm-nm-18}" -gU "$library")" ]; then
     exit 1
 fi
 echo "ok rebind"
+"$cxx" -std=c++20 -O1 -Wall -Wextra -Werror -o "$work/inventory" "$source_dir/InventoryTest.cpp"
+printf 'extern "C" void Missing(const char*); extern "C" int Other(); int local = 3; int Run() { Missing("crc32 eax, r8b"); Missing("lock bts [rdi], r8"); return Other() + local; }\n' > "$work/listed.cpp"
+"$cxx" --target=arm64-apple-ios18.0 -O1 -ffreestanding -c "$work/listed.cpp" -o "$work/listed.o"
+for name in First Second; do
+    symbol=_Missing
+    [ "$name" = First ] || symbol=_Other
+    printf -- "--- !tapi-tbd\ntbd-version: 4\ntargets: [ arm64-ios ]\ninstall-name: '@rpath/%s.prx'\nexports:\n  - targets: [ arm64-ios ]\n    symbols: [ %s ]\n...\n" "$name" "$symbol" > "$work/$name.tbd"
+done
+"${LD:-ld64.lld-18}" -dylib -arch arm64 -platform_version ios 18.0 18.0 -fixup_chains -install_name @rpath/listed.dylib -o "$work/listed.dylib" "$work/listed.o" "$work/First.tbd" "$work/Second.tbd"
+found=$("$work/inventory" "$work/listed.dylib")
+expected=$(printf 'library 1 @rpath/First.prx\nlibrary 2 @rpath/Second.prx\nimport 1 _Missing\nimport 2 _Other\ntext crc32 eax, r8b\ntext lock bts [rdi], r8')
+if [ "$found" != "$expected" ]; then
+    printf 'failed inventory\nexpected:\n%s\nfound:\n%s\n' "$expected" "$found"
+    exit 1
+fi
+echo "ok inventory"
 "$cxx" -std=c++20 -O2 -Wall -Wextra -Werror -o "$work/signature" "$source_dir/SignatureTest.cpp" "$source_dir/../probe/GamePackage.cpp" "$source_dir/../probe/IpaArchive.cpp" -lz
 printf 'int counters[100000] = {1}; int Next(int at) { return ++counters[at]; }\n' > "$work/signed.cpp"
 "$cxx" --target=arm64-apple-macos15.0 -O1 -ffreestanding -c "$work/signed.cpp" -o "$work/signed.o"

@@ -1640,6 +1640,8 @@ Swiping a game in the library removes it. A game added as a file, or a packaged 
 
 The report ends with what is needed to trace a wrong address: the top of the guest stack, the memory that registers and stack values point to, and the guest code before each caller. It searches the game image for 64 KiB aligned constants from `0x1000000000` up to `0x7000000000`, which iOS keeps unmappable, and lists them. If a register or a value at `rdi` or on the stack is in that range, it also logs where the image holds or builds that value and the code around those places. It does the same for every listed constant that the code loads at most four times, and lists constants one below such an address (the last byte of an area) and negated ones, which range checks use. Such a log holds parts of the game's code: do not attach it to an issue or add it to the repository.
 
+Before the game runs, the tweak lists the libraries the game needs, its imports with the number of their library, and the texts in its code. In a converted game these texts are the instructions without a translation.
+
 The tweak exports nothing and replaces no function of the game. Before the game starts, it writes over entries in the import tables of the app's libraries. An entry it cannot find is logged as `not redirected` and leaves the game as it is. The tweak:
 
 - redirects `exit`, `_Exit` and `_exit` in every library of the app and in the game, so an exit is logged with its caller;

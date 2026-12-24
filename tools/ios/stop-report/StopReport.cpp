@@ -1,4 +1,4 @@
-#include "Rebind.hpp"
+#include "Inventory.hpp"
 #include "Signature.hpp"
 
 #include <stddef.h>
@@ -904,6 +904,60 @@ void EachAppLibrary(Use&& use) {
     }
 }
 
+struct List {
+    const char* title;
+    const char* separator;
+    Line line;
+    uint32_t items = 0;
+    uint32_t inLine = 0;
+
+    void Add(const char* text, uint64_t bytes) {
+        constexpr uint32_t MostItems = 30000;
+        constexpr size_t Reserved = 8;
+        if (++items > MostItems) return;
+        if (inLine != 0 && line.size + bytes + Reserved > sizeof(line.text)) End();
+        if (inLine++ == 0) line.Text(title);
+        line.Text(inLine == 1 ? " " : separator);
+        for (uint64_t index = 0; index < bytes && line.size < sizeof(line.text) - 1; ++index) line.text[line.size++] = text[index];
+    }
+
+    void End() {
+        if (inLine != 0) line.Write();
+        inLine = 0;
+    }
+};
+
+void ReportInventory(const uint8_t* game) {
+    const auto library = stop_report::InspectLibrary(game, [](uint32_t ordinal, const char* path) {
+        Line line;
+        line.Text(" game needs");
+        line.Decimal(ordinal);
+        line.Text(" ");
+        line.Text(FileName(path));
+        line.Write();
+    });
+    List texts{" game texts", " | ", {}};
+    stop_report::EachText(library, [&](const char* text, uint64_t bytes) { texts.Add(text, bytes); });
+    texts.End();
+    List imports{" game imports", " ", {}};
+    stop_report::EachImport(library, [&](uint32_t ordinal, const char* name) {
+        char item[256];
+        size_t size = 0;
+        for (uint32_t divisor = 100; divisor != 0; divisor /= 10)
+            if (ordinal >= divisor || divisor == 1) item[size++] = static_cast<char>('0' + ordinal / divisor % 10);
+        item[size++] = ':';
+        while (*name != 0 && size < sizeof(item)) item[size++] = *name++;
+        imports.Add(item, size);
+    });
+    imports.End();
+    Line line;
+    line.Text(" game lists end, texts");
+    line.Decimal(texts.items);
+    line.Text(" imports");
+    line.Decimal(imports.items);
+    line.Write();
+}
+
 void CheckSignatures(const char* game) {
     Line line;
     unsigned int flags = 0;
@@ -1062,6 +1116,7 @@ void* Watch(void*) {
     Dl_info game{};
     const void* symbol = Find("rx_guest_image_low");
     if (symbol != nullptr && dladdr(symbol, &game) != 0) {
+        ReportInventory(static_cast<const uint8_t*>(game.dli_fbase));
         if (Thorough) {
             CheckSignatures(game.dli_fname);
             ReadCodePages(static_cast<const uint8_t*>(game.dli_fbase));
@@ -1341,7 +1396,7 @@ void Prepare() {
     constexpr const char* Kernel = "EnterGuestMainStack_nid_no_patch";
     constexpr const char* Runtime = "LibcRunEndFlush_nid_no_patch";
     Line line;
-    line.Text(" version 8");
+    line.Text(" version 9");
     line.Write();
     Redirect(Kernel, "_pthread_create", reinterpret_cast<const void*>(CreateThread));
     Redirect(Kernel, "_pthread_attr_setstacksize", reinterpret_cast<const void*>(LargerStack));

@@ -39,6 +39,7 @@ int RebindImport(const uint8_t* header, const char* import, uint64_t replacement
     const uint8_t* dynamic = nullptr;
     uint64_t slide = 0;
     uint64_t linkedit = 0;
+    bool hasLinkedit = false;
     const uint8_t* command = header + HeaderBytes;
     for (uint32_t index = 0; index < commands; ++index, command += Value<uint32_t>(command + 4)) {
         const uint32_t kind = Value<uint32_t>(command);
@@ -47,9 +48,11 @@ int RebindImport(const uint8_t* header, const char* import, uint64_t replacement
         if (kind != SegmentCommand) continue;
         const char* name = reinterpret_cast<const char*>(command + 8);
         if (Same(name, "__TEXT", 16)) slide = reinterpret_cast<uint64_t>(header) - Value<uint64_t>(command + 24);
-        if (Same(name, "__LINKEDIT", 16)) linkedit = Value<uint64_t>(command + 24) - Value<uint64_t>(command + 40);
+        if (!Same(name, "__LINKEDIT", 16)) continue;
+        linkedit = Value<uint64_t>(command + 24) - Value<uint64_t>(command + 40);
+        hasLinkedit = true;
     }
-    if (symbols == nullptr || dynamic == nullptr || linkedit == 0) return 0;
+    if (symbols == nullptr || dynamic == nullptr || !hasLinkedit) return 0;
     const auto* file = reinterpret_cast<const uint8_t*>(slide + linkedit);
     const uint8_t* table = file + Value<uint32_t>(symbols + 8);
     const uint8_t* strings = file + Value<uint32_t>(symbols + 16);
