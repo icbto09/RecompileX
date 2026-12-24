@@ -168,6 +168,17 @@ and samples the game without pause. Its signature check is tested against a sign
 a changed and an unsigned library. Its phone-only code ran on Linux against
 stand-ins for the Apple functions, and has not run on a phone.
 
+**The larger plan is converted (December 24, 2026, user log).** The plan had been in
+the wrong folder. The next conversion found 837 cached objects and compiled three:
+`Image.s`, which is assembled every time so far, and two C++ files, as expected for the
+two places the plan changes. The game library's SHA-256 changed. RxProbe did not log the
+converter's `memory plan` lines, because it kept at most one ordinary line per second.
+It now always keeps them, and those about instructions without a translation. That
+change is not built yet. The game has not run with the new plan yet.
+
+Each PRAGMATA conversion leaves about 2 GB in RxProbe's Documents: a 1.19 GB copy in
+`RecompileX-Linked`, the IPA and its ZIP.
+
 **The larger plan has not run yet (December 24, 2026, user log).** The test IPA works:
 the arena ends at `0x7bcfac8000` and the host got 16 GiB. The game still used the
 previous plan (area 1 at `0x7300000000`, the main pool at `0x7400000000`) and stopped
