@@ -100,16 +100,22 @@ reset or discard unique commits or edits to recover repository access.
 
 ## Current tasks — PRAGMATA runtime (P0); Preview 4 suspended
 
-- **P0 — PRAGMATA startup: seventh stop, a fragment shader ends Apple's shader
-  compiler.** Needs a run with version 12 of the stop-report tweak, which measures whether
-  memory is the reason. No build or conversion is needed for it. If it is, for every
-  title: write a pipeline whose build fails to the pipeline journal, and build it at
-  the next start before the title fills the memory (`CachedPipeline` records only
-  pipelines that were built). Independent of that, make such shaders smaller: share
-  repeated code with `SpirvOutline`, split functions that are too large, and make
-  MoltenVK keep `DontInline` functions as functions, which SPIRV-Cross does not. If area 0 runs out again, take space from areas 1 and 2.
-  Later hurdles: memory (5.5 GB used, about 8.2 GB allowed), no mesh shaders, no
-  multisampled storage images, and `v_permlanex16_b32` beyond the host subgroup.
+- **P0 — PRAGMATA: the opening video, eighth stop.** The first screens appear. Run
+  version 13 of the stop-report tweak, which converts the video callbacks in the
+  running game. If the video starts, the next full build carries the fix.
+- **P0 — PRAGMATA: about 2 frames per second, limited by the GPU.** Compare the
+  `[gputime]` lines of the two version 13 builds, with and without `APS5_FAST_F32`.
+  Then work on the passes that take the most time.
+- **P0 — Large shaders in the player, for every title.** Until now only the tweak
+  handles them. When Apple's compiler ends, compile for size (MoltenVK has no option for
+  it, so the Metal call must be replaced as the tweak does). Write a pipeline whose
+  build fails to the pipeline journal, and build it at the next start before the title
+  fills the memory (`CachedPipeline` records only pipelines that were built). Make such
+  shaders smaller: share repeated code with `SpirvOutline`, split functions that are too
+  large, and make MoltenVK keep `DontInline` functions, which SPIRV-Cross does not.
+- **Later hurdles for PRAGMATA:** memory (5.6 GB used, about 8.2 GB allowed), no mesh
+  shaders, no multisampled storage images, and `v_permlanex16_b32` beyond the host
+  subgroup. If area 0 runs out again, take space from areas 1 and 2.
 - **Keep the shader cache across app updates.** The player does not set
   `ANYPS5_SHADER_CACHE_DIR`, so the cache lies in the app's folder and an update
   deletes it. Set it to a folder in the app's data, with a size limit: PRAGMATA's

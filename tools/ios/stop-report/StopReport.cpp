@@ -1,6 +1,7 @@
 #include "Inventory.hpp"
 #include "ShaderCompile.hpp"
 #include "Signature.hpp"
+#include "VideoPlayer.hpp"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -39,6 +40,7 @@ int mincore(const void* address, size_t size, char* pages);
 size_t os_proc_available_memory(void);
 int vm_read_overwrite(unsigned int task, uintptr_t address, uintptr_t size, uintptr_t data, uintptr_t* copied);
 void* dlsym(void* handle, const char* name);
+void* dlopen(const char* path, int mode);
 void* malloc(size_t size);
 int dladdr(const void* address, Dl_info* info);
 int setenv(const char* name, const char* value, int overwrite);
@@ -1144,6 +1146,27 @@ struct ShaderHost {
     static void Sleep(unsigned int microseconds) { usleep(microseconds); }
 };
 
+struct VideoHost {
+    using Line = ::Line;
+
+    static void* Find(const char* name) { return ::Find(name); }
+    static void* FindIn(void* library, const char* name) { return dlsym(library, name); }
+    static bool Read(uint64_t address, uint64_t& value) { return ::Read(address, value); }
+    template <typename Visit>
+    static void EachVideoLibrary(Visit&& visit) {
+        constexpr int AlreadyLoaded = 0x11;
+        const char start[] = "libSceAvPlayer";
+        for (uint32_t index = 0; index < _dyld_image_count(); ++index) {
+            const char* const path = _dyld_get_image_name(index);
+            const char* const name = path != nullptr ? FileName(path) : "";
+            size_t same = 0;
+            while (same + 1 < sizeof(start) && name[same] == start[same]) ++same;
+            if (same + 1 != sizeof(start)) continue;
+            if (void* const library = dlopen(path, AlreadyLoaded); library != nullptr) visit(library);
+        }
+    }
+};
+
 void* Watch(void*) {
     Line line;
     line.Text(" waiting for the game,");
@@ -1162,6 +1185,9 @@ void* Watch(void*) {
         }
     }
     ListLoaded();
+    line.Text(" video player functions watched");
+    line.Decimal(static_cast<uint64_t>(stop_report::VideoPlayer<VideoHost>::Install()));
+    line.Write();
 #ifdef STOP_REPORT_TRIALS
     stop_report::ShaderCompile<ShaderHost>::Try(stopReportTrials, static_cast<uint64_t>(stopReportTrialsEnd - stopReportTrials));
 #endif
@@ -1438,7 +1464,7 @@ void Prepare() {
     constexpr const char* Kernel = "EnterGuestMainStack_nid_no_patch";
     constexpr const char* Runtime = "LibcRunEndFlush_nid_no_patch";
     Line line;
-    line.Text(" version 12");
+    line.Text(" version 13");
     line.Write();
     Redirect(Kernel, "_pthread_create", reinterpret_cast<const void*>(CreateThread));
     Redirect(Kernel, "_pthread_attr_setstacksize", reinterpret_cast<const void*>(LargerStack));
@@ -1447,6 +1473,16 @@ void Prepare() {
     Redirect(Runtime, "__exit", reinterpret_cast<const void*>(ReportedExit));
     Redirect(Runtime, "_mprotect", reinterpret_cast<const void*>(ReportedProtect));
     CatchExceptions();
+#ifdef STOP_REPORT_SETTINGS
+    const char* const settings[][2] = {STOP_REPORT_SETTINGS};
+    for (const auto& setting : settings) {
+        line.Text(" setting ");
+        line.Text(setting[0]);
+        line.Text("=");
+        line.Text(setting[1]);
+        line.Write();
+    }
+#endif
     line.Text(stop_report::ShaderCompile<ShaderHost>::Install() ? " watching the shader compiler" : " not watching the shader compiler");
     line.Write();
     void* watcher = nullptr;
@@ -1472,6 +1508,10 @@ struct Install {
         setenv("APS5_TRACE_MEMORY", "1", 1);
         setenv("APS5_TRACE_EXIT", "1", 1);
         setenv("APS5_LOG_PIPELINE_BUILD_START", "1", 1);
+#ifdef STOP_REPORT_SETTINGS
+        const char* const settings[][2] = {STOP_REPORT_SETTINGS};
+        for (const auto& setting : settings) setenv(setting[0], setting[1], 1);
+#endif
 #ifdef __APPLE__
         const AppleSignalStack stack{signalStack, sizeof(signalStack), 0};
         sigaltstack(&stack, nullptr);

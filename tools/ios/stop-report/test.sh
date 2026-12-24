@@ -7,6 +7,8 @@ cxx=${CXX:-clang++-18}
 "$cxx" -std=c++20 -O2 -Wall -Wextra -Werror -fno-omit-frame-pointer -shared -fPIC -Wl,-z,lazy -o "$work/libstopreport.so" "$source_dir/StopReport.cpp"
 "$cxx" -std=c++20 -O2 -Wall -Wextra -Werror -fno-omit-frame-pointer -rdynamic -pthread -o "$work/host" "$source_dir/StopReportTest.cpp" -ldl
 "$work/host" "$work/libstopreport.so"
+"$cxx" -std=c++20 -O1 -Wall -Wextra -Werror -o "$work/video" "$source_dir/VideoPlayerTest.cpp"
+"$work/video"
 "$cxx" -std=c++20 -O1 -Wall -Wextra -Werror -o "$work/shaders" "$source_dir/ShaderCompileTest.cpp"
 "$work/shaders"
 printf 'fragment float4 main0() { return 1.0; }\n' > "$work/one.metal"
@@ -18,6 +20,10 @@ assert struct.unpack_from("<II", data) == (0x32585253, 2) and flags == 3 and dat
 assert zlib.decompress(data[20 + name:20 + name + size], -15) == open(sys.argv[2], "rb").read()
 print("ok trials file")' "$work/trials" "$work/one.metal"
 STOP_REPORT_TRIALS=$work/trials "$source_dir/build.sh" "$work/trying"
+STOP_REPORT_SETTINGS='FIRST_SETTING=1 SECOND_SETTING=two' "$source_dir/build.sh" "$work/set"
+strings -a "$work/set/RecompileX-StopReport.dylib" > "$work/set/texts"
+for text in FIRST_SETTING=1 SECOND_SETTING=two; do grep -qx "${text%%=*}" "$work/set/texts"; done
+echo "ok settings in the tweak"
 python3 -c 'import sys
 library, trials = (open(path, "rb").read() for path in sys.argv[1:])
 assert trials in library

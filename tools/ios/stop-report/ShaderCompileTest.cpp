@@ -226,15 +226,15 @@ int main() {
         {"newComputePipelineStateWithDescriptor:options:completionHandler:", reinterpret_cast<const void*>(Compute)}};
     bool passed = Expect("installed", stop_report::ShaderCompile<Host>::Install());
     passed = Expect("quiet when it works", CompileOnce("plain") == "made;" && output.empty() && blocks == 0) && passed;
-    crashes = 2;
+    crashes = 1;
     const std::string text(2000, 'm');
-    passed = Expect("retried for size", CompileOnce(text) == "made;" && sleeps == 2 && options->values["setOptimizationLevel:"] == 1 && !options->values.contains("setMathMode:") && blocks == 0 &&
+    passed = Expect("retried for size", CompileOnce(text) == "made;" && sleeps == 1 && options->values["setOptimizationLevel:"] == 1 && !options->values.contains("setMathMode:") && blocks == 0 &&
         Has(" shader 2 failed, way first, ms 1500 source bytes 2000 math 0 language 0x40000 others underway 0 compiled before 1 memory\n") && Has(" shader error Compilation failed due to") &&
-        Has(" shader source 2 deflate\n shader part 2 bzmmm") && Has(" shader source end 2\n") && Has(" shader 2 failed, way again,") && Has(" shader 2 compiled after all, way for size,")) && passed;
+        Has(" shader source 2 deflate\n shader part 2 bzmmm") && Has(" shader source end 2\n") && Has(" shader 2 compiled after all, way for size,")) && passed;
     crashes = 1;
     passed = Expect("useful way first", CompileOnce("next") == "made;" && sleeps == 1 && options->values["setOptimizationLevel:"] == 1 && !Has("way again")) && passed;
     lastWayWorks = false;
-    passed = Expect("gives up with the error", CompileOnce("never") == "error " + errorText + ";" && sleeps == 4 && options->values["setMathMode:"] == 2 && options->values["setLanguageVersion:"] == 0x30002 && blocks == 0) && passed;
+    passed = Expect("gives up with the error", CompileOnce("never") == "error " + errorText + ";" && sleeps == 4 && Has(" with fast math, ms") && Has(" way again, ms") && blocks == 0) && passed;
     errorText = "use of undeclared identifier";
     passed = Expect("a real error is not retried", CompileOnce("wrong") == "error " + errorText + ";" && sleeps == 0) && passed;
     std::vector<std::string> results;

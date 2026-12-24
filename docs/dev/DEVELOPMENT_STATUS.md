@@ -168,6 +168,34 @@ and samples the game without pause. Its signature check is tested against a sign
 a changed and an unsigned library. Its phone-only code ran on Linux against
 stand-ins for the Apple functions, and has not run on a phone.
 
+**PRAGMATA shows its first screens (December 24, 2026, user log and screenshots).**
+With version 12 of the stop-report tweak the health warning and the publisher's logo
+appeared, at about 2 frames per second. The app closed after 180 seconds, when the
+opening video should have started.
+
+- *The large lighting shader.* A copy that no cache could know compiled in 7.1 seconds
+  before the game started, with the options that failed in the game. This supports the
+  lack of memory as the reason. The game itself got its libraries and pipelines from
+  iOS's cache.
+- *A second large shader.* A compute shader of 1,302,585 SPIR-V words and 4.6 MB of
+  Metal source ended Apple's compiler during the game, with 187 MB free on the phone.
+  Compiled for size it worked, in 23 seconds, and its pipeline took 22 more. Trying it
+  again unchanged failed within 4 ms, as before.
+- *The end.* The log stops without a report, 2.5 GB below the app's memory limit, after
+  the game mapped 21 MB. This fits the stored video callbacks that `762ab7c2` converts
+  in the source and the library on the phone does not. It is not proven: iOS leaves no
+  trace of such a stop.
+- *Speed.* The driver measured 412 to 506 ms of GPU time per frame. The CPU use was 21
+  to 23 percent. The game draws into 3840x2160 buffers although the driver reports a
+  1080p output for this screen.
+
+Version 13 of the tweak converts the callbacks of `sceAvPlayerInitEx` in the running
+game, logs the video calls and can set driver variables. It is tested on the host only.
+Two builds exist for the next run: both time the GPU work of every fifth frame
+(`APS5_PROFILE_GPU_EVERY`), and one also sets `APS5_FAST_F32`. On the phone the startup
+probe finds 537 of 5,472 results that differ from the exact denormal and NaN rules, so
+every shader imitates them. How many of these are NaN payloads is not known.
+
 **The unchanged shader compiles before the game runs (December 24, 2026, user log).**
 With version 11 of the tweak, Metal returned the library and the pipeline of all the
 first eight versions within 2 ms, including the unchanged source. That is too fast to

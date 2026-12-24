@@ -114,8 +114,8 @@ private:
         bool fastMath;
     };
 
-    static constexpr Way Ways[] = {{"first", false, false, false}, {"again", false, false, false}, {"for size", true, false, false},
-        {"for size in language 3.2", true, true, false}, {"for size in language 3.2 with fast math", true, true, true}};
+    static constexpr Way Ways[] = {{"first", false, false, false}, {"for size", true, false, false}, {"for size in language 3.2", true, true, false},
+        {"for size in language 3.2 with fast math", true, true, true}, {"again", false, false, false}};
     static constexpr unsigned int WayCount = sizeof(Ways) / sizeof(Ways[0]);
     static constexpr uint64_t SlowNanoseconds = 3000000000;
     static constexpr uint32_t Usable = 1;
