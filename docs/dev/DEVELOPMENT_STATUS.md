@@ -178,13 +178,22 @@ selects a word before or after the address. `rx_bit_strings` compares all four, 
 and without `lock`, in 16, 32 and 64 bits, with the host CPU. This is not built or run
 on the phone yet.
 
-The conversion now logs every instruction without a translation, with its count. Two
-functions for each of 1,119 intrinsics of GCC's headers for this CPU showed what else
-the translator lacks: `crc32`, the AVX2 gathers, `vpcmpistrm`, `vpcmpestrm`,
-`vpcmpistri`, `vpcmpestri`, `vmpsadbw`, `vmaskmovdqu`, AES, SHA, `vpclmulqdq`,
-`movntss`, `movntsd`, `pushfq`, `popfq`, `clflush`, `emms` and `rdpmc`. Which of them
-PRAGMATA uses is not known. Version 9 of the stop report tweak lists the texts of the
-converted game, which name them, and its imports.
+The conversion now logs every instruction without a translation, with its count.
+Version 9 of the stop report tweak listed the same from the converted game: `lock bts`
+and `lock btr` with a register, `adcx`, `vaesenc`, `vaeskeygenassist`, `cld` and
+`monitorx`. The compiler drops code behind such an instruction, so the list can miss
+their neighbours. The translator now has `adcx`, `adox`, all six AES instructions,
+`pclmulqdq`, `crc32`, `movntss` and `movntsd`. `cld`, `emms`, `clflush`, `clflushopt`,
+`monitorx` and `mwaitx` do nothing, which their definition allows for a program that
+never sets the direction flag. `rx_crypto` and `rx_crypto_vex` compare them with the host CPU, except the
+hints. Two functions for each of 1,119 intrinsics of GCC's headers for this CPU showed
+what is still missing: the AVX2 gathers, `vpcmpistrm`, `vpcmpestrm`, `vpcmpistri`,
+`vpcmpestri`, `vmpsadbw`, `vmaskmovdqu`, SHA, `pushfq`, `popfq` and `rdpmc`. No header
+that the cache key covers changed, and another game's translation is unchanged.
+
+The tweak also listed 828 imports. The libraries of Release 3 export all of them. Six
+only stop the game, all for PlayStation VR2 controllers (`scePadVrController...`).
+Functions that stop only in some cases were not searched completely.
 
 `0x3c00000000` at `0x8b7e7b5` is not an address: the game stores its halves as two
 32-bit values. The two other places that looked related, `0x1926302` and `0x1926515`,

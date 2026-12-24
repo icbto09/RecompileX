@@ -219,6 +219,12 @@ if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING AND CMAKE_SYSTEM_PROCESSOR MATCHES
     rx_differential_test(atomic Atomics.c
         OPTIONS -O2 -mcx16 -msse2
         CASES rx_atomic_fetch:bytes rx_atomic_exchange:bytes rx_atomic_bits:bytes rx_atomic_asm:bytes rx_bit_strings:bytes rx_atomic_threads:threads)
+    rx_differential_test(crypto Crypto.c
+        OPTIONS -O2 -maes -mpclmul
+        CASES --require=aes,pclmul,sse4.2,adx rx_aes:bytes rx_carryless:bytes rx_checksum:bytes rx_carry_chains:bytes)
+    rx_differential_test(crypto_vex Crypto.c
+        OPTIONS -O2 -mavx -maes -mpclmul
+        CASES --require=avx,aes,pclmul,sse4.2,adx rx_aes:bytes rx_carryless:bytes)
     rx_differential_test(bridge Bridges.c
         HOST BridgeHost.cpp
         OPTIONS -O2

@@ -100,12 +100,10 @@ reset or discard unique commits or edits to recover repository access.
 
 ## Current tasks — PRAGMATA runtime (P0); Preview 4 suspended
 
-- **P0 — PRAGMATA startup: fifth stop, fixed in the source.** Before the next RxProbe
-  build, get a log with version 9 of `RecompileX-StopReport.dylib`. It lists the
-  instructions without a translation and the imports. Translate the listed ones
-  without changing an embedded header, which would discard the cache, and check the
-  imports against the library functions that only stop. Later hurdles: the game's pool
-  is `0x2bcc00000` bytes against about 7.9 GB that iOS allowed, the phone's Vulkan
+- **P0 — PRAGMATA startup: fifth stop, ready to build.** Needs one RxProbe build on the
+  Mac mini and a conversion that keeps the cache. Keep the conversion log: it lists
+  instructions that still have no translation. Later hurdles: the game's pool is
+  `0x2bcc00000` bytes against about 7.9 GB that iOS allowed, the phone's Vulkan
   driver has no mesh shaders, which the AGC driver needs for some geometry programs,
   and four shaders need multisampled storage images, which it does not have either.
 - **Convert the remaining stored guest functions.** `libSceNpCommon` and

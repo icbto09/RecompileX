@@ -5,6 +5,7 @@
 #include <Zydis/Zydis.h>
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cstdio>
 #include <fstream>
@@ -799,18 +800,19 @@ private:
         const unsigned w = decoded.Op(0).size;
         const std::string type = Unsigned(w);
         const bool locked = (decoded.instruction.attributes & ZYDIS_ATTRIB_HAS_LOCK) != 0;
+        const std::string_view access = IsStack(decoded.Op(0)) ? "" : "Shared";
         Line(std::format("{{ const std::int64_t bit = static_cast<std::int{0}_t>({1}); const std::uint64_t at = ea + static_cast<std::uint64_t>((bit >> {2}) * {3}); "
                          "const {4} mask = static_cast<{4}>({4}{{1}} << (bit & {5}));",
             w, Read(decoded.Op(1), w), std::countr_zero(w), w / 8, type, w - 1));
         if (mnemonic == ZYDIS_MNEMONIC_BT) {
-            Line(std::format("flags.cf = (rx::Load<{}>(at) & mask) != 0; }}", type));
+            Line(std::format("flags.cf = (rx::Load{}<{}>(at) & mask) != 0; }}", access, type));
         } else if (locked) {
             Line(std::format("const {0} old = rx::AtomicFetch<{0}, rx::AtomicOp::{1}>(at, {2}); flags.cf = (old & mask) != 0; }}", type,
                 mnemonic == ZYDIS_MNEMONIC_BTS ? "Or" : mnemonic == ZYDIS_MNEMONIC_BTR ? "And" : "Xor",
                 mnemonic == ZYDIS_MNEMONIC_BTR ? std::format("static_cast<{}>(~mask)", type) : "mask"));
         } else {
-            Line(std::format("const {0} old = rx::Load<{0}>(at); rx::Store<{0}>(at, static_cast<{0}>({1})); flags.cf = (old & mask) != 0; }}", type,
-                mnemonic == ZYDIS_MNEMONIC_BTS ? "old | mask" : mnemonic == ZYDIS_MNEMONIC_BTR ? "old & ~mask" : "old ^ mask"));
+            Line(std::format("const {0} old = rx::Load{2}<{0}>(at); rx::Store{2}<{0}>(at, static_cast<{0}>({1})); flags.cf = (old & mask) != 0; }}", type,
+                mnemonic == ZYDIS_MNEMONIC_BTS ? "old | mask" : mnemonic == ZYDIS_MNEMONIC_BTR ? "old & ~mask" : "old ^ mask", access));
         }
     }
 
@@ -1024,6 +1026,12 @@ private:
         case ZYDIS_MNEMONIC_NOP:
         case ZYDIS_MNEMONIC_ENDBR64:
         case ZYDIS_MNEMONIC_PAUSE:
+        case ZYDIS_MNEMONIC_CLD:
+        case ZYDIS_MNEMONIC_EMMS:
+        case ZYDIS_MNEMONIC_CLFLUSH:
+        case ZYDIS_MNEMONIC_CLFLUSHOPT:
+        case ZYDIS_MNEMONIC_MONITORX:
+        case ZYDIS_MNEMONIC_MWAITX:
         case ZYDIS_MNEMONIC_PREFETCHT0:
         case ZYDIS_MNEMONIC_PREFETCHT1:
         case ZYDIS_MNEMONIC_PREFETCHT2:
@@ -1054,6 +1062,21 @@ private:
             return;
         case ZYDIS_MNEMONIC_ADD: EmitBinary(decoded, "Add", true); return;
         case ZYDIS_MNEMONIC_ADC: EmitBinary(decoded, "Adc", true); return;
+        case ZYDIS_MNEMONIC_ADCX:
+        case ZYDIS_MNEMONIC_ADOX: {
+            const std::string_view flag = mnemonic == ZYDIS_MNEMONIC_ADCX ? "cf" : "of";
+            Line(std::format("{{ const {0} left = {1}; const {0} sum = static_cast<{0}>(left + {2}); const {0} total = static_cast<{0}>(sum + (flags.{3} ? 1 : 0)); "
+                             "flags.{3} = sum < left || total < sum; {4} }}",
+                Unsigned(width), Read(op0, width), Read(decoded.Op(1), width), flag, Write(op0, width, "total")));
+            return;
+        }
+        case ZYDIS_MNEMONIC_CRC32: {
+            const unsigned bits = decoded.Op(1).size;
+            Line(std::format("{{ std::uint32_t sum = {}; const std::uint64_t data = {}; for (int bit = 0; bit < {}; ++bit) "
+                             "sum = (sum >> 1) ^ (((sum ^ (data >> bit)) & 1) != 0 ? 0x82F63B78u : 0u); {} }}",
+                Read(op0, 32), Read(decoded.Op(1), bits), bits, Write(op0, width, "sum")));
+            return;
+        }
         case ZYDIS_MNEMONIC_SUB: EmitBinary(decoded, "Sub", true); return;
         case ZYDIS_MNEMONIC_SBB: EmitBinary(decoded, "Sbb", true); return;
         case ZYDIS_MNEMONIC_CMP: EmitBinary(decoded, "Sub", false); return;
@@ -1221,6 +1244,62 @@ private:
         unsigned half = 0;
     };
 
+    static std::array<std::uint8_t, 256> AesSubstitution(bool inverse) {
+        std::array<std::uint8_t, 256> forward{};
+        std::uint8_t power = 1;
+        std::uint8_t reciprocal = 1;
+        do {
+            power = static_cast<std::uint8_t>(power ^ (power << 1) ^ ((power & 0x80) != 0 ? 0x1B : 0));
+            reciprocal = static_cast<std::uint8_t>(reciprocal ^ (reciprocal << 1));
+            reciprocal = static_cast<std::uint8_t>(reciprocal ^ (reciprocal << 2));
+            reciprocal = static_cast<std::uint8_t>(reciprocal ^ (reciprocal << 4));
+            if ((reciprocal & 0x80) != 0) reciprocal ^= 0x09;
+            forward[power] = static_cast<std::uint8_t>(reciprocal ^ std::rotl(reciprocal, 1) ^ std::rotl(reciprocal, 2) ^ std::rotl(reciprocal, 3) ^ std::rotl(reciprocal, 4) ^ 0x63);
+        } while (power != 1);
+        forward[0] = 0x63;
+        if (!inverse) return forward;
+        std::array<std::uint8_t, 256> backward{};
+        for (unsigned value = 0; value < forward.size(); ++value) backward[forward[value]] = static_cast<std::uint8_t>(value);
+        return backward;
+    }
+
+    static std::string AesTable(bool inverse) {
+        std::string text = "static constexpr std::uint8_t table[256] = {";
+        for (const std::uint8_t value : AesSubstitution(inverse)) text += std::format("{},", value);
+        return text + "};";
+    }
+
+    static std::string AesMix(bool inverse) {
+        return std::format("const auto twice = [](unsigned x) {{ return ((x << 1) ^ ((x & 128) != 0 ? 283 : 0)) & 255; }}; for (int c = 0; c < 16; c += 4) {{ "
+            "const unsigned w[4] = {{out[c], out[c + 1], out[c + 2], out[c + 3]}}; for (int r = 0; r < 4; ++r) {{ "
+            "const unsigned p = w[r], q = w[(r + 1) & 3], s = w[(r + 2) & 3], t = w[(r + 3) & 3]; out[c + r] = static_cast<std::uint8_t>({}); }} }}",
+            inverse ? "twice(twice(twice(p ^ q ^ s ^ t) ^ p ^ s) ^ p ^ q) ^ q ^ s ^ t" : "twice(p ^ q) ^ q ^ s ^ t");
+    }
+
+    static std::string AesRound(const std::string& state, const std::string& key, bool inverse, bool last) {
+        return std::format("[](rx::V128 state, rx::V128 key) {{ {} std::uint8_t in[16], out[16]; std::memcpy(in, &state, 16); for (int c = 0; c < 4; ++c) "
+            "for (int r = 0; r < 4; ++r) out[4 * c + r] = table[in[4 * ((c {} r) & 3) + r]]; {} rx::V128 result; std::memcpy(&result, out, 16); "
+            "return rx::V128{{result.lo ^ key.lo, result.hi ^ key.hi}}; }}({}, {})",
+            AesTable(inverse), inverse ? "-" : "+", last ? std::string{} : AesMix(inverse), state, key);
+    }
+
+    static std::string AesInverseMix(const std::string& source) {
+        return std::format("[](rx::V128 state) {{ std::uint8_t out[16]; std::memcpy(out, &state, 16); {} std::memcpy(&state, out, 16); return state; }}({})", AesMix(true), source);
+    }
+
+    static std::string AesKeyAssist(const std::string& source, unsigned constant) {
+        return std::format("[](rx::V128 key) {{ {} const auto word = [](std::uint64_t half) {{ const std::uint64_t x = half >> 32; return std::uint64_t{{table[x & 255]}} | "
+            "std::uint64_t{{table[x >> 8 & 255]}} << 8 | std::uint64_t{{table[x >> 16 & 255]}} << 16 | std::uint64_t{{table[x >> 24]}} << 24; }}; "
+            "const auto pair = [](std::uint64_t x) {{ return x | (((x >> 8 | x << 24) & 0xFFFFFFFFull) ^ {}) << 32; }}; "
+            "return rx::V128{{pair(word(key.lo)), pair(word(key.hi))}}; }}({})", AesTable(false), constant, source);
+    }
+
+    static std::string CarrylessMultiply(const std::string& left, const std::string& right, unsigned select) {
+        return std::format("[](std::uint64_t left, std::uint64_t right) {{ rx::V128 result{{0, 0}}; for (int bit = 0; bit < 64; ++bit) {{ if ((right >> bit & 1) == 0) continue; "
+            "result.lo ^= left << bit; if (bit != 0) result.hi ^= left >> (64 - bit); }} return result; }}(({}).{}, ({}).{})",
+            left, (select & 1) != 0 ? "hi" : "lo", right, (select & 16) != 0 ? "hi" : "lo");
+    }
+
     std::string LaneExpression(ZydisMnemonic mnemonic, const LaneInputs& in) const {
         const std::string& a = in.a;
         const std::string& b = in.b;
@@ -1331,6 +1410,13 @@ private:
         case ZYDIS_MNEMONIC_PSHUFLW: return std::format("rx::ShuffleLowWords({}, {})", b, imm);
         case ZYDIS_MNEMONIC_PSHUFHW: return std::format("rx::ShuffleHighWords({}, {})", b, imm);
         case ZYDIS_MNEMONIC_PSHUFB: return call("ShuffleBytes");
+        case ZYDIS_MNEMONIC_AESENC: return AesRound(a, b, false, false);
+        case ZYDIS_MNEMONIC_AESENCLAST: return AesRound(a, b, false, true);
+        case ZYDIS_MNEMONIC_AESDEC: return AesRound(a, b, true, false);
+        case ZYDIS_MNEMONIC_AESDECLAST: return AesRound(a, b, true, true);
+        case ZYDIS_MNEMONIC_AESIMC: return AesInverseMix(b);
+        case ZYDIS_MNEMONIC_AESKEYGENASSIST: return AesKeyAssist(b, imm);
+        case ZYDIS_MNEMONIC_PCLMULQDQ: return CarrylessMultiply(a, b, imm);
         case ZYDIS_MNEMONIC_PHMINPOSUW:
             return std::format("[](rx::V128 x) {{ std::uint64_t best = x.lo & 0xFFFF; std::uint64_t at = 0; for (unsigned k = 1; k < 8; ++k) {{ "
                 "const std::uint64_t word = ((k < 4 ? x.lo : x.hi) >> (16 * (k & 3))) & 0xFFFF; if (word < best) {{ best = word; at = k; }} }} "
@@ -1502,6 +1588,10 @@ private:
         case ZYDIS_MNEMONIC_MOVLPD:
             if (!IsMemory(op0) || !IsVector(op1)) return false;
             Line(std::format("rx::Store<std::uint64_t>(ea, ({}).lo);", Half(op1, 0)));
+            return true;
+        case ZYDIS_MNEMONIC_MOVNTSS:
+        case ZYDIS_MNEMONIC_MOVNTSD:
+            Line(std::format("rx::Store<{0}>(ea, rx::Lane<{0}>({1}, 0));", Unsigned(op0.size), Half(op1, 0)));
             return true;
         case ZYDIS_MNEMONIC_MOVNTI:
             Line(Write(op0, op0.size, Read(op1, op0.size)));
