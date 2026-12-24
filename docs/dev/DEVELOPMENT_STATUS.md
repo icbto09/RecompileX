@@ -168,6 +168,16 @@ and samples the game without pause. Its signature check is tested against a sign
 a changed and an unsigned library. Its phone-only code ran on Linux against
 stand-ins for the Apple functions, and has not run on a phone.
 
+**The larger plan has not run yet (December 24, 2026, user log).** The test IPA works:
+the arena ends at `0x7bcfac8000` and the host got 16 GiB. The game still used the
+previous plan (area 1 at `0x7300000000`, the main pool at `0x7400000000`) and stopped
+at the same request. The converter never reuses an earlier linked game, so the
+conversion either did not run or did not find the plan in `Documents/MemoryPlans`.
+
+The shader cache lies in the app's own folder (`shader_cache` beside the executable),
+so every update of the app deletes it. This run wrote 3,883 entries again, about
+3.4 GB, with no hits, while the run before it had 816.
+
 **Fifth stop passed on the phone, sixth stop answered with a larger memory plan
 (December 24, 2026, user log).** PRAGMATA ran for 155 seconds and showed its gray
 start screen. It stopped when area 0 had no room for a block of 128 MiB: the game's

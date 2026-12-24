@@ -106,6 +106,10 @@ reset or discard unique commits or edits to recover repository access.
   out again, take space from areas 1 and 2. Later hurdles: memory (5 GB at the start
   screen, about 8.2 GB allowed), no mesh shaders, no multisampled storage images, and
   `v_permlanex16_b32` beyond the host subgroup.
+- **Keep the shader cache across app updates.** The player does not set
+  `ANYPS5_SHADER_CACHE_DIR`, so the cache lies in the app's folder and an update
+  deletes it. Set it to a folder in the app's data, with a size limit: PRAGMATA's
+  start alone writes about 3.4 GB.
 - **Build the video player library for the phone.** `libSceAvPlayer` and
   `libSceAvPlayer.native` stored the game's memory, file, event and log functions and
   called them at guest addresses, which closes the app on iOS at the first video. The
