@@ -1,4 +1,5 @@
 #include "Recompiler.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MeshWorkGroupLimits.hpp"
 #include <cstdio>
 #include <exception>
 #include <stdexcept>
@@ -54,6 +55,23 @@ int main() {
         const auto more = MeshBarycentricOutputBudget(Mesh(128u, 128u), Limits(32u, 32u), distances);
         Require(more.vertexLocations == 8u + 2u + 1u, "five clip distances take 2 locations and one cull distance 1");
         Require(more.primitiveLocations == 11u, "the layer output takes one per-primitive location");
+
+        auto metal = Limits(1u, 1u);
+        metal.maxOutputMemoryBytes = 32760u;
+        metal.maxOutputComponents = 124u;
+        metal.maxOutputVertices = 256u;
+        metal.maxOutputPrimitives = 512u;
+        Require(AgcDriver::MeshOutputMemoryLimit(metal, VK_DRIVER_ID_MESA_RADV) == 32760u, "a driver that keeps mesh outputs in a fixed memory got another limit");
+        const auto raised = AgcDriver::MeshOutputMemoryLimit(metal, VK_DRIVER_ID_MOLTENVK);
+        for (std::uint32_t parameters = 1; parameters <= 16u; ++parameters) {
+            MeshOutputUse use;
+            use.perVertexParameters = parameters;
+            use.clipVaryings = 1u;
+            const auto each = MeshBarycentricOutputBudget(Mesh(256u, 512u), metal, use);
+            Require(each.components > metal.maxOutputComponents || each.bytes <= raised, std::to_string(parameters) + " per-vertex parameters fit the components but not the output memory on MoltenVK");
+        }
+        metal.maxOutputMemoryBytes = 1u << 20u;
+        Require(AgcDriver::MeshOutputMemoryLimit(metal, VK_DRIVER_ID_MOLTENVK) == 1u << 20u, "a larger reported limit was lowered");
 
         std::puts("mesh output budget tests passed");
         return 0;

@@ -5706,6 +5706,10 @@ bool VulkanDevice::ProvokingVertexLast() const {
     return state->provokingVertexLast;
 }
 
+std::uint32_t VulkanDevice::MeshOutputMemory(const ShaderRecompiler::MeshTargetLimits& limits) const {
+    return MeshOutputMemoryLimit(limits, state->driverId);
+}
+
 bool VulkanDevice::GraphicsPipelineLibraries() const {
     return state->graphicsPipelineLibrary;
 }
