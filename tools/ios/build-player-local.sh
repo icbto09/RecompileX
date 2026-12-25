@@ -109,7 +109,7 @@ logged configure cmake -S . -B "$build" -G Ninja \
     -DANYPS5_HOST_TOOLS_DIR="$host_tools" \
     -DANYPS5_SKIP_FFMPEG=OFF \
     -DFFMPEG_PREBUILT_DIR="$ffmpeg"
-logged build cmake --build "$build" --target libs rx_player rx_runtime --parallel "$jobs"
+logged build cmake --build "$build" --target libs rx_player rx_runtime --parallel "$jobs" -- -k 0
 python3 tools/ios/summarize_build.py "$logs/build.log" --built "$build/core/libs/libs" --root "$root" > "$artifacts/build-summary.md"
 
 stage 6 "Writing the build record"

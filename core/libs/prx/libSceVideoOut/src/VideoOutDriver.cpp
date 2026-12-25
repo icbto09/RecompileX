@@ -961,7 +961,7 @@ void VideoOutDriver::presentLoop(std::stop_token token, std::promise<void>& star
                 while (SDL_PollEvent(&event)) {
                     const std::unique_ptr<char, decltype(&SDL_free)> extendedText(event.type == SDL_TEXTEDITING_EXT ? event.editExt.text : nullptr, SDL_free);
                     if (event.type == SDL_WINDOWEVENT) APS5_LOG_OUT("SDL window event id=%u event=%u data=%d,%d", event.window.windowID, event.window.event, event.window.data1, event.window.data2);
-                    if (event.type == SDL_DISPLAYEVENT) APS5_LOG_OUT("SDL display event display=%d event=%u data=%d", event.display.display, event.display.event, event.display.data);
+                    if (event.type == SDL_DISPLAYEVENT) APS5_LOG_OUT("SDL display event display=%d event=%u data=%d", event.display.display, event.display.event, event.display.data1);
                     if (event.type == SDL_APP_WILLENTERBACKGROUND || event.type == SDL_APP_DIDENTERBACKGROUND ||
                         event.type == SDL_APP_WILLENTERFOREGROUND || event.type == SDL_APP_DIDENTERFOREGROUND)
                         APS5_LOG_OUT("SDL application lifecycle event=0x%x", event.type);
