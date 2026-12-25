@@ -1897,7 +1897,7 @@ static std::optional<StorageTexture::OverwriteClaim> OverwriteClaimFor(std::span
     if (!RuntimeSwitches::Set(RuntimeSwitch::ProvenOverwrite)) return std::nullopt;
     const auto* dispatch = OverwriteDispatch();
     if (dispatch == nullptr || element >= binding.imageOverwrites.size() || !binding.imageOverwrites[element].proved) return std::nullopt;
-    if (firstLayer || resource.dimension != TextureDimension::k2D || resource.dccAddress != 0 || mip != resource.baseLevel || mip >= resource.mipCount) return std::nullopt;
+    if (firstLayer || resource.dimension != TextureDimension::k2D || mip != resource.baseLevel || mip >= resource.mipCount) return std::nullopt;
     const auto width = std::max(1u, resource.width >> mip);
     const auto height = std::max(1u, resource.height >> mip);
     if (!ShaderRecompiler::ImageOverwriteCovers(binding.imageOverwrites[element], *dispatch, width, height)) return std::nullopt;
@@ -2010,6 +2010,9 @@ std::shared_ptr<StorageTexture> cachedStorageTexture(const Context& context, std
         }
     }
     static const bool disabled = std::getenv("APS5_NO_TEXTURE_CACHE") != nullptr;
+    if (written) {
+        if (const auto* claim = StorageTexture::ClaimedOverwrite(); claim != nullptr && claim->baseAddress == viewed.baseAddress && claim->width == viewed.width && claim->height == viewed.height) DropReplacedDepthSurfaces(context.device, claim->bytes);
+    }
     if ((DepthPlanesStale() || written) && (written || !layers || disabled)) static_cast<void>(FlushDepthPlanes(viewed.baseAddress, static_cast<std::size_t>(viewedBytes), written ? DepthPlaneScope::Whole : DepthPlaneScope::Overlapped));
     if (written && DepthSurfaceOverlaps(context.device, viewed.baseAddress, viewedBytes)) {
         const auto storage = WrittenStorageBytes(viewed, mip);

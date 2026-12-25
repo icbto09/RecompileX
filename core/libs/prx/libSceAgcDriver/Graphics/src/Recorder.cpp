@@ -4875,6 +4875,17 @@ std::uint64_t Recorder::newestNote(std::uint64_t address, std::size_t bytes, boo
     return newest;
 }
 
+bool Recorder::PendingWritesStamped(std::uint64_t address, std::size_t bytes) const {
+    const auto end = address + bytes;
+    const auto stamped = [&](const Batch& batch) {
+        for (std::size_t i = 0; i < batch.writes.size(); ++i) {
+            if (address < batch.writes[i].second && batch.writes[i].first < end && !std::ranges::binary_search(batch.stampedNotes, batch.writeNotes[i])) return false;
+        }
+        return true;
+    };
+    return (open == nullptr || stamped(*open)) && std::ranges::all_of(inFlight, [&](const auto& batch) { return stamped(*batch); });
+}
+
 std::vector<Recorder::PendingWrite> Recorder::PendingWritesOver(std::uint64_t address, std::size_t bytes) const {
     std::vector<PendingWrite> found;
     if (bytes == 0) return found;

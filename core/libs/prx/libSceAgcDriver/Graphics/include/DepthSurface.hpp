@@ -86,6 +86,7 @@ struct WrittenStorageExtent {
 void RetireCoveredDepthSurfaces(VkDevice device, std::span<const std::pair<std::uint64_t, std::uint64_t>> written, std::span<const WrittenStorageExtent> extents);
 bool DepthSurfaceAt(std::uint64_t address);
 bool Depth16SurfaceAt(std::uint64_t address);
+std::size_t DropReplacedDepthSurfaces(VkDevice device, std::span<const std::pair<std::uint64_t, std::uint64_t>> replaced);
 std::uint64_t ReleaseIdleDepthPlaneCopies(std::uint64_t idlePresents);
 void ReportDepthSurfaceMemory();
 bool DepthSurfaceOverlaps(VkDevice device, std::uint64_t address, std::uint64_t bytes);

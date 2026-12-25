@@ -856,6 +856,21 @@ void TestReplacedStencilPlane(const Context& context) {
     ClearDepthSurfaces(context.device);
 }
 
+void TestDroppedReplacedSurface(const Context& context) {
+    ClearDepthSurfaces(context.device);
+    constexpr std::uint64_t depth = 0xa0000000;
+    constexpr std::uint64_t stencil = 0xa1000000;
+    constexpr std::uint64_t planes = 0x1000000;
+    using Ranges = std::vector<std::pair<std::uint64_t, std::uint64_t>>;
+    DepthSurfaceView(context, {depth, stencil, {320, 180}, VK_FORMAT_D32_SFLOAT_S8_UINT, 1.0f, 0});
+    Require(DropReplacedDepthSurfaces(context.device, Ranges{{depth, depth + planes}}) == 0, "a depth/stencil surface was dropped although only its depth plane is replaced");
+    Require(DropReplacedDepthSurfaces(context.device, Ranges{{depth + 65536u, stencil + planes}}) == 0, "a depth/stencil surface was dropped although the start of its depth plane stays");
+    Require(ResidentDepthOwnersOver(depth, 4096u, false) == 1, "a depth/stencil surface that is replaced in part is no longer resident");
+    Require(DropReplacedDepthSurfaces(context.device, Ranges{{depth, depth + planes}, {stencil, stencil + planes}}) == 1, "a depth/stencil surface whose planes are both replaced was not dropped");
+    Require(!DepthSurfaceOverlaps(context.device, depth, planes) && ResidentDepthOwnersOver(depth, 4096u, false) == 0, "a dropped depth/stencil surface is still resident");
+    ClearDepthSurfaces(context.device);
+}
+
 void TestDepthFootprintEnds(const Context& context) {
     ClearDepthSurfaces(context.device);
     constexpr std::uint64_t depth = 0xa4000000;
@@ -1601,6 +1616,7 @@ void RunDepthSurfaceReuseTests() {
     TestUntrackedHtileDriverStore(context);
     TestReplacedInteriorHtilePage(context);
     TestReplacedStencilPlane(context);
+    TestDroppedReplacedSurface(context);
     TestDepthFootprintEnds(context);
     TestReplacedDeferredHtileClear(context);
     TestRepeatedDepthViewAllocations(context);

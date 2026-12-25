@@ -333,6 +333,7 @@ public:
     std::uint64_t LastWriteNote(std::uint64_t address, std::size_t bytes) const;
     std::uint64_t WriteNoteCount() const { return writeNoteCount; }
     std::vector<std::uint64_t> StampedNotesSince(std::uint64_t note) const;
+    bool PendingWritesStamped(std::uint64_t address, std::size_t bytes) const;
     std::uint64_t NewestWriteNote(std::uint64_t address, std::size_t bytes) const;
     std::uint64_t NewestStoreNote(std::uint64_t address, std::size_t bytes) const;
     struct PendingWrite {

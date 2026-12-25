@@ -3216,10 +3216,10 @@ bool StorageTexture::refresh(std::uint32_t firstLayer, std::uint32_t lastLayer) 
         static_cast<void>(DiscardPendingCovered(claim->bytes, this));
     }
     static const bool refreshOrdered = std::getenv("APS5_NO_REFRESH_GPU_ORDERED") == nullptr;
-    const bool orderedEligible = refreshOrdered && !scoped && alias == nullptr && !handOverKeys.has_value() && descriptor.dccAddress == 0 && !layerPending.Any() && HostImportFor(context, descriptor.baseAddress, static_cast<std::size_t>(guestBytes)) != nullptr;
+    const bool orderedEligible = refreshOrdered && !scoped && alias == nullptr && !handOverKeys.has_value() && !layerPending.Any() && HostImportFor(context, descriptor.baseAddress, static_cast<std::size_t>(guestBytes)) != nullptr && keysKeepOrder();
     static const bool traceEligible = std::getenv("APS5_TRACE_FLUSH") != nullptr;
     if (traceEligible && !orderedEligible) {
-        const char* why = !refreshOrdered ? "disabled" : scoped ? "scoped" : alias != nullptr ? "alias" : handOverKeys.has_value() ? "clear hand-over" : descriptor.dccAddress != 0 ? "dcc" : layerPending.Any() ? "own layers pending" : "no host import";
+        const char* why = !refreshOrdered ? "disabled" : scoped ? "scoped" : alias != nullptr ? "alias" : handOverKeys.has_value() ? "clear hand-over" : layerPending.Any() ? "own layers pending" : descriptor.dccAddress != 0 ? "dcc or no host import" : "no host import";
         std::fprintf(stderr, "[refresh-eligible] %s\n", why);
     }
     bool orderedSkipped = false;
@@ -3334,6 +3334,9 @@ bool StorageTexture::refresh(std::uint32_t firstLayer, std::uint32_t lastLayer) 
         };
         const auto keysStart = profile ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         keys = handOverKeys.has_value() ? *handOverKeys : ProvedKeys();
+        if (orderedSkipped && keys != DccKeys::Uncompressed && !IsDccClear(keys)) {
+            if (auto* recorder = Recorder::Active()) recorder->SyncThrough(descriptor.baseAddress, static_cast<std::size_t>(guestBytes));
+        }
         if (profile && descriptor.dccAddress != 0) LookupOutcomes::Add(LookupOutcomes::DccScan, keysStart);
         if (keys != uploadedKeys) {
             changed.assign(trackedLayers, true);
@@ -3435,8 +3438,12 @@ bool StorageTexture::refresh(std::uint32_t firstLayer, std::uint32_t lastLayer) 
         }
     }
     if (orderedSkipped) {
-        changed.assign(trackedLayers, true);
-        unchanged = false;
+        const auto* recorder = Recorder::Active();
+        const bool stampsTell = descriptor.dccAddress != 0 && blockUnits && !keysChanged && tracked && !compared && unitTracked.empty() && recorder != nullptr && std::none_of(rewatchCompared.begin(), rewatchCompared.end(), [](bool compare) { return compare; }) && std::ranges::none_of(layerGeneration, [](std::uint64_t held) { return held == 0; }) && recorder->PendingWritesStamped(descriptor.baseAddress, static_cast<std::size_t>(guestBytes));
+        if (!stampsTell) {
+            changed.assign(trackedLayers, true);
+            unchanged = false;
+        }
         anyBorrowed = false;
         borrowed.clear();
     }
@@ -3602,6 +3609,15 @@ bool StorageTexture::otherPendingInside(std::uint64_t address, std::size_t bytes
     const auto other = [&](const StorageTexture* texture) { return texture != this && texture->overlaps(address, bytes); };
     const auto owed = [&](const StorageTexture* texture) { return other(texture) && texture->pendingUnitInside(address, bytes); };
     return std::any_of(pending.textures.begin(), pending.textures.end(), owed) || std::any_of(pending.flushing.begin(), pending.flushing.end(), other);
+}
+
+bool StorageTexture::keysKeepOrder() const {
+    if (descriptor.dccAddress == 0) return true;
+    static const bool enabled = std::getenv("APS5_NO_DCC_REFRESH_GPU_ORDERED") == nullptr;
+    if (!enabled || (!otherPendingOverlaps() && !DepthPlanesStale())) return false;
+    if (otherPendingInside(descriptor.dccAddress, DccKeyBytes(guestBytes))) return false;
+    const auto held = ProvedKeys();
+    return held == DccKeys::Uncompressed || IsDccClear(held);
 }
 
 const char* StorageTexture::RefreshObligation(std::uint32_t first, std::uint32_t count) const {
@@ -7827,11 +7843,16 @@ std::size_t StorageTexture::DiscardPendingCovered(std::span<const std::pair<std:
     const auto* exempt = Refreshing::Get();
     for (auto it = pending.textures.begin(); it != pending.textures.end();) {
         auto* texture = *it;
-        if (texture == self || texture == exempt || !touches(*texture) || !storedByUnits(texture)) {
+        if (texture == self || texture == exempt || !touches(*texture)) {
             ++it;
             continue;
         }
-        if (inside(texture->descriptor.baseAddress, texture->descriptor.baseAddress + texture->guestBytes)) {
+        const bool whole = inside(texture->descriptor.baseAddress, texture->descriptor.baseAddress + texture->guestBytes);
+        if (!whole && !storedByUnits(texture)) {
+            ++it;
+            continue;
+        }
+        if (whole) {
             texture->dirty = false;
             texture->layerPending.assign(texture->trackedLayers, false);
             texture->layerOriginal.assign(texture->trackedLayers, false);

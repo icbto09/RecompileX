@@ -1662,6 +1662,13 @@ public:
         return PlaneCoveredBy(false, written, extents) || PlaneCoveredBy(true, written, extents);
     }
 
+    bool ReplacedBy(std::span<const std::pair<std::uint64_t, std::uint64_t>> replaced) const {
+        const auto inside = [&](std::uint64_t begin, std::uint64_t bytes) {
+            return std::any_of(replaced.begin(), replaced.end(), [&](const auto& range) { return range.first <= begin && begin + bytes <= range.second; });
+        };
+        return inside(target.address, std::max(depthBytes(), MirrorBytes())) && (target.stencilAddress == 0 || inside(target.stencilAddress, std::max(stencilBytes(), StencilMirrorBytes())));
+    }
+
     struct Holdings {
         VkDeviceSize images = 0;
         VkDeviceSize mirrors = 0;
@@ -6444,6 +6451,18 @@ void RetireCoveredDepthSurfaces(VkDevice device, std::span<const std::pair<std::
         std::erase_if(depthGuards(), [&](const auto& range) { return range.active == surface->active; });
         anyDepthGuard().store(!depthGuards().empty(), std::memory_order_release);
     }
+}
+
+std::size_t DropReplacedDepthSurfaces(VkDevice device, std::span<const std::pair<std::uint64_t, std::uint64_t>> replaced) {
+    std::lock_guard gpu(GuestMemory::GpuMutex());
+    std::lock_guard lock(surfacesMutex());
+    std::size_t dropped = 0;
+    for (const auto& surface : surfaces()) {
+        if (surface->context.device != device || surface->retired || surface->syncing || surface->target.samples != 1u || !surface->active->load(std::memory_order_acquire) || !surface->ReplacedBy(replaced)) continue;
+        retire(*surface);
+        ++dropped;
+    }
+    return dropped;
 }
 
 void ReportDepthSurfaceMemory() {

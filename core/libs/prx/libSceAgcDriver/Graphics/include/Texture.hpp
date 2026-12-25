@@ -899,6 +899,7 @@ private:
     void takeRefreshProof(bool aliased);
     bool otherPendingOverlaps() const;
     bool otherPendingInside(std::uint64_t address, std::size_t bytes) const;
+    bool keysKeepOrder() const;
     // Marks `count` tracked layers from `first` pending and registers the image (MarkDirty's
     // registration; APS5_EAGER_WRITEBACK=1 stores at once instead).
     void markLayersPending(std::uint32_t first, std::uint32_t count);
