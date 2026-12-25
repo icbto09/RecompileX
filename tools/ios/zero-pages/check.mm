@@ -120,6 +120,45 @@ void check(Way way, const char* name, id<MTLDevice> device) {
     }
 }
 
+void checkPieces(id<MTLDevice> device) {
+    @autoreleasepool {
+        constexpr std::size_t Piece = std::size_t{1} << 20u;
+        constexpr std::size_t Pieces = Bytes / Piece;
+        std::printf("5. pieces of 1 MB, renewed one by one\n");
+        auto* memory = static_cast<std::uint8_t*>(mmap(nullptr, Bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+        std::vector<mach_port_t> entries;
+        for (std::size_t piece = 0; piece < Pieces; ++piece) {
+            entries.push_back(memoryEntry(Piece));
+            if (!mapEntry(entries.back(), memory + piece * Piece, Piece, PROT_READ | PROT_WRITE)) {
+                std::printf("  mapping failed\n");
+                return;
+            }
+        }
+        std::memset(memory, 0, Bytes);
+        id<MTLBuffer> imported = [device newBufferWithBytesNoCopy:memory length:Quarter options:MTLResourceStorageModeShared deallocator:nil];
+        const auto filled = footprint();
+        mprotect(memory + Quarter, Bytes - Quarter, PROT_READ);
+        const auto start = std::chrono::steady_clock::now();
+        bool renewed = imported != nil;
+        for (std::size_t piece = Pieces / 4; piece < Pieces; ++piece) {
+            const auto fresh = memoryEntry(Piece);
+            renewed = renewed && mapEntry(fresh, memory + piece * Piece, Piece, PROT_READ);
+            mach_port_deallocate(mach_task_self(), entries[piece]);
+            entries[piece] = fresh;
+        }
+        const auto microseconds = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count();
+        const auto released = footprint();
+        std::printf("  %.1f us a piece\n  zeroed / released             %7.1f / %.1f MB\n", microseconds / static_cast<double>(Pieces - Pieces / 4), filled, released);
+        mprotect(memory + Quarter, Bytes - Quarter, PROT_READ | PROT_WRITE);
+        std::memset(memory + 2 * Quarter, 0x5a, Quarter);
+        const bool gpu = fillOnGpu(device, memory, Quarter, 0x33);
+        const bool kept = holds(memory, 0, Quarter, 0) && holds(memory, Quarter, 2 * Quarter, 0x33) && holds(memory, 2 * Quarter, 3 * Quarter, 0x5a) && holds(memory, 3 * Quarter, Bytes, 0);
+        std::printf("  GPU ran over all pieces: %s, contents right: %s\n  PIECES WORK: %s\n", gpu ? "yes" : "NO", kept ? "yes" : "NO", renewed && gpu && kept && filled - released > megabytes(Bytes) / 2 ? "YES" : "no");
+        munmap(memory, Bytes);
+        for (const auto entry : entries) mach_port_deallocate(mach_task_self(), entry);
+    }
+}
+
 }
 
 int main() {
@@ -131,6 +170,7 @@ int main() {
         check(Way::FreeElsewhere, "2. free, through a second mapping", device);
         check(Way::ReusableInPlace, "3. reusable, in place", device);
         check(Way::FreshMemory, "4. fresh memory", device);
+        checkPieces(device);
     }
     return 0;
 }
