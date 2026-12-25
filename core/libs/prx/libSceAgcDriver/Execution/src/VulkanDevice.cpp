@@ -27,6 +27,7 @@
 #include "prx/libSceAgcDriver/Execution/include/Float16ConversionProbe.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Float16NanProbe.hpp"
 #include "prx/libSceAgcDriver/Execution/include/FloatFlushProbe.hpp"
+#include "prx/libSceAgcDriver/Execution/include/WaveSpanProbe.hpp"
 #include "RdnaDecoder/RdnaInstructionDecoder.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Shaders/ShaderRegistry.hpp"
@@ -844,6 +845,7 @@ struct VulkanDevice::State {
     bool spannedAnySubgroup = false;
     bool computeFullSubgroups = false;
     bool spannedWaves = false;
+    bool spannedWavesProbed = false;
     // Indirect draw features enabled (see Graphics::Context).
     bool drawIndirectFirstInstance = false;
     bool multiDrawIndirect = false;
@@ -2755,9 +2757,11 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
             state->subgroup.subgroupSize > 32u && (subgroupSize.requiredSubgroupSizeStages & VK_SHADER_STAGE_FRAGMENT_BIT) != 0 && std::getenv("APS5_NO_PIXEL_WAVE32") == nullptr;
         state->maxComputeSubgroupSize = subgroupSize.maxSubgroupSize;
         state->minComputeSubgroupSize = subgroupSize.minSubgroupSize;
-        state->computeFullSubgroups = state->computeWave32 && subgroupSizeFeatures.computeFullSubgroups == VK_TRUE;
+        state->spannedWavesProbed = subgroupSizeFeatures.subgroupSizeControl == VK_TRUE && subgroupSizeFeatures.computeFullSubgroups == VK_TRUE && std::getenv("APS5_NO_SPANNED_WAVE") == nullptr &&
+            WaveSpanNeedsProbe(state->driverId, state->subgroup.subgroupSize, subgroupSize.maxSubgroupSize, subgroupSize.requiredSubgroupSizeStages);
+        state->computeFullSubgroups = (state->computeWave32 || state->spannedWavesProbed) && subgroupSizeFeatures.computeFullSubgroups == VK_TRUE;
     }
-    if (state->computeWave32 || state->meshWave32 || state->pixelWave32) {
+    if (state->computeWave32 || state->meshWave32 || state->pixelWave32 || state->spannedWavesProbed) {
         subgroupSizeFeatures = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES_EXT};
         subgroupSizeFeatures.subgroupSizeControl = VK_TRUE;
         subgroupSizeFeatures.computeFullSubgroups = state->computeFullSubgroups ? VK_TRUE : VK_FALSE;
@@ -2769,7 +2773,7 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
         APS5_LOG_OUT("Wave32 programs run on subgroups of %u: compute %d, mesh %d, pixel %d", 32u, state->computeWave32, state->meshWave32, state->pixelWave32);
     }
     state->spannedWaves = state->computeFullSubgroups && std::getenv("APS5_NO_SPANNED_WAVE") == nullptr;
-    state->spannedAnySubgroup = state->spannedWaves && state->minComputeSubgroupSize < 32u && state->driverId != VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS;
+    state->spannedAnySubgroup = state->spannedWaves && !state->spannedWavesProbed && state->minComputeSubgroupSize < 32u && state->driverId != VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS;
     APS5_LOG_OUT("single-wave wave64 compute spans full subgroups: %d, of any size: %d", state->spannedWaves, state->spannedAnySubgroup);
     timelineFeatures = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES_KHR};
     timelineFeatures.timelineSemaphore = VK_TRUE;
@@ -2992,6 +2996,7 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
     for (auto feature = reinterpret_cast<const VkBaseInStructure*>(&bdaFeatures); feature != nullptr; feature = feature->pNext) APS5_LOG_OUT("Vulkan feature chain requested sType=%u", static_cast<unsigned>(feature->sType));
     deviceInfo.pNext = &bdaFeatures;
     if (compileOnly && state->float16PreserveCandidate) withdrawFloat16();
+    if (compileOnly && state->spannedWavesProbed) state->spannedWaves = false;
     auto shaderProfile = std::make_unique<const ShaderDeviceProfile>(buildTarget(), deviceInfo, state->properties.limits);
     check(state->InstanceFunction<PFN_vkCreateDevice>("vkCreateDevice")(selected, &deviceInfo, nullptr, &state->device), "vkCreateDevice");
     state->shaderProfile = std::move(shaderProfile);
@@ -3348,6 +3353,23 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
         state->float16HostNans = probe.mismatches == 0u;
         std::fprintf(stderr, "[float-controls] f16 NaN results with IEEE_MODE clear: %s (%u of %u probe results differ from the selected NaN, %.0f ms)\n", state->float16HostNans ? "host" : "selected", probe.mismatches, probe.compared, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - probeStart).count());
     }
+    if (state->spannedWavesProbed) {
+        const auto probeStart = std::chrono::steady_clock::now();
+        state->probingFloatControls = true;
+        const auto probe = ProbeWaveSpan(*this, Target());
+        state->probingFloatControls = false;
+        if (probe.mismatches != 0u) {
+            state->spannedWaves = false;
+            state->shaderProfile = std::make_unique<const ShaderDeviceProfile>(buildTarget(), deviceInfo, state->properties.limits);
+        }
+        std::string first;
+        if (probe.mismatches != 0u) {
+            char text[128];
+            std::snprintf(text, sizeof(text), ", first in lane %u word %u: 0x%08x instead of 0x%08x", probe.lane, probe.word, probe.actual, probe.expected);
+            first = text;
+        }
+        std::fprintf(stderr, "[subgroups] wave64 compute: %s (%u of %u probe results differ%s, %.0f ms)\n", state->spannedWaves ? "one lane per invocation over two subgroups" : "two lanes per invocation", probe.mismatches, probe.compared, first.c_str(), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - probeStart).count());
+    }
     rdnaProbeShaders.reset();
     // A device without a window is usually replaced by the window's device before the title draws
     // (Driver::AttachWindow): its replay starts at its first draw or dispatch instead, so the
@@ -3375,7 +3397,7 @@ VkPipelineShaderStageCreateFlags VulkanDevice::computeStageFlags(const ShaderRec
     if (!shader.fullSubgroups) return 0;
     require(state->computeFullSubgroups, "a spanned wave64 program needs full compute subgroups");
     if (shader.hostSubgroupSize == 0u) return VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT | VK_PIPELINE_SHADER_STAGE_CREATE_ALLOW_VARYING_SUBGROUP_SIZE_BIT;
-    require(computeSubgroupSize(shader) == 32u, "a spanned wave64 program needs full 32-lane compute subgroups");
+    require(state->spannedWavesProbed || computeSubgroupSize(shader) == 32u, "a spanned wave64 program needs full 32-lane compute subgroups");
     return VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT;
 }
 
