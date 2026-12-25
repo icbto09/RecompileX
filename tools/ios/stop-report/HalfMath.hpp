@@ -1,5 +1,7 @@
 #pragma once
 
+#include "MetalKernel.hpp"
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -76,11 +78,6 @@ private:
         uint32_t expected;
         uint32_t actual;
     };
-    struct Size {
-        uint64_t width;
-        uint64_t height;
-        uint64_t depth;
-    };
     struct Properties {
         uint32_t type;
         uint32_t padding;
@@ -105,8 +102,6 @@ private:
         "    results[0] = as_type<uint>(fma(a, b, c));\n    results[1] = as_type<uint>(fma(half2(1.0h), a, b));\n    results[2] = as_type<uint>(fma(a, b, half2(-0.0h)));\n"
         "    results[3] = as_type<uint>(half2(half(as_type<float>(row.w)), 0.0h));\n    results[4] = as_type<uint>(wide.x);\n    results[5] = as_type<uint>(wide.y);\n}\n";
 
-    static inline void* send = nullptr;
-    static inline void* (*findSelector)(const char*) = nullptr;
     static inline void* (*instanceLookup)(void*, const char*) = nullptr;
     static inline void (*properties)(void*, Properties*) = nullptr;
 
@@ -157,65 +152,13 @@ private:
         return Special[low % Count] | Special[(random >> 8) % Count] << 16;
     }
 
-    template <typename Value, typename... Arguments>
-    static Value Send(void* object, const char* selector, Arguments... arguments) {
-        return reinterpret_cast<Value (*)(void*, void*, Arguments...)>(send)(object, findSelector(selector), arguments...);
-    }
-
     static Result Measure() {
-        const auto findClass = reinterpret_cast<void* (*)(const char*)>(Host::Find("objc_getClass"));
-        const auto createDevice = reinterpret_cast<void* (*)()>(Host::Find("MTLCreateSystemDefaultDevice"));
-        const auto push = reinterpret_cast<void* (*)()>(Host::Find("objc_autoreleasePoolPush"));
-        const auto pop = reinterpret_cast<void (*)(void*)>(Host::Find("objc_autoreleasePoolPop"));
-        send = Host::Find("objc_msgSend");
-        findSelector = reinterpret_cast<void* (*)(const char*)>(Host::Find("sel_registerName"));
-        if (send == nullptr || findSelector == nullptr || findClass == nullptr || createDevice == nullptr || push == nullptr || pop == nullptr) return {};
-        void* const device = createDevice();
-        if (device == nullptr) return {};
-        void* const pool = push();
         Result result{};
-        void* error = nullptr;
-        void* const options = Send<void*>(findClass("MTLCompileOptions"), "new");
-        Send<void>(options, "setMathMode:", int64_t{0});
-        void* const library = Send<void*>(device, "newLibraryWithSource:options:error:", Send<void*>(findClass("NSString"), "stringWithUTF8String:", static_cast<const char*>(Source)), options, &error);
-        if (library == nullptr) WriteError(error);
-        void* const function = library != nullptr ? Send<void*>(library, "newFunctionWithName:", Send<void*>(findClass("NSString"), "stringWithUTF8String:", static_cast<const char*>("main0"))) : nullptr;
-        void* const state = function != nullptr ? Send<void*>(device, "newComputePipelineStateWithFunction:error:", function, static_cast<void*>(nullptr)) : nullptr;
-        void* const input = Send<void*>(device, "newBufferWithLength:options:", uint64_t{Rows} * RowInputs * 4, uint64_t{0});
-        void* const output = Send<void*>(device, "newBufferWithLength:options:", uint64_t{Rows} * RowResults * 4, uint64_t{0});
-        void* const queue = Send<void*>(device, "newCommandQueue");
-        if (state != nullptr && input != nullptr && output != nullptr && queue != nullptr) {
-            auto* const inputs = Send<uint32_t*>(input, "contents");
+        MetalKernel<Host>::Run(Source, {uint64_t{Rows} * RowInputs * 4, uint64_t{Rows} * RowResults * 4, Rows / Group, Group}, [](uint32_t* inputs) {
             for (uint32_t row = 0; row < Rows; ++row)
                 for (uint32_t place = 0; place < RowInputs; ++place) inputs[row * RowInputs + place] = Input(row, place);
-            void* const commands = Send<void*>(queue, "commandBuffer");
-            void* const encoder = Send<void*>(commands, "computeCommandEncoder");
-            Send<void>(encoder, "setComputePipelineState:", state);
-            Send<void>(encoder, "setBuffer:offset:atIndex:", input, uint64_t{0}, uint64_t{0});
-            Send<void>(encoder, "setBuffer:offset:atIndex:", output, uint64_t{0}, uint64_t{1});
-            Send<void>(encoder, "dispatchThreadgroups:threadsPerThreadgroup:", Size{Rows / Group, 1, 1}, Size{Group, 1, 1});
-            Send<void>(encoder, "endEncoding");
-            Send<void>(commands, "commit");
-            Send<void>(commands, "waitUntilCompleted");
-            constexpr uint64_t Completed = 4;
-            if (Send<uint64_t>(commands, "status") == Completed) Compare(result, inputs, Send<const uint32_t*>(output, "contents"));
-        }
-        void* const made[] = {queue, output, input, state, function, library, options};
-        for (void* const object : made)
-            if (object != nullptr) Send<void>(object, "release");
-        pop(pool);
+        }, [&](const uint32_t* inputs, const uint32_t* outputs) { Compare(result, inputs, outputs); });
         return result;
-    }
-
-    static void WriteError(void* error) {
-        void* const text = error != nullptr ? Send<void*>(error, "localizedDescription") : nullptr;
-        const char* const letters = text != nullptr ? Send<const char*>(text, "UTF8String") : nullptr;
-        char part[600] = {};
-        for (int index = 0; letters != nullptr && index < 599 && letters[index] != 0; ++index) part[index] = letters[index] == '\n' ? ' ' : letters[index];
-        Line line;
-        line.Text(" half math error ");
-        line.Text(part);
-        line.Write();
     }
 
     static void Expect(Result& result, uint64_t operation, const uint32_t* row, uint32_t expected, uint32_t actual) {
@@ -259,6 +202,7 @@ private:
         constexpr uint32_t Every = 1;
         properties(physical, chain);
         for (Properties* at = chain; at != nullptr; at = at->next) {
+            Host::Adjust(at->type, at);
             if (at->type != FloatControls) continue;
             at->denormIndependence = Every;
             at->keepsDenormals[0] = 1;

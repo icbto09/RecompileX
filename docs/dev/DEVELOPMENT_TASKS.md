@@ -108,10 +108,13 @@ reset or discard unique commits or edits to recover repository access.
   memory and outputs must fit in 32 KiB together, and the driver keeps the program's
   whole LDS size. If Metal refuses a pipeline for that, put the LDS in a buffer, as
   `DeviceMemoryLdsBytes` does for compute.
-- **P0 — PRAGMATA: speed.** Version 17 of the tweak shows how a frame divides between
-  the processor, waits and the GPU. Then choose: thread priorities, write watching,
-  waits for labels, the costliest shaders, or the copies between images and guest memory
-  (about 260 MB per frame). The game draws its output at 3840x2160 although the library
+- **P0 — PRAGMATA: speed.** Run version 18 of the tweak and compare it with version 17:
+  the frame time with one lane per invocation, and the `[ab]` phases with and without
+  `APS5_PROVEN_OVERWRITE` (`tools/ab_split.py`). If the second helps and draws correctly,
+  turn it on in the player. Then use the `[keywaits]` line of a new player build to make
+  the writers of DCC keys known, so drawing does not wait for the GPU twice per frame.
+  Next are the four costliest programs and the copies between images and guest memory
+  (about 330 MB per frame). The game draws its output at 3840x2160 although the library
   reports a 1080p screen.
 - **P0 — PRAGMATA: memory.** `APS5_TRACE_MEMORY_BUDGET` in version 17 lists what the
   driver holds. Check whether the new budget keeps the app below its limit.

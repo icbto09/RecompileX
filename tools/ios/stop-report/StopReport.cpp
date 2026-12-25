@@ -1,6 +1,7 @@
 #include "AudioStreams.hpp"
 #include "DriverCalls.hpp"
 #include "HalfMath.hpp"
+#include "WaveGroups.hpp"
 #include "Inventory.hpp"
 #include "MixerWatch.hpp"
 #include "ShaderCompile.hpp"
@@ -79,6 +80,7 @@ uint32_t _dyld_image_count(void);
 const uint8_t* _dyld_get_image_header(uint32_t index);
 const char* _dyld_get_image_name(uint32_t index);
 int pthread_getname_np(void* thread, char* name, size_t size);
+void* pthread_from_mach_thread_np(unsigned int thread);
 int pthread_create(void** thread, const void* attributes, void* (*entry)(void*), void* argument);
 long write(int descriptor, const void* bytes, size_t size);
 #ifdef STOP_REPORT_TRIALS
@@ -1221,6 +1223,7 @@ struct HalfHost {
     static void* Wrap(const char* name, void* found) { return stop_report::DriverCalls<CallHost>::Wrap(name, found); }
     static void* Lookup(void* library, const char* name) { return dlsym(library, name); }
     static bool RedirectLookup(const void* replacement) { return RedirectIn("libSceAgcDriver.prx", "_dlsym", replacement) > 0; }
+    static void Adjust(uint32_t type, void* structure) { stop_report::WaveGroups<HalfHost>::Adjust(type, structure); }
 };
 
 struct MixerHost {
@@ -1294,8 +1297,8 @@ struct TimeHost {
         if (thread_info(thread, Extended, reinterpret_cast<int*>(&info), &count) != 0) return false;
         use.nanoseconds = info.user + info.system;
         use.priority = info.numbers[4];
-        for (size_t index = 0; index < sizeof(use.name); ++index) use.name[index] = info.name[index];
-        use.name[sizeof(use.name) - 1] = 0;
+        use.name[0] = 0;
+        if (void* const handle = pthread_from_mach_thread_np(thread); handle != nullptr) pthread_getname_np(handle, use.name, sizeof(use.name));
         return true;
     }
 
@@ -1480,6 +1483,7 @@ void* Watch(void*) {
         line.Text(" audio streams not watched");
         line.Write();
     }
+    stop_report::WaveGroups<HalfHost>::Offer();
     stop_report::HalfMath<HalfHost>::Offer();
     TimeHost::ListOwn();
     stop_report::ShaderCompile<ShaderHost>::MakeKept();
@@ -1797,7 +1801,7 @@ void Prepare() {
     constexpr const char* Kernel = "EnterGuestMainStack_nid_no_patch";
     constexpr const char* Runtime = "LibcRunEndFlush_nid_no_patch";
     Line line;
-    line.Text(" version 17");
+    line.Text(" version 18");
     line.Write();
     Redirect(Kernel, "_pthread_create", reinterpret_cast<const void*>(CreateThread));
     Redirect(Kernel, "_pthread_attr_setstacksize", reinterpret_cast<const void*>(LargerStack));

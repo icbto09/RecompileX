@@ -1,4 +1,5 @@
 #include "HalfMath.hpp"
+#include "WaveGroups.hpp"
 
 #include <vulkan/vulkan_core.h>
 
@@ -27,6 +28,8 @@ struct Object {
 std::string output;
 bool flushes = false;
 bool compiles = true;
+bool groups = false;
+std::uint32_t width = 32;
 const void* lookup = nullptr;
 Object buffers[2];
 Object* bound[2] = {};
@@ -52,6 +55,7 @@ struct Host {
     static void* Find(const char* name);
     static void* Lookup(void* library, const char* name);
     static void* Wrap(const char*, void* found) { return found; }
+    static void Adjust(std::uint32_t type, void* structure) { stop_report::WaveGroups<Host>::Adjust(type, structure); }
     static bool RedirectLookup(const void* replacement) {
         lookup = replacement;
         return true;
@@ -65,7 +69,12 @@ bool Finite(std::uint32_t half) { return (half & 0x7c00) != 0x7c00; }
 std::uint32_t Fused(std::uint32_t a, std::uint32_t b, std::uint32_t c) { return Finite(a) && Finite(b) && Finite(c) ? Flush(Math::Fused(Flush(a), Flush(b), Flush(c))) : 0x7e00; }
 
 void Dispatch(std::uint64_t rows) {
-    for (std::uint64_t row = 0; row < rows; ++row) {
+    for (std::uint64_t row = 0; groups && row < rows; ++row) {
+        const std::uint32_t thread = static_cast<std::uint32_t>(row % 64) ^ 5;
+        const std::uint32_t values[4] = {thread / width, thread % width, width, 64 / width};
+        std::memcpy(bound[1]->words.data() + row * 4, values, sizeof(values));
+    }
+    for (std::uint64_t row = 0; !groups && row < rows; ++row) {
         const std::uint32_t* const in = bound[0]->words.data() + row * 4;
         std::uint32_t* const out = bound[1]->words.data() + row * 8;
         std::memset(out, 0, 32);
@@ -127,6 +136,12 @@ void* Host::Find(const char* name) {
 
 void GetProperties(void*, VkPhysicalDeviceProperties2* chain) {
     for (auto* at = reinterpret_cast<VkBaseOutStructure*>(chain); at != nullptr; at = at->pNext) {
+        if (at->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES) {
+            auto* const sizes = reinterpret_cast<VkPhysicalDeviceSubgroupSizeControlProperties*>(at);
+            sizes->minSubgroupSize = 4;
+            sizes->maxSubgroupSize = 32;
+            sizes->maxComputeWorkgroupSubgroups = 256;
+        }
         if (at->sType != VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES) continue;
         auto* const controls = reinterpret_cast<VkPhysicalDeviceFloatControlsProperties*>(at);
         controls->denormBehaviorIndependence = VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_NONE;
@@ -207,7 +222,7 @@ int main() {
     flushes = false;
     compiles = false;
     output.clear();
-    passed = Expect("nothing measured", !Math::Offer() && lookup == nullptr && output.find(" half math error \n half math results 0 that differ 0\n") == 0) && passed;
+    passed = Expect("nothing measured", !Math::Offer() && lookup == nullptr && output.find(" kernel error \n half math results 0 that differ 0\n") == 0) && passed;
     compiles = true;
     output.clear();
     releases = 0;
@@ -225,6 +240,22 @@ int main() {
     reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(instance(nullptr, "vkGetPhysicalDeviceProperties2"))(nullptr, &chain);
     passed = Expect("driver told", controls.shaderDenormPreserveFloat16 == VK_TRUE && controls.denormBehaviorIndependence == VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_ALL && controls.shaderRoundingModeRTEFloat16 == VK_TRUE &&
         controls.shaderDenormPreserveFloat32 == VK_FALSE && controls.shaderDenormFlushToZeroFloat16 == VK_FALSE && controls.roundingModeIndependence == VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_NONE && controls.pNext == nullptr) && passed;
+    VkPhysicalDeviceSubgroupSizeControlProperties sizes{};
+    sizes.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES;
+    const auto told = [&](std::uint32_t threads) {
+        groups = true;
+        width = threads;
+        output.clear();
+        const bool offered = stop_report::WaveGroups<Host>::Offer();
+        groups = false;
+        sizes.minSubgroupSize = sizes.requiredSubgroupSizeStages = 0;
+        chain.pNext = &sizes;
+        reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(instance(nullptr, "vkGetPhysicalDeviceProperties2"))(nullptr, &chain);
+        return offered;
+    };
+    passed = Expect("other widths refused", !told(16) && sizes.minSubgroupSize == 4 && sizes.requiredSubgroupSizeStages == 0 && output == " threads in groups of 32 16384 wrong 16384 wide waves not offered to the driver\n") && passed;
+    passed = Expect("wide waves offered", told(32) && sizes.minSubgroupSize == 32 && sizes.maxSubgroupSize == 32 && sizes.maxComputeWorkgroupSubgroups == 256 && sizes.requiredSubgroupSizeStages == VK_SHADER_STAGE_COMPUTE_BIT &&
+        output == " threads in groups of 32 16384 wrong 0 wide waves offered to the driver\n") && passed;
     passed = Expect("other functions unchanged", find(nullptr, "other") == &other && find(nullptr, "none") == nullptr && instance(nullptr, "vkCreateDevice") == nullptr) && passed;
     std::puts(passed ? "ok half math" : "failed half math");
     return passed ? 0 : 1;

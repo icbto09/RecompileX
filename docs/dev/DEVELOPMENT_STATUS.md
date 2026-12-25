@@ -168,6 +168,43 @@ and samples the game without pause. Its signature check is tested against a sign
 a changed and an unsigned library. Its phone-only code ran on Linux against
 stand-ins for the Apple functions, and has not run on a phone.
 
+**First player build on the Mac stops at a typing error (December 24, 2026, user screenshot).**
+MoltenVK with mesh shaders and FFmpeg built. The libraries stopped at step 3,281 of 5,719:
+`VideoOutDriver.cpp` read `SDL_DisplayEvent::data`, which is named `data1`. The line dates
+from December 16, and no Apple build had compiled that library since. It is fixed. All 28
+library, runtime and converter sources changed since then now compile on Linux.
+`Player.mm` and the Apple-only code can be compiled only on the Mac. The build now
+continues after an error, so one run lists all of them.
+
+**Where a PRAGMATA frame goes, and one lane per invocation (December 24, 2026, user log of version 17).**
+The run ended after about 80 seconds at the same mesh shader stop, with 7,319 MB in use
+and 872 MB left.
+
+- *Speed.* The menus and logos ran at about 10 frames per second. The scene before the
+  stop took 207 ms per frame, of which the GPU worked 177 ms and idled 30 ms. The
+  processor used about one core. So the GPU is the limit in this scene, unlike in the
+  version 15 run.
+- *GPU.* A sampled frame of about 165 ms holds about 95 ms of compute, 19 ms of drawing
+  and 16 ms of copies between images and guest memory (about 330 MB). Four programs need
+  50 ms. One compute program has 211,626 SPIR-V words. A cached one with the same
+  structure, probably the same program without native 16-bit floats, has 1,302,585.
+- *Cause found by reading the code.* On the phone each invocation of a wave64 compute
+  program ran two of the title's lanes, which doubles code and registers. MoltenVK cannot
+  promise a subgroup width, so the driver did not use its form with one lane per
+  invocation.
+- *Idle time.* The thread that records draws waited about 110 ms per frame for writers
+  of DCC keys (55% of its samples in `WaitForKeyWriters`), twice per frame, because the
+  driver does not know which value they store. Showing a frame waited another 21 ms for
+  the display buffer's keys, which the driver usually stores itself.
+
+Prepared in the source, not built: the driver measures the subgroup width at startup and
+uses one lane per invocation when it is 32. It shows a frame without that wait when it
+knows the value of the display buffer's keys. The `[keywaits]` profile line names the
+program behind each other wait for DCC keys. Version 18 of the tweak gives the installed
+libraries the same width and alternates `APS5_PROVEN_OVERWRITE` every 10 seconds, which
+drops image contents that a compute program is proven to overwrite. Neither has run on a
+phone.
+
 **PRAGMATA has sound and reaches a scene that needs mesh shaders (December 24, 2026, user report and log).**
 With version 16 of the tweak both sound streams opened and the user heard the game. The
 game ran for about 155 seconds at 6 to 10 frames per second and then ended.

@@ -105,7 +105,10 @@ private:
         const uint64_t self = Host::Thread();
         const int count = __atomic_load_n(&waiterCount, __ATOMIC_ACQUIRE);
         for (int index = 0; index < count && index < MostWaiters; ++index)
-            if (__atomic_load_n(&waiters[index].thread, __ATOMIC_ACQUIRE) == self) return &waiters[index];
+            if (__atomic_load_n(&waiters[index].thread, __ATOMIC_ACQUIRE) == self) {
+                if (waiters[index].name[0] == 0) Host::Name(waiters[index].name, sizeof(waiters[index].name));
+                return &waiters[index];
+            }
         const int index = __atomic_fetch_add(&waiterCount, 1, __ATOMIC_ACQ_REL);
         if (index >= MostWaiters) return nullptr;
         Host::Name(waiters[index].name, sizeof(waiters[index].name));
