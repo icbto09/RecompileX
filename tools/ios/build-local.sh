@@ -51,4 +51,9 @@ if [ "$(uname -s)" = Darwin ]; then
     export RXPROBE_HOST_CXX="$apple_clangxx"
 fi
 
+if [ "${1:-}" = player ]; then
+    shift
+    exec python3 "$script_dir/probe/player_build.py" --root "$repo_root" "$@"
+fi
+
 exec python3 "$script_dir/probe/local_build.py" --root "$repo_root" "$@"
