@@ -100,18 +100,21 @@ reset or discard unique commits or edits to recover repository access.
 
 ## Current tasks — PRAGMATA runtime (P0); Preview 4 suspended
 
-- **P0 — Player build without the empty memory on the Mac.** With the user's approval, run
+- **P0 — Player build that gives zeroed memory back on the Mac.** With the user's approval, run
   `bash "$HOME/recompilex-build.sh" player` and install the IPA together with tweak version 23.
-- **P0 — PRAGMATA: read the next log.** Compare memory and speed with the run of player `d64530c9`
-  (8,213 MB at most, 150 seconds). The `[unused-memory]` lines show how much stays out of the imports
-  and who took large pieces into use. Watch for missing or black parts: memory left out by mistake
+- **P0 — PRAGMATA: read the next log.** Compare memory and speed with the run of player `d3e66707`
+  (8,217 MB at most, 150 seconds). The `[unused-memory]` lines show how much stays out of the imports,
+  how much was given back and by how much the footprint fell. The imports pass of the `[address]`
+  lines should be near 100 us again. Watch for missing or black parts: memory left out by mistake
   would read as zeros. `APS5_UNUSED_MEMORY_FROM_MIB=0` turns it off.
 - **PRAGMATA: about 0.4 GB of Metal memory without an owner.** It is not leftover shader text: at the
   end of the 13:15 run the heap samples show 45 MB for the Metal source that MoltenVK's pipeline
   cache keeps and 42 MB inside Metal itself. `MVK_CONFIG_SHADER_COMPRESSION_ALGORITHM` would shrink
   the first part, but only for shaders converted from then on. Measure the pipelines next.
 - **PRAGMATA: images over empty memory.** Creating an image imports its memory and so takes it into
-  use, although its first contents are zeros. If the log names such images, clear them instead.
+  use, although its first contents are zeros. In the 14:41 run images took about 430 MB this way, and
+  one sampled array of 128 MiB another 112 MB; at the end some 400 MB there still held only zeros.
+  Clear such images instead.
 - **PRAGMATA: the remaining copies.** Draws with a depth surface force about 24 GB of stores per
   run and dispatches without a proof 30 GB (`0x751157d400`, `0x766ad96800`, `0x766adaa100`). A better
   proof changes the recompiler's sources, so do it with the next batch.

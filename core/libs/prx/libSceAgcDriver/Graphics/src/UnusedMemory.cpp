@@ -2,8 +2,10 @@
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Mutex.hpp"
 #include "prx/libSceAgcDriver/Execution/include/ProfileOutput.hpp"
+#include "prx/libc/include/GuardedWriteRing.hpp"
 #include "prx/libc/include/GuestAllocations.hpp"
 #include "prx/libc/include/GuestWriteWatch.hpp"
+#include "prx/libkernel/include/Api.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -19,6 +21,9 @@
 #include <sys/mman.h>
 #include <unistd.h>
 #endif
+#ifdef __APPLE__
+#include <mach/mach.h>
+#endif
 
 namespace AgcDriver::Graphics {
 
@@ -27,6 +32,7 @@ namespace {
 using GuestAllocations::Use;
 using GuestAllocations::UseEntry;
 using GuestAllocations::UseSpan;
+using GuestWriteWatch::ZeroPages;
 using Spans = std::vector<std::pair<std::uint64_t, std::uint64_t>>;
 
 constexpr std::uint64_t BlockBytes = 65536;
@@ -53,6 +59,8 @@ struct State {
     std::vector<Stamp> stamps;
     std::unordered_map<std::uint64_t, std::uint64_t> known;
     std::vector<UseEntry> entries;
+    Spans changes;
+    Spans open;
     UnusedMemoryCounts counts;
     std::uint32_t largeAccesses = 0;
     std::chrono::steady_clock::time_point reported = std::chrono::steady_clock::now();
@@ -81,6 +89,32 @@ std::uint64_t cellOf(std::uint64_t address) {
 bool continues(const UseEntry& before, const UseEntry& after) {
     return before.address + before.bytes == after.address && before.access == after.access;
 }
+
+double footprintMib() {
+#ifdef __APPLE__
+    task_vm_info_data_t info{};
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&info), &count) != KERN_SUCCESS) return 0.0;
+    return static_cast<double>(info.phys_footprint) / 1048576.0;
+#else
+    return 0.0;
+#endif
+}
+
+class ReleaseMeter {
+public:
+    explicit ReleaseMeter(UnusedMemoryCounts& counts) : counts(counts), released(counts.releasedBytes), footprint(footprintMib()) {}
+    ~ReleaseMeter() {
+        if (counts.releasedBytes != released) counts.footprintFellMib += footprint - footprintMib();
+    }
+    ReleaseMeter(const ReleaseMeter&) = delete;
+    ReleaseMeter& operator=(const ReleaseMeter&) = delete;
+
+private:
+    UnusedMemoryCounts& counts;
+    std::uint64_t released;
+    double footprint;
+};
 
 bool probeTouched(std::uint64_t begin, std::uint64_t end, std::vector<bool>& touched) {
 #ifdef _WIN32
@@ -221,6 +255,33 @@ void visitMonitors(const State& state, std::uint64_t begin, std::uint64_t end, V
     for (; it != state.monitors.end() && it->watchBegin < end; ++it) visit(*it, std::max(begin, it->watchBegin), std::min(end, it->watchEnd));
 }
 
+bool stillZeros(State& state, std::uint64_t begin, std::uint64_t end, std::uint64_t low, std::uint64_t high) {
+#ifdef __APPLE__
+    std::uint64_t renewed = 0;
+    const auto outcome = static_cast<ZeroPages>(DirectMemoryZeros_nid_no_patch(static_cast<std::uintptr_t>(begin), static_cast<std::uintptr_t>(end), static_cast<std::uintptr_t>(low), static_cast<std::uintptr_t>(high), &renewed));
+    state.counts.releasedBytes += renewed;
+#else
+    static_cast<void>(low);
+    static_cast<void>(high);
+    const auto outcome = GuestWriteWatch::GuestWriteWatchZeros_nid_no_patch(static_cast<std::uintptr_t>(begin), static_cast<std::size_t>(end - begin), nullptr, nullptr);
+#endif
+    if (outcome == ZeroPages::Unknown || outcome == ZeroPages::Written) return false;
+    if (outcome == ZeroPages::Open) state.open.emplace_back(begin, end);
+    state.counts.zeroBytes += end - begin;
+    return true;
+}
+
+void checkWritten(State& state, std::uint64_t begin, std::uint64_t end, Spans& used) {
+    const auto cellBytes = configuredCellBytes.load(std::memory_order_relaxed);
+    visitMonitors(state, begin, end, [&](const Monitor& monitor, std::uint64_t from, std::uint64_t to) {
+        for (auto at = from; at < to;) {
+            const auto next = std::min(to, cellOf(at) + cellBytes);
+            if (!stillZeros(state, at, next, monitor.begin, monitor.end)) addCells(monitor, at, next, used);
+            at = next;
+        }
+    });
+}
+
 void replaceStamps(State& state, const std::vector<Stamp>& fresh) {
     std::vector<Stamp> kept(fresh);
     for (const auto& stamp : state.stamps) {
@@ -235,33 +296,17 @@ void replaceStamps(State& state, const std::vector<Stamp>& fresh) {
     state.stamps = std::move(kept);
 }
 
-void classify(State& state) {
-    const auto from = thresholdBytes.load(std::memory_order_relaxed);
-    if (from == 0 || GuestAllocations::GuestAllocationsGeneration_nid_postfix() == state.listed) return;
-    std::uint64_t mapped = 0;
-    std::uint64_t listed = 0;
-    GuestAllocations::GuestAllocationsUseEntries_nid_no_patch(state.entries, listed, mapped);
+bool settleEntries(State& state) {
     const auto& entries = state.entries;
-    if (!crossed.load(std::memory_order_relaxed)) {
-        std::uint64_t total = 0;
-        for (const auto& entry : entries) total += entry.gpu ? entry.bytes : 0;
-        if (total < from) {
-            state.listed = listed;
-            return;
-        }
-        crossed.store(true, std::memory_order_release);
-    }
-    std::unordered_map<std::uint64_t, std::uint64_t> known;
+    if (std::none_of(entries.begin(), entries.end(), [&](const UseEntry& entry) { return unsettled(state, entry); })) return false;
+    const ReleaseMeter meter(state.counts);
     std::vector<UseSpan> settled;
     std::vector<Stamp> stamps;
     std::vector<bool> touched;
     Spans written;
     const auto cellBytes = configuredCellBytes.load(std::memory_order_relaxed);
     for (std::size_t index = 0; index < entries.size(); ++index) {
-        if (!unsettled(state, entries[index])) {
-            if (entries[index].use == Use::Unsettled && recognized(state, entries[index])) known.emplace(entries[index].address, entries[index].serial);
-            continue;
-        }
+        if (!unsettled(state, entries[index])) continue;
         const auto first = index;
         while (index + 1 < entries.size() && unsettled(state, entries[index + 1]) && continues(entries[index], entries[index + 1])) ++index;
         const auto last = index;
@@ -269,7 +314,7 @@ void classify(State& state) {
         const auto end = entries[last].address + entries[last].bytes;
         const auto bytes = static_cast<std::size_t>(end - begin);
         const auto used = [&] {
-            for (auto at = first; at <= last; ++at) known.emplace(entries[at].address, entries[at].serial);
+            for (auto at = first; at <= last; ++at) state.known.insert_or_assign(entries[at].address, entries[at].serial);
         };
         const auto low = (begin + BlockBytes - 1) / BlockBytes * BlockBytes;
         const auto high = end / BlockBytes * BlockBytes;
@@ -291,20 +336,18 @@ void classify(State& state) {
         }
         Spans unused;
         for (auto cell = cellOf(low); cell < high; cell += cellBytes) {
-            const auto from = std::max(cell, begin);
-            const auto to = std::min(cell + cellBytes, end);
+            const auto from = std::max(cell, low);
+            const auto to = std::min(cell + cellBytes, high);
             bool any = false;
-            for (auto at = from / BlockBytes; at <= (to - 1) / BlockBytes && !any; ++at) any = touched[static_cast<std::size_t>(at - begin / BlockBytes)];
-            const auto clippedFrom = std::max(from, low);
-            const auto clippedTo = std::min(to, high);
-            if (any || clippedFrom >= clippedTo) continue;
-            if (!unused.empty() && unused.back().second == clippedFrom) unused.back().second = clippedTo;
-            else unused.emplace_back(clippedFrom, clippedTo);
+            for (auto at = from; at < to && !any; at += BlockBytes) any = touched[static_cast<std::size_t>(at / BlockBytes - begin / BlockBytes)];
+            if (from >= to || any) continue;
+            if (!unused.empty() && unused.back().second == from) unused.back().second = to;
+            else unused.emplace_back(from, to);
         }
-        const bool afterUnused = first > 0 && continues(entries[first - 1], entries[first]) && entries[first - 1].use == Use::Unused;
-        const bool beforeUnused = last + 1 < entries.size() && continues(entries[last], entries[last + 1]) && entries[last + 1].use == Use::Unused;
         const bool neighborBefore = first > 0 && continues(entries[first - 1], entries[first]);
         const bool neighborAfter = last + 1 < entries.size() && continues(entries[last], entries[last + 1]);
+        const bool afterUnused = neighborBefore && entries[first - 1].use == Use::Unused;
+        const bool beforeUnused = neighborAfter && entries[last + 1].use == Use::Unused;
         auto reached = begin;
         bool found = false;
         std::vector<UseSpan> pieces;
@@ -331,9 +374,62 @@ void classify(State& state) {
         appendSpan(pieces, state, first, last, reached, end, Use::Used);
         settled.insert(settled.end(), pieces.begin(), pieces.end());
     }
-    state.known = std::move(known);
-    if (!settled.empty()) GuestAllocations::GuestAllocationsSetUse_nid_no_patch(settled);
+    if (settled.empty()) return false;
+    GuestAllocations::GuestAllocationsSetUse_nid_no_patch(settled);
     replaceStamps(state, stamps);
+    return true;
+}
+
+bool touchesMonitor(const State& state, std::uint64_t begin, std::uint64_t end) {
+    const auto it = std::lower_bound(state.monitors.begin(), state.monitors.end(), begin, [](const Monitor& monitor, std::uint64_t address) { return monitor.watchEnd < address; });
+    return it != state.monitors.end() && it->watchBegin <= end;
+}
+
+bool classifyChanges(State& state) {
+    constexpr std::size_t MostKnown = 262144;
+    if (state.listed == 0 || state.known.size() > MostKnown) return false;
+    state.changes.clear();
+    std::uint64_t changed = 0;
+    if (!GuestAllocations::GuestAllocationsChangesSince_nid_no_patch(state.listed, state.changes, changed)) return false;
+    std::sort(state.changes.begin(), state.changes.end());
+    std::size_t kept = 0;
+    for (const auto& change : state.changes) {
+        if (touchesMonitor(state, change.first, change.second)) return false;
+        if (kept != 0 && change.first <= state.changes[kept - 1].second) state.changes[kept - 1].second = std::max(state.changes[kept - 1].second, change.second);
+        else state.changes[kept++] = change;
+    }
+    state.changes.resize(kept);
+    std::uint64_t listed = 0;
+    GuestAllocations::GuestAllocationsUseEntriesIn_nid_no_patch(state.changes, state.entries, listed);
+    if (listed != changed) return false;
+    if (!state.monitors.empty() && std::any_of(state.changes.begin(), state.changes.end(), [](const auto& change) { return DirectMemoryAliased_nid_postfix(static_cast<std::uintptr_t>(change.first), static_cast<std::size_t>(change.second - change.first)); })) return false;
+    if (settleEntries(state)) relist(state);
+    else state.listed = listed;
+    return true;
+}
+
+void classify(State& state) {
+    const auto from = thresholdBytes.load(std::memory_order_relaxed);
+    if (from == 0 || GuestAllocations::GuestAllocationsGeneration_nid_postfix() == state.listed) return;
+    if (crossed.load(std::memory_order_relaxed) && classifyChanges(state)) return;
+    std::uint64_t mapped = 0;
+    std::uint64_t listed = 0;
+    GuestAllocations::GuestAllocationsUseEntries_nid_no_patch(state.entries, listed, mapped);
+    if (!crossed.load(std::memory_order_relaxed)) {
+        std::uint64_t total = 0;
+        for (const auto& entry : state.entries) total += entry.gpu ? entry.bytes : 0;
+        if (total < from) {
+            state.listed = listed;
+            return;
+        }
+        crossed.store(true, std::memory_order_release);
+    }
+    std::unordered_map<std::uint64_t, std::uint64_t> known;
+    for (const auto& entry : state.entries) {
+        if (entry.use == Use::Unsettled && recognized(state, entry)) known.emplace(entry.address, entry.serial);
+    }
+    state.known = std::move(known);
+    settleEntries(state);
     relist(state);
     Spans unwatched;
     for (const auto& monitor : state.monitors) {
@@ -345,32 +441,48 @@ void classify(State& state) {
 void settleWritten(State& state) {
     if (state.monitors.empty()) return;
     Spans used;
-    const auto written = [&](std::uint64_t begin, std::uint64_t end) {
-        visitMonitors(state, begin, end, [&](const Monitor& monitor, std::uint64_t from, std::uint64_t to) { addCells(monitor, from, to, used); });
-    };
+    Spans written;
+    bool walk = true;
 #ifdef __APPLE__
-    if (GuestWriteWatch::GuestWriteWatchGuardedWrites_nid_no_patch() == state.guardedWrites) return;
-    std::array<std::uintptr_t, 1024> blocks;
+    const auto reopened = std::exchange(state.open, {});
+    if (reopened.empty() && GuestWriteWatch::GuestWriteWatchGuardedWrites_nid_no_patch() == state.guardedWrites) return;
+    const ReleaseMeter meter(state.counts);
+    static std::array<std::uintptr_t, GuestWriteWatch::GuardedWriteRing::Slots> blocks;
     std::size_t count = 0;
-    const bool walk = !GuestWriteWatch::GuestWriteWatchTakeGuardedWrites_nid_no_patch(&state.guardedWrites, blocks.data(), blocks.size(), &count);
+    walk = !GuestWriteWatch::GuestWriteWatchTakeGuardedWrites_nid_no_patch(&state.guardedWrites, blocks.data(), blocks.size(), &count);
     std::sort(blocks.begin(), blocks.begin() + static_cast<std::ptrdiff_t>(count));
-    for (std::size_t index = 0; index < count; ++index) written(blocks[index], blocks[index] + BlockBytes);
-#else
-    constexpr bool walk = true;
+    for (std::size_t index = 0; index < count; ++index) {
+        if (!written.empty() && blocks[index] <= written.back().second) written.back().second = std::max<std::uint64_t>(written.back().second, blocks[index] + BlockBytes);
+        else written.emplace_back(blocks[index], blocks[index] + BlockBytes);
+    }
+    written.insert(written.end(), reopened.begin(), reopened.end());
+    for (const auto& [begin, end] : written) {
+        visitMonitors(state, begin, end, [&](const Monitor& monitor, std::uint64_t from, std::uint64_t to) {
+            guard(from, to, true);
+            if (GuestMemory::CollectWritesUncached(from, static_cast<std::size_t>(to - from)) == 0) addCells(monitor, from, to, used);
+        });
+        checkWritten(state, begin, end, used);
+    }
 #endif
     if (walk) {
-        Spans blocksWritten;
+        for (const auto& monitor : state.monitors) guard(monitor.watchBegin, monitor.watchEnd, true);
         for (auto& stamp : state.stamps) {
-            const auto generation = GuestMemory::ChangedSince(stamp.begin, static_cast<std::size_t>(stamp.end - stamp.begin), stamp.generation, blocksWritten);
+            const auto generation = GuestMemory::ChangedSince(stamp.begin, static_cast<std::size_t>(stamp.end - stamp.begin), stamp.generation, written);
             if (generation == 0) {
-                written(stamp.begin, stamp.end);
+                visitMonitors(state, stamp.begin, stamp.end, [&](const Monitor& monitor, std::uint64_t from, std::uint64_t to) { addCells(monitor, from, to, used); });
                 continue;
             }
-            if (blocksWritten.empty()) stamp.generation = generation;
-            for (const auto& [begin, end] : blocksWritten) written(begin, end);
+            stamp.generation = generation;
+            for (const auto& [begin, end] : written) checkWritten(state, begin, end, used);
         }
     }
-    takeIntoUse(state, used, state.counts.writtenBytes, &state.counts.writtenChanges);
+    std::sort(used.begin(), used.end());
+    Spans cells;
+    for (const auto& [begin, end] : used) {
+        if (!cells.empty() && begin <= cells.back().second) cells.back().second = std::max(cells.back().second, end);
+        else cells.emplace_back(begin, end);
+    }
+    takeIntoUse(state, cells, state.counts.writtenBytes, &state.counts.writtenChanges);
 }
 
 bool profiled() {
@@ -393,9 +505,9 @@ void report(State& state) {
     state.reported = now;
     const auto mib = [](std::uint64_t bytes) { return static_cast<double>(bytes) / 1048576.0; };
     const auto& counts = state.counts;
-    AgcDriver::ProfilePrint_nid_no_patch("[unused-memory] %.1f MiB in %llu spans kept out of the imports; so far probed %.1f MiB, found unused %.1f MiB; taken into use after a write %.1f MiB (%llu times), for an access %.1f MiB (%llu times), unwatched %.1f MiB\n", mib(counts.unusedBytes),
+    AgcDriver::ProfilePrint_nid_no_patch("[unused-memory] %.1f MiB in %llu spans kept out of the imports; so far probed %.1f MiB, found unused %.1f MiB; taken into use after a write %.1f MiB (%llu times), for an access %.1f MiB (%llu times), unwatched %.1f MiB; found zeros after writes in %.1f MiB, gave back %.1f MiB while the footprint fell by %.1f MiB\n", mib(counts.unusedBytes),
         static_cast<unsigned long long>(counts.spans), mib(counts.probedBytes), mib(counts.foundUnusedBytes), mib(counts.writtenBytes), static_cast<unsigned long long>(counts.writtenChanges), mib(counts.accessedBytes), static_cast<unsigned long long>(counts.accessedChanges),
-        mib(counts.unwatchedBytes));
+        mib(counts.unwatchedBytes), mib(counts.zeroBytes), mib(counts.releasedBytes), counts.footprintFellMib);
 }
 
 }

@@ -191,6 +191,30 @@ and samples the game without pause. Its signature check is tested against a sign
 a changed and an unsigned library. Its phone-only code ran on Linux against
 stand-ins for the Apple functions, and has not run on a phone.
 
+**Zeros count as empty memory (December 25, 2026, 14:41, user log of player `d3e66707`).**
+The run ended at the same point as the last one, after 150 seconds with 180 MB left and a peak of
+8,217 MB, without an error in the log.
+
+- *Finding.* After ten seconds 786 MB stayed out of the imports, after twenty only 62 MB. The title
+  fills most of its memory with zeros while it loads, and every write took a cell into use. At the end
+  1.6 GB of 4.0 GB still held only zeros, 511 MB of it in one piece.
+- *Change.* A write into an empty cell now counts only if it left something other than zeros. The
+  driver looks at the written blocks alone. On iOS it also gives the zeroed pages back: direct memory
+  consists of pieces of 1 MiB, and a piece that holds only zeros is replaced with fresh memory while
+  its pages are protected against writes.
+- *How pages are given back.* `tools/ios/zero-pages/check.mm` tried the ways on the user's Mac
+  (macOS 27.0.1, M4). `MADV_FREE_REUSABLE` and `MADV_FREE` do not lower the footprint of memory
+  entries. Fresh memory does, at 6 us a piece, and a Metal buffer over many pieces works.
+- *Bookkeeping.* The pass over the imports took 101 us per build before this feature and 533 to
+  1,072 us with it, because every new mapping made the driver list all 12,000 mappings. It now looks at
+  the changed ones: 40 us for a new mapping, measured on Linux with 12,000 mappings.
+- *Speed.* Every program took 1.1 to 1.7 times as long on the GPU as in the run before, copies and
+  fills too, so the phone was probably hot. That is not established.
+- *Evidence.* The tests now also write zeros, and let a thread write beside the dispatches. The iOS
+  write watch ran on Linux against stand-ins for the Apple functions and passes the same tests and 400
+  random sequences. The renewal of direct memory itself is only checked for syntax here. The stored
+  shaders stay valid.
+
 **Empty memory leaves the imports (December 25, 2026, 13:15, user log of player `d64530c9`).**
 The run lasted 150 seconds, the longest so far, and ended with 180 MB left after a peak of 8,213 MB.
 The log stops without an error.

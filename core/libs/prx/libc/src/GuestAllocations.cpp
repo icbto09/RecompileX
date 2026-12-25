@@ -102,6 +102,12 @@ bool isRetiring(const Range& range) {
     return false;
 }
 
+void addUseEntry(const Range& range, std::vector<UseEntry>& entries) {
+    if (range.bytes == 0 || !range.HostReadable()) return;
+    const std::uint32_t access = (range.readable ? 1u : 0u) | (range.writable ? 2u : 0u) | (range.gpu ? 4u : 0u) | (range.HostWritable() ? 8u : 0u);
+    entries.push_back({range.address, range.bytes, range.backingSerial, access, range.gpu, range.gpu && range.readable && range.writable && range.HostWritable() && range.releasable && !isRetiring(range), range.use});
+}
+
 std::atomic<std::uint64_t> generation{1};
 std::atomic<std::uint64_t> mapGeneration{1};
 std::atomic<std::size_t> retiringRanges{0};
@@ -1078,10 +1084,23 @@ void GuestAllocationsUseEntries_nid_no_patch(std::vector<UseEntry>& entries, std
     current = generation.load(std::memory_order_acquire);
     mapped = mapGeneration.load(std::memory_order_acquire);
     entries.reserve(registry().ranges.size());
-    for (const auto& [address, range] : registry().ranges) {
-        if (range->bytes == 0 || !range->HostReadable()) continue;
-        const std::uint32_t access = (range->readable ? 1u : 0u) | (range->writable ? 2u : 0u) | (range->gpu ? 4u : 0u) | (range->HostWritable() ? 8u : 0u);
-        entries.push_back({address, range->bytes, range->backingSerial, access, range->gpu, range->gpu && range->readable && range->writable && range->HostWritable() && range->releasable && !isRetiring(*range), range->use});
+    for (const auto& [address, range] : registry().ranges) addUseEntry(*range, entries);
+}
+
+void GuestAllocationsUseEntriesIn_nid_no_patch(const std::vector<std::pair<std::uint64_t, std::uint64_t>>& spans, std::vector<UseEntry>& entries, std::uint64_t& current) {
+    entries.clear();
+    std::lock_guard lock(registry().mutex);
+    current = generation.load(std::memory_order_acquire);
+    const auto& ranges = registry().ranges;
+    std::uint64_t reached = 0;
+    for (const auto& [begin, end] : spans) {
+        auto it = ranges.lower_bound(begin);
+        if (it != ranges.begin()) --it;
+        for (; it != ranges.end() && it->first <= end; ++it) {
+            if (it->first < reached) continue;
+            addUseEntry(*it->second, entries);
+            reached = it->first + 1;
+        }
     }
 }
 

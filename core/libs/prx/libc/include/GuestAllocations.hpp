@@ -126,6 +126,7 @@ void GuestAllocationsSetUnmapObserver_nid_postfix(void (*callback)(std::uintptr_
 bool GuestAllocationsUnmapObservedForTest_nid_postfix();
 void GuestAllocationsNoteGpuMapping_nid_postfix(void* mutation, const void* pointer, std::size_t bytes);
 void GuestAllocationsUseEntries_nid_no_patch(std::vector<UseEntry>& entries, std::uint64_t& generation, std::uint64_t& mapped);
+void GuestAllocationsUseEntriesIn_nid_no_patch(const std::vector<std::pair<std::uint64_t, std::uint64_t>>& spans, std::vector<UseEntry>& entries, std::uint64_t& generation);
 bool GuestAllocationsSetUse_nid_no_patch(const std::vector<UseSpan>& spans);
 }
 

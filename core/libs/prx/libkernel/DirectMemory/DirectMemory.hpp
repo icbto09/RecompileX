@@ -6,6 +6,7 @@
 #include <mutex>
 #include <vector>
 
+#include "prx/libc/include/GuestWriteWatch.hpp"
 #include "prx/libkernel/KernelErrors.hpp"
 
 static constexpr size_t DIRECT_MEMORY_SIZE = 13824ULL * 1024 * 1024;
@@ -35,6 +36,7 @@ void DirectMemoryWakeReleaseClaims();
 void CreateDirectMemoryBacking(int64_t start, size_t len);
 bool QueryDirectMapping(std::uintptr_t address, std::uintptr_t* start, std::uintptr_t* end, std::uint64_t* offset, int* memoryType);
 bool DirectMemoryAliased(std::uintptr_t address, std::size_t bytes);
+GuestWriteWatch::ZeroPages DirectMemoryZeros(std::uintptr_t begin, std::uintptr_t end, std::uintptr_t low, std::uintptr_t high, std::uint64_t& renewed);
 bool DirectMemoryUse(const std::uintptr_t* bounds, std::size_t count, std::uint64_t* direct, std::uint64_t* mapped);
 void ForgetDirectMemory(int64_t start, size_t len);
 

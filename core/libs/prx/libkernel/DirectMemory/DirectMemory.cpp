@@ -504,10 +504,8 @@ public:
             throw std::system_error(error, std::system_category(), message);
         }
 #elif defined(__APPLE__)
-        static_cast<void>(start);
-        memory_object_size_t size = bytes;
-        const auto result = mach_make_memory_entry_64(mach_task_self(), &size, 0, MAP_MEM_NAMED_CREATE | VM_PROT_ALL, &entry, MACH_PORT_NULL);
-        if (result != KERN_SUCCESS) throw std::runtime_error(std::string("create direct memory backing: ") + mach_error_string(result));
+        origin = start;
+        entries.assign((bytes + ChunkBytes - 1) / ChunkBytes, MACH_PORT_NULL);
 #else
         file = PhysicalFile();
         fileOffset = start;
@@ -539,7 +537,9 @@ public:
             CloseHandle(section);
         }
 #elif defined(__APPLE__)
-        mach_port_deallocate(mach_task_self(), entry);
+        for (const auto entry : entries) {
+            if (entry != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), entry);
+        }
 #else
         if (hostWriteView != nullptr) ::munmap(hostWriteView, bytes);
 #endif
@@ -556,21 +556,62 @@ public:
 #elif defined(_WIN32)
         GuestArena::GuestArenaMapDirect_nid_postfix(reinterpret_cast<void*>(address), bytes, section, offset, WinProtFromPosix(protection));
 #elif defined(__APPLE__)
-        auto target = static_cast<mach_vm_address_t>(address);
-        const auto result = mach_vm_map(mach_task_self(), &target, bytes, 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, entry, offset, FALSE, protection, VM_PROT_ALL, VM_INHERIT_SHARE);
-        if (result != KERN_SUCCESS) throw std::runtime_error(std::string("map direct memory backing: ") + mach_error_string(result));
+        for (std::size_t done = 0; done < bytes;) {
+            const auto chunk = static_cast<std::size_t>((offset + done) / ChunkBytes);
+            const auto within = (offset + done) % ChunkBytes;
+            const auto piece = std::min<std::size_t>(bytes - done, ChunkBytes - within);
+            if (entries[chunk] == MACH_PORT_NULL) {
+                const auto result = createEntry(ChunkSize(chunk), entries[chunk]);
+                if (result != KERN_SUCCESS) throw std::runtime_error(std::string("create direct memory backing: ") + mach_error_string(result));
+            }
+            const auto result = mapEntry(entries[chunk], address + done, piece, within, protection);
+            if (result != KERN_SUCCESS) throw std::runtime_error(std::string("map direct memory backing: ") + mach_error_string(result));
+            done += piece;
+        }
 #else
         if (::mmap(reinterpret_cast<void*>(address), bytes, protection, MAP_SHARED | MAP_FIXED, file, static_cast<off_t>(fileOffset + offset)) == MAP_FAILED) throw std::system_error(errno, std::generic_category(), "map direct memory backing");
 #endif
     }
 
+#if defined(__APPLE__)
+    static constexpr std::size_t ChunkBytes = std::size_t{1} << 20u;
+
+    std::uint64_t Origin() const { return origin; }
+
+    std::size_t ChunkSize(std::size_t chunk) const { return std::min(ChunkBytes, bytes - chunk * ChunkBytes); }
+
+    bool Renew(std::size_t chunk, std::uintptr_t address, int protection) const {
+        mach_port_t fresh = MACH_PORT_NULL;
+        if (createEntry(ChunkSize(chunk), fresh) != KERN_SUCCESS) return false;
+        if (mapEntry(fresh, address, ChunkSize(chunk), 0, protection) != KERN_SUCCESS) {
+            mach_port_deallocate(mach_task_self(), fresh);
+            return false;
+        }
+        mach_port_deallocate(mach_task_self(), std::exchange(entries[chunk], fresh));
+        return true;
+    }
+#endif
+
 private:
+#if defined(__APPLE__)
+    static kern_return_t createEntry(std::size_t bytes, mach_port_t& entry) {
+        memory_object_size_t size = bytes;
+        return mach_make_memory_entry_64(mach_task_self(), &size, 0, MAP_MEM_NAMED_CREATE | VM_PROT_ALL, &entry, MACH_PORT_NULL);
+    }
+
+    static kern_return_t mapEntry(mach_port_t entry, std::uintptr_t address, std::size_t bytes, std::uint64_t offset, int protection) {
+        auto target = static_cast<mach_vm_address_t>(address);
+        return mach_vm_map(mach_task_self(), &target, bytes, 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, entry, offset, FALSE, protection, VM_PROT_ALL, VM_INHERIT_SHARE);
+    }
+#endif
+
     std::size_t bytes;
 #if defined(__EMSCRIPTEN__)
 #elif defined(_WIN32)
     HANDLE section = nullptr;
 #elif defined(__APPLE__)
-    mach_port_t entry = MACH_PORT_NULL;
+    std::uint64_t origin = 0;
+    mutable std::vector<mach_port_t> entries;
 #else
     int file = -1;
     void* hostWriteView = nullptr;
@@ -2310,6 +2351,52 @@ bool DirectMemoryAliased(std::uintptr_t address, std::size_t bytes) {
         if (MappingsSharingPhys(phys, phys + (last - first)).size() > 1) return true;
     }
     return false;
+}
+
+GuestWriteWatch::ZeroPages DirectMemoryZeros(std::uintptr_t begin, std::uintptr_t end, [[maybe_unused]] std::uintptr_t low, [[maybe_unused]] std::uintptr_t high, std::uint64_t& renewed) {
+    renewed = 0;
+    std::lock_guard lock(g_directLock);
+    auto first = g_directMappings.upper_bound(begin);
+    if (first == g_directMappings.begin()) return GuestWriteWatch::ZeroPages::Unknown;
+    --first;
+    auto reached = begin;
+    for (auto it = first; it != g_directMappings.end() && it->first <= reached && reached < end; ++it) reached = std::max(reached, it->second.end);
+    if (reached < end) return GuestWriteWatch::ZeroPages::Unknown;
+    const auto outcome = GuestWriteWatch::GuestWriteWatchZeros_nid_no_patch(begin, end - begin, nullptr, nullptr);
+#if defined(__APPLE__)
+    if (outcome != GuestWriteWatch::ZeroPages::Held) return outcome;
+    struct Renewal {
+        const PhysicalBacking* backing;
+        std::size_t chunk;
+        std::uintptr_t address;
+    };
+    bool whole = true;
+    for (auto it = first; it != g_directMappings.end() && it->first < end; ++it) {
+        const auto& mapping = it->second;
+        const auto& backing = *mapping.backing;
+        const auto firstPhys = mapping.phys + (std::max(begin, it->first) - it->first);
+        const auto lastPhys = mapping.phys + (std::min(end, mapping.end) - it->first);
+        for (auto chunk = static_cast<std::size_t>((firstPhys - backing.Origin()) / PhysicalBacking::ChunkBytes); backing.Origin() + chunk * PhysicalBacking::ChunkBytes < lastPhys; ++chunk) {
+            const auto chunkPhys = backing.Origin() + chunk * PhysicalBacking::ChunkBytes;
+            const auto bytes = backing.ChunkSize(chunk);
+            const auto address = it->first + (chunkPhys - mapping.phys);
+            if (chunkPhys < mapping.phys || address < low || address + bytes > std::min(high, mapping.end) || MappingsSharingPhys(chunkPhys, chunkPhys + bytes).size() != 1) {
+                whole = false;
+                continue;
+            }
+            Renewal renewal{&backing, chunk, address};
+            const auto result = GuestWriteWatch::GuestWriteWatchZeros_nid_no_patch(address, bytes, [](void* context, int protection) {
+                const auto& wanted = *static_cast<const Renewal*>(context);
+                return wanted.backing->Renew(wanted.chunk, wanted.address, protection);
+            }, &renewal);
+            if (result == GuestWriteWatch::ZeroPages::Released) renewed += bytes;
+            else if (result != GuestWriteWatch::ZeroPages::Untouched) whole = false;
+        }
+    }
+    return whole ? GuestWriteWatch::ZeroPages::Released : GuestWriteWatch::ZeroPages::Held;
+#else
+    return outcome;
+#endif
 }
 
 std::optional<DirectMemoryView> FirstPhysicalView(std::uint64_t first, std::uint64_t last) {

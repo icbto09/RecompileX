@@ -15,6 +15,7 @@
 #endif
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -25,6 +26,7 @@
 #include <random>
 #include <span>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -83,6 +85,8 @@ public:
     }
 
     std::uint64_t Address() const { return reinterpret_cast<std::uintptr_t>(base); }
+    void Clear(std::uint64_t offset, std::uint64_t bytes) const { std::memset(base + offset, 0, static_cast<std::size_t>(bytes)); }
+
     void Store(std::uint64_t offset, std::uint32_t value) const { std::memcpy(base + offset, &value, sizeof(value)); }
     std::uint32_t Load(std::uint64_t offset) const {
         std::uint32_t value = 0;
@@ -308,6 +312,57 @@ void RemapTests(AgcDriver::VulkanDevice& device) {
     Expect(outputs.At(2), [](std::uint32_t thread) { return thread == 1 ? 0x77777777u : 0u; }, "a load after a write into a part mapped again");
 }
 
+void ZeroTests(AgcDriver::VulkanDevice& device) {
+    const GuestHeap heap;
+    const Outputs outputs(4);
+    Runner run(device);
+    const Enabled enabled;
+    run.Load(heap.Address() + 3 * Cell, outputs.At(0));
+    run.Wait();
+    const auto before = Unused();
+    heap.Clear(2 * Cell, 10 * Cell);
+    run.Load(heap.Address() + 5 * Cell + 64, outputs.At(1));
+    run.Wait();
+    Expect(outputs.At(1), [](std::uint32_t) { return 0u; }, "a load after the CPU wrote zeros");
+    Require(Unused() == before, "unused memory: zeros the CPU wrote took " + std::to_string(before - Unused()) + " bytes into use");
+    heap.Store(5 * Cell + 64, 0x55555555u);
+    run.Load(heap.Address() + 5 * Cell + 64, outputs.At(2));
+    run.Wait();
+    Expect(outputs.At(2), [](std::uint32_t thread) { return thread == 0 ? 0x55555555u : 0u; }, "a load after a write over zeros");
+    Require(Unused() < before && Unused() >= before - 2 * Cell, "unused memory: a write over zeros left " + std::to_string(Unused()) + " of " + std::to_string(before) + " bytes unused");
+}
+
+void ConcurrentTests(AgcDriver::VulkanDevice& device, std::uint32_t rounds) {
+    constexpr std::uint64_t Stride = 40960;
+    for (std::uint32_t round = 0; round < rounds; ++round) {
+        const GuestHeap heap(HeapBytes, round % 2 == 0 ? 1 : 32);
+        const Outputs outputs(2);
+        Runner run(device);
+        const Enabled enabled;
+        run.Load(heap.Address() + Cell, outputs.At(0));
+        std::atomic<bool> written{false};
+        std::thread writer([&] {
+            for (std::uint32_t pass = 0; pass < 3; ++pass) {
+                for (std::uint64_t at = 0; at < HeapBytes; at += Block) heap.Clear(at, Block);
+                for (std::uint64_t at = pass * 4096u; at < HeapBytes; at += (pass + 1) * Stride * (round % 5 + 1)) heap.Store(at, static_cast<std::uint32_t>(at) + pass + 1u);
+            }
+            written.store(true);
+        });
+        while (!written.load()) {
+            run.Load(heap.Address() + 3 * Cell, outputs.At(0));
+            run.Wait();
+        }
+        writer.join();
+        const auto wanted = [&](std::uint64_t at) { return at % 4 == 0 && at >= 8192 && (at - 8192) % (3 * Stride * (round % 5 + 1)) == 0 ? static_cast<std::uint32_t>(at) + 3u : 0u; };
+        for (std::uint64_t at = 8192; at + Bytes < HeapBytes; at += 21 * Stride * (round % 5 + 1)) {
+            run.Load(heap.Address() + at, outputs.At(1));
+            run.Wait();
+            Expect(outputs.At(1), [&](std::uint32_t thread) { return wanted(at + thread * 4u); }, "a load at " + Hex(at) + " after a thread wrote beside the dispatches in round " + std::to_string(round));
+        }
+        for (std::uint64_t at = 0; at < HeapBytes; at += 4) Require(heap.Load(at) == wanted(at), "unused memory: round " + std::to_string(round) + ": guest memory holds " + Hex(heap.Load(at)) + " at " + Hex(at) + ", expected " + Hex(wanted(at)));
+    }
+}
+
 void RandomTests(AgcDriver::VulkanDevice& device, std::uint32_t seed, std::uint32_t steps) {
     const GuestHeap heap(HeapBytes, (seed % 3 == 0) ? 1 : (seed % 3 == 1) ? 32 : 128);
     const Outputs outputs(steps);
@@ -350,7 +405,7 @@ void RandomTests(AgcDriver::VulkanDevice& device, std::uint32_t seed, std::uint3
     for (std::uint32_t step = 0; step < steps; ++step) {
         const auto at = offset();
         const auto other = offset();
-        const auto kind = random() % 12;
+        const auto kind = random() % 13;
         history += " " + std::to_string(kind) + ":" + Hex(at) + "/" + Hex(other);
         if (kind <= 1) {
             if (taken(at, 4)) settle();
@@ -385,6 +440,12 @@ void RandomTests(AgcDriver::VulkanDevice& device, std::uint32_t seed, std::uint3
             const auto length = std::min<std::uint64_t>((1 + random() % 6) * (Cell / 2), HeapBytes - first);
             if (taken(first, length)) settle();
             heap.Replace(first, length);
+            std::fill_n(model.begin() + static_cast<std::ptrdiff_t>(first / 4), length / 4, 0u);
+        } else if (kind == 12) {
+            const auto first = at / Block * Block;
+            const auto length = std::min<std::uint64_t>((1 + random() % 96) * Block, HeapBytes - first);
+            if (taken(first, length)) settle();
+            heap.Clear(first, length);
             std::fill_n(model.begin() + static_cast<std::ptrdiff_t>(first / 4), length / 4, 0u);
         } else if (kind == 10) {
             const auto view = static_cast<std::uint32_t>(std::min<std::uint64_t>(HeapBytes - other, Cell + Cell / 2));
@@ -463,6 +524,8 @@ int main(int argc, char** argv) {
         StoreTests(*device);
         DescriptorTests(*device);
         RemapTests(*device);
+        ZeroTests(*device);
+        ConcurrentTests(*device, argc > 1 ? static_cast<std::uint32_t>(std::strtoul(argv[1], nullptr, 10)) : 6);
         for (std::uint32_t seed = 0; seed < 6; ++seed) RandomTests(*device, seed, 40);
         std::puts("unused memory tests passed");
         return 0;

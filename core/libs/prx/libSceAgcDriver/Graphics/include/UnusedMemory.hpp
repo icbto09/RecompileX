@@ -18,6 +18,9 @@ struct UnusedMemoryCounts {
     std::uint64_t accessedBytes = 0;
     std::uint64_t accessedChanges = 0;
     std::uint64_t unwatchedBytes = 0;
+    std::uint64_t zeroBytes = 0;
+    std::uint64_t releasedBytes = 0;
+    double footprintFellMib = 0.0;
 };
 
 void SetUnusedMemory(std::uint64_t fromBytes, std::uint64_t cellBytes = 0);

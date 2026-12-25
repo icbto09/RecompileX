@@ -10,7 +10,7 @@ namespace GuestWriteWatch {
 
 class GuardedWriteRing {
 public:
-    static constexpr std::size_t Slots = 1024;
+    static constexpr std::size_t Slots = 4096;
     static constexpr std::uintptr_t BlockBytes = 65536;
 
     void Note(std::uintptr_t page) {
