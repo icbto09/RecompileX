@@ -1047,6 +1047,17 @@ BOOL AttachWindow(UIWindow* window) {
     else [self.diagnostics hide];
 }
 
+- (void)keepShaderCache {
+    NSFileManager* files = NSFileManager.defaultManager;
+    NSString* caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
+    if (caches == nil) return;
+    [files createDirectoryAtPath:caches withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString* kept = [caches stringByAppendingPathComponent:@"shader_cache"];
+    NSString* bundled = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"shader_cache"];
+    if (![files fileExistsAtPath:kept] && [files fileExistsAtPath:bundled]) [files moveItemAtPath:bundled toPath:kept error:nil];
+    setenv("ANYPS5_SHADER_CACHE_DIR", kept.fileSystemRepresentation, 0);
+}
+
 - (void)startGame {
     RxGame* game = self.game;
     NSString* documents = DocumentsPath();
@@ -1061,6 +1072,7 @@ BOOL AttachWindow(UIWindow* window) {
     NSString* vulkan = [NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:@"libMoltenVK.dylib"];
     setenv("ANYPS5_VULKAN_LIBRARY", vulkan.fileSystemRepresentation, 1);
     setenv("SDL_VULKAN_LIBRARY", vulkan.fileSystemRepresentation, 1);
+    [self keepShaderCache];
     if (NSString* roots = [NSBundle.mainBundle pathForResource:@"TrustedRoots" ofType:@"pem"]; roots != nil) setenv("SSL_CERT_FILE", roots.fileSystemRepresentation, 0);
     if (chdir(root.fileSystemRepresentation) != 0) {
         [self report:@"Cannot open the game's folder."];
