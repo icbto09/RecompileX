@@ -100,27 +100,31 @@ reset or discard unique commits or edits to recover repository access.
 
 ## Current tasks — PRAGMATA runtime (P0); Preview 4 suspended
 
-- **P0 — Player build with the idle memory release on the Mac.** With the user's approval,
-  run `bash "$HOME/recompilex-build.sh" player` and install the IPA with tweak version 20.
-- **P0 — PRAGMATA: stay below the memory limit in the scene after the large pixel shader.**
-  That shader is now built before the title starts. Read `[memory-trim]`, `memory map` and
-  `[storage-images]` in the next log: explain the 1.4 GiB that are not device memory, then
-  reduce the largest part.
+- **P0 — Player build with the larger mesh outputs on the Mac.** With the user's approval,
+  run `bash "$HOME/recompilex-build.sh" player` and install the IPA. Tweak version 20 stays.
+- **P0 — PRAGMATA: the first scene with four barycentric values per vertex.** If Metal refuses
+  the mesh pipeline for its size, the `[pipeline]` line names it. Then use Metal's own
+  barycentric coordinates in the pixel shader instead of copying each triangle's corners.
+- **P0 — Heap of about 1 GB.** Mostly blocks of 1 to 32 KiB that are not touched again. A
+  prepared shader with 3.6 KiB of code keeps 19 KiB in the recompiler, three copies of its
+  code among them, and PRAGMATA prepares about 5,300. Count the registry's own copies too.
+  The recompiler part changes its sources, so do it together with the next item.
 - **PRAGMATA: more mesh scenes.** A title's LDS and the staging of vertex values must fit in
   32 KiB together. If Metal refuses a pipeline for that, the `[pipeline]` line names the
   sizes: put the LDS in a buffer, as `DeviceMemoryLdsBytes` does for compute.
 - **With the next change to the recompiler's sources:** report a larger
   `maxMeshOutputMemorySize` in the MoltenVK build. It is still 32,760 bytes, which is no
-  longer a real limit, and barycentric emulation on the mesh path throws above it. The
-  limit is part of the shader cache key, so changing it alone discards the user's cache.
+  longer a real limit. The driver raises it only for mesh programs that emulate barycentrics,
+  because the limit is part of the shader cache key and changing it for all discards the cache.
 - **P0 — PRAGMATA: speed.** The heavy scene runs at 12 to 16 frames per second and the GPU
   is busy for 53 to 57 ms of each frame. The waits for DCC keys are gone. Next: the program
   that takes 16 to 23 ms alone (`0x7507d39100` in the 20:36 run), then the copies between
   images and guest memory (per frame 124 MB in, 134 MB out and 95 MB shadow, 11 ms). Most
-  copies in are for a `shadow` reason and most copies out for a `storage refresh`: two
-  images over the same memory take turns, so each store of one is written back, tiled and
-  read again for the other. `[storage-pairs]` names them. Copy from image to image, or share
-  one image, where the layouts allow it. The
+  copies in are for a `shadow` reason and most copies out for a `storage refresh`: the
+  title places 1920x1080 images in the memory of a 3840x2160 image, and each change of use
+  writes one back and reads the other. The old content is probably dead: find the first use
+  of each image (a full overwrite by a dispatch, a clear or a full-screen draw) and skip both
+  copies when it covers the image. The
   draws take 11 to 14 ms. The game draws its output at 3840x2160 although the library
   reports a 1080p screen.
 - **P0 — PRAGMATA: memory.** 7.5 GB in the heavy scene: 3.7 GB are the title's own memory,

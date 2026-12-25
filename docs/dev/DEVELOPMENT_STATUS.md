@@ -191,6 +191,31 @@ and samples the game without pause. Its signature check is tested against a sign
 a changed and an unsigned library. Its phone-only code ran on Linux against
 stand-ins for the Apple functions, and has not run on a phone.
 
+**The scene after the large pixel shader needs a larger mesh (December 24, 2026, 23:06, user log of player `cfeb4764`).**
+The release of idle memory works on the phone. 45 seconds into the run the app used 5,469 MB
+instead of 6,604 MB, and 2.1 GB were left when the run ended. The driver released 854 MiB of
+unused images and 334 MiB of unused buffers. The next scene then stopped the run after about
+57 seconds: `barycentric emulation on the mesh path needs 36864 bytes of mesh output memory,
+the device allows 32760`.
+
+- *Cause.* The limit MoltenVK reports is Metal's shared memory. Since the MoltenVK change of
+  this build, mesh outputs do not use shared memory, so the number no longer describes a limit.
+- *Fix.* For a mesh program paired with a pixel shader that reads barycentrics, the driver now
+  allows as much output on MoltenVK as the reported components permit. Only the keys of these
+  programs change. All other stored shaders stay valid.
+- *Evidence.* The request from the user's log fails the same way on Linux. With the new limit it
+  compiles, and its Metal translation keeps only 12.5 KiB in shared memory. The mesh the phone
+  drew in the 20:36 run holds about 30 KiB of output: a rebuilt version with three instead of
+  four values per vertex needs 41,616 bytes of shared memory without the MoltenVK change, and
+  Metal reported 41,624 for it.
+- *Open.* Apple's 2022 talk on mesh shaders names 16 KB as the largest mesh. The phone accepted
+  30 KiB, but 36 KiB have not been tried.
+- *Heap.* The breakdown shows 900 to 1,035 MB of heap, mostly in blocks of 1 to 32 KiB, and half
+  of it compressed because nothing touches it. This is most of the unexplained memory.
+- *Copies.* `[storage-pairs]` shows the title placing several 1920x1080 images in the memory of
+  one 3840x2160 image within a frame. Each change of use writes one image back and reads the
+  other, about 130 MiB per frame, although the old content is probably never read again.
+
 **PRAGMATA ended without a message near the memory limit (December 24, 2026, 21:22, user log of player `0eafecda`).**
 The user reports this as about the tenth run. The pipeline journal grew from 79 to 200
 pipelines in those runs. The replay built all of them in 162 ms before the title went on, none
