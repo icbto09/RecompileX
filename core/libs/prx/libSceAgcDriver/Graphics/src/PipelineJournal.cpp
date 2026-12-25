@@ -1,7 +1,9 @@
 #include "prx/libSceAgcDriver/Graphics/include/PipelineJournal.hpp"
 #include "prx/libSceAgcDriver/Graphics/src/CacheFileLock.hpp"
 #include "prx/libc/include/HostThread.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/MemoryBudget.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Pipeline.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/RefusedPipeline.hpp"
 #include "prx/libSceAgcDriver/Execution/include/ProfileOutput.hpp"
 #include "prx/libc/include/HostThreadLocal.hpp"
 #include "ShaderCacheDirectory.hpp"
@@ -1333,7 +1335,7 @@ public:
     // The context keeps the device's buffer pool: a store entry is alive for a draw only while its
     // pool is the draw's (the pool tells device instances apart), so the entries built here must
     // name it. The pool is released with the replay, before the device's teardown resets it.
-    Replay(Context context, PipelineJournalHooks hooks, unsigned threads) : context(std::move(context)), hooks(std::move(hooks)), active(threads) {
+    Replay(Context context, PipelineJournalHooks hooks, unsigned threads) : context(std::move(context)), hooks(std::move(hooks)), active(threads), waited(PipelineJournalWaits()) {
         started = std::chrono::steady_clock::now();
         replayCounters().threads.store(threads, std::memory_order_relaxed);
         replayCounters().heldPeak.store(0, std::memory_order_relaxed);
@@ -1362,7 +1364,7 @@ private:
 #ifdef _WIN32
         if (!SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL)) std::fprintf(stderr, "[pipeline-journal] replay thread priority not lowered (error %lu)\n", GetLastError());
 #elif defined(__APPLE__)
-        if (const int error = pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0); error != 0) std::fprintf(stderr, "[pipeline-journal] replay thread priority not lowered (error %d)\n", error);
+        if (const int error = pthread_set_qos_class_self_np(waited ? QOS_CLASS_USER_INITIATED : QOS_CLASS_UTILITY, 0); error != 0) std::fprintf(stderr, "[pipeline-journal] replay thread priority not lowered (error %d)\n", error);
 #endif
         std::call_once(loadOnce, [&] {
             try {
@@ -1398,18 +1400,48 @@ private:
             if (index >= loaded.entries.size()) break;
             try {
                 replay(loaded.entries[index]);
+            } catch (const PipelineRefused& error) {
+                if (!waited) {
+                    noteFailure(error);
+                    continue;
+                }
+                std::lock_guard lock(refusedMutex);
+                refused.push_back(index);
             } catch (const std::exception& error) {
-                replayCounters().failed.fetch_add(1, std::memory_order_relaxed);
-                static std::atomic<std::uint64_t> reported{0};
-                if (reported.fetch_add(1) < 8) std::fprintf(stderr, "[pipeline-journal] replay failed: %s\n", error.what());
+                noteFailure(error);
             }
         }
         if (active.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+            replayRefused();
             loaded = LoadedJournal{};
             const auto ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
             replayCounters().ms.store(ms, std::memory_order_relaxed);
             finished.store(true, std::memory_order_release);
             ReportPipelineJournal();
+        }
+    }
+
+    static void noteFailure(const std::exception& error) {
+        replayCounters().failed.fetch_add(1, std::memory_order_relaxed);
+        static std::atomic<std::uint64_t> reported{0};
+        if (reported.fetch_add(1) < 8) std::fprintf(stderr, "[pipeline-journal] replay failed: %s\n", error.what());
+    }
+
+    void replayRefused() {
+        if (refused.empty()) return;
+        std::fprintf(stderr, "[pipeline-journal] %zu pipelines were refused; building them again one at a time\n", refused.size());
+        const auto stopped = [this] { return cancelled.load(std::memory_order_relaxed); };
+        bool pause = true;
+        for (const auto index : refused) {
+            if (pause) PauseBeforePipelineRetry(stopped);
+            if (stopped()) return;
+            pause = false;
+            try {
+                replay(loaded.entries[index]);
+            } catch (const std::exception& error) {
+                noteFailure(error);
+                pause = true;
+            }
         }
     }
 
@@ -1512,6 +1544,9 @@ private:
     std::atomic<unsigned> active{0};
     std::atomic<bool> finished{false};
     std::atomic<bool> cancelled{false};
+    bool waited;
+    std::mutex refusedMutex;
+    std::vector<std::size_t> refused;
     std::chrono::steady_clock::time_point started;
 };
 
@@ -1632,6 +1667,10 @@ bool PipelineJournalEnabled() {
 
 bool PipelineJournalReplaying() {
     return replayingHere;
+}
+
+bool PipelineJournalWaits() {
+    return PipelineSwitch("APS5_PIPELINE_JOURNAL_WAIT", ProcessMemoryLimited() ? 1u : 0u) != 0;
 }
 
 std::filesystem::path PipelineJournalPath() {

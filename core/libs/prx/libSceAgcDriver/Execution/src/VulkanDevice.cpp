@@ -17,6 +17,7 @@
 #include "SpirvBackend/SpirvOptimizer.hpp"
 #endif
 #include "prx/libSceAgcDriver/Graphics/include/PipelineJournal.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/RefusedPipeline.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/CommandCheckpoints.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/PipelineLibrary.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/DeferredDestruction.hpp"
@@ -451,7 +452,9 @@ void CreateComputePipeline(VkDevice device, PFN_vkCreateComputePipelines create,
     if (subgroupSize != 0) info.stage.pNext = &subgroup;
     info.layout = layout;
     auto cacheLock = synchronization != nullptr ? synchronization->LockForPipelineUse() : Graphics::PipelineCacheSynchronization::PipelineUseLock{};
-    check(create(device, cache, 1, &info, nullptr, pipeline), "vkCreateComputePipelines");
+    const auto created = Graphics::PipelineCreateResult(create(device, cache, 1, &info, nullptr, pipeline));
+    if (created != VK_SUCCESS && created != VK_ERROR_DEVICE_LOST) throw Graphics::PipelineRefused("vkCreateComputePipelines: Vulkan result " + std::to_string(created));
+    check(created, "vkCreateComputePipelines");
     PerformanceCounters::CountPipeline();
 }
 
@@ -3381,6 +3384,10 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
 void VulkanDevice::startJournalReplay() {
     if (!state->journalReplayPending.exchange(false, std::memory_order_acq_rel)) return;
     state->journalReplay = Graphics::StartPipelineJournalReplay(graphicsContext(), Graphics::PipelineJournalDeviceFingerprint(state->properties), {[this](const ShaderRecompiler::RecompileResult& shader, bool pushConstants) { return ReplayComputePipeline(shader, pushConstants); }});
+    if (state->journalReplay == nullptr || !Graphics::PipelineJournalWaits()) return;
+    const auto started = std::chrono::steady_clock::now();
+    state->journalReplay->Wait();
+    std::fprintf(stderr, "[pipeline-journal] the title waited %.0f ms for the pipelines of earlier runs\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
 }
 
 VulkanDevice::~VulkanDevice() = default;
@@ -7453,7 +7460,7 @@ VkPipeline VulkanDevice::specializedComputePipeline(const Graphics::Context& con
     VkPipeline pipeline = VK_NULL_HANDLE;
     try {
         if (Graphics::PipelineBuildStartLogging()) Graphics::LogComputePipelineBuildStart(shader);
-        CreateComputePipeline(state->device, state->DeviceFunction<PFN_vkCreateComputePipelines>("vkCreateComputePipelines"), context.pipelineCache, module, objects.layout, computePipelineFlags(), computeStageFlags(shader), specialization.Info(), computeSubgroupSize(shader), &pipeline, context.pipelineCacheSynchronization);
+        Graphics::BuildRefusablePipeline(context, shader.spirv.size(), !buildingAhead, [&] { CreateComputePipeline(state->device, state->DeviceFunction<PFN_vkCreateComputePipelines>("vkCreateComputePipelines"), context.pipelineCache, module, objects.layout, computePipelineFlags(), computeStageFlags(shader), specialization.Info(), computeSubgroupSize(shader), &pipeline, context.pipelineCacheSynchronization); }, {});
     } catch (...) {
         objects.destroyModule(objects.device, module, nullptr);
         throw;
@@ -7520,8 +7527,11 @@ std::shared_ptr<ComputePipelineObjects> VulkanDevice::computePipeline(const Grap
     std::shared_ptr<ComputePipelineObjects> objects;
     try {
         if (const auto hook = computeCreateHookForTest.load(std::memory_order_acquire)) hook(buildingAhead);
-        objects = createComputePipeline(context, shader, setLayout, layoutKey, pushStages, programAddress, buildingAhead ? ComputeBuildOrigin::Ahead : ComputeBuildOrigin::AtUse);
-        if (Graphics::PipelineJournalEnabled() && !state->probingFloatControls) Graphics::RecordComputePipeline(shader, pushStages != 0);
+        const auto record = [&] {
+            if (Graphics::PipelineJournalEnabled() && !state->probingFloatControls) Graphics::RecordComputePipeline(shader, pushStages != 0);
+        };
+        objects = Graphics::BuildRefusablePipeline(context, shader.spirv.size(), !buildingAhead && !state->probingFloatControls, [&] { return createComputePipeline(context, shader, setLayout, layoutKey, pushStages, programAddress, buildingAhead ? ComputeBuildOrigin::Ahead : ComputeBuildOrigin::AtUse); }, record);
+        record();
     } catch (...) {
         return finish(nullptr, std::current_exception());
     }

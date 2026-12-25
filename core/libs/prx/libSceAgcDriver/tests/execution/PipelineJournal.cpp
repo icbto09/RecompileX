@@ -7,6 +7,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/Pipeline.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/PipelineCache.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/PipelineJournal.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/RefusedPipeline.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ShaderInputState.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/State.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Texture.hpp"
@@ -1268,6 +1269,125 @@ int PipelineCacheSwitchTests() {
     return 0;
 }
 
+std::atomic<int> refusalsLeft{0};
+std::atomic<int> creates{0};
+
+VkResult RefuseCreates(VkResult created) {
+    creates.fetch_add(1);
+    auto left = refusalsLeft.load();
+    while (left > 0 && !refusalsLeft.compare_exchange_weak(left, left - 1)) {}
+    return left > 0 ? VK_ERROR_INITIALIZATION_FAILED : created;
+}
+
+template <typename Work>
+void RequireRefused(Work&& work, const char* what) {
+    try {
+        work();
+    } catch (const AgcDriver::Graphics::PipelineRefused&) {
+        return;
+    }
+    throw std::runtime_error(std::string(what) + " did not report the refused pipeline");
+}
+
+int RefusedPipelineTests() {
+    using namespace NarrowConstantStoreFixture;
+    constexpr int Always = 1000;
+    struct ResetHook {
+        ~ResetHook() { AgcDriver::Graphics::SetPipelineCreateResultForTest(nullptr); }
+    } reset;
+    SetEnvironment("APS5_REFUSED_PIPELINE_PAUSE_MS", "1");
+    SetEnvironment("APS5_PIPELINE_JOURNAL_WAIT", "1");
+    Block compute(BlockBytes);
+    Block target(ColorTargetLayout(Width, Height, ColorTileMode::Linear, 2).Bytes());
+    constexpr std::array<float, 4> red{1.0f, 0.0f, 0.0f, 1.0f};
+    constexpr std::array<float, 4> green{0.0f, 1.0f, 0.0f, 1.0f};
+    constexpr std::array<float, 4> blue{0.0f, 0.0f, 1.0f, 1.0f};
+    constexpr std::uint16_t redTexel = 0x801f;
+    constexpr std::uint16_t greenTexel = 0x83e0;
+    constexpr std::uint16_t blueTexel = 0xfc00;
+    const auto draw = [&](AgcDriver::VulkanDevice& device, const std::array<float, 4>& color, std::uint16_t texel, const char* what) {
+        std::memset(target.data, 0, target.bytes);
+        Draw(device, DecodeTarget(target), Program(color));
+        ExpectTexel(device, target, texel, what);
+    };
+    const auto dispatch = [&](AgcDriver::VulkanDevice& device, std::uint32_t index, const char* what) {
+        const auto code = ComputeCode(index);
+        const auto words = AddressWords(compute);
+        const auto shader = CompileCompute(device, code, words, 32);
+        std::memset(compute.data, Fill, compute.bytes);
+        device.Dispatch(shader, 1, 1, 1, {}, reinterpret_cast<std::uintptr_t>(code.data()));
+        device.WaitIdle();
+        if (index == 0) ExpectConstantStore(compute, what);
+    };
+    {
+        const auto device = OpenVulkanTestDevice();
+        Require(device != nullptr, "the first device is required once the second opened");
+        dispatch(*device, 1, "the dispatch that starts the replay");
+        AgcDriver::Graphics::FlushPipelineJournal();
+        const auto before = Snapshot().journal;
+        AgcDriver::Graphics::SetPipelineCreateResultForTest(&RefuseCreates);
+        SetEnvironment("APS5_REFUSED_PIPELINE_RETRIES", "0");
+        refusalsLeft = Always;
+        creates = 0;
+        RequireRefused([&] { draw(*device, red, redTexel, "a draw without retries"); }, "a draw without retries");
+        RequireRefused([&] { dispatch(*device, 0, "a dispatch without retries"); }, "a dispatch without retries");
+        AgcDriver::Graphics::FlushPipelineJournal();
+        const auto single = Snapshot().journal;
+        Require(creates == 2 && single.recordedGraphics == before.recordedGraphics && single.recordedCompute == before.recordedCompute, "a refused pipeline was retried or remembered with the retries off");
+        SetEnvironment("APS5_REFUSED_PIPELINE_RETRIES", "2");
+        refusalsLeft = 2;
+        creates = 0;
+        draw(*device, red, redTexel, "the draw whose pipeline the third try built");
+        Require(creates == 3 && refusalsLeft == 0, "a draw did not build its pipeline at the third try");
+        refusalsLeft = 1;
+        creates = 0;
+        dispatch(*device, 0, "the dispatch whose pipeline the second try built");
+        Require(creates == 2 && refusalsLeft == 0, "a dispatch did not build its pipeline at the second try");
+        AgcDriver::Graphics::FlushPipelineJournal();
+        const auto retried = Snapshot().journal;
+        Require(retried.recordedGraphics == before.recordedGraphics + 1 && retried.recordedCompute == before.recordedCompute + 1, "a retried pipeline was not remembered exactly once");
+        refusalsLeft = Always;
+        creates = 0;
+        RequireRefused([&] { draw(*device, green, greenTexel, "a draw refused at every try"); }, "a draw refused at every try");
+        RequireRefused([&] { dispatch(*device, 2, "a dispatch refused at every try"); }, "a dispatch refused at every try");
+        const auto refused = Snapshot().journal;
+        Require(creates == 6, "a pipeline refused at every try was not tried three times");
+        Require(refused.recordedGraphics == retried.recordedGraphics + 1 && refused.recordedCompute == retried.recordedCompute + 1, "a pipeline refused at every try was not remembered before the failure left the driver");
+        refusalsLeft = 0;
+        draw(*device, green, greenTexel, "the refused draw once the driver builds again");
+    }
+    {
+        const auto before = Snapshot();
+        refusalsLeft = 2;
+        creates = 0;
+        const auto device = OpenVulkanTestDevice();
+        Require(device != nullptr, "the second device could not be opened");
+        dispatch(*device, 0, "the first dispatch after the replay");
+        const auto replayed = Snapshot();
+        Require(replayed.journal.replayedGraphics == before.journal.replayedGraphics + 2 && replayed.journal.replayedCompute == before.journal.replayedCompute + 3 && replayed.journal.replayFailed == before.journal.replayFailed, "the replay did not build every remembered pipeline, the two it was refused at first included");
+        Require(creates == 7 && device->ComputePipelinesCreated() == 3, "the first dispatch did not wait for the replay");
+        draw(*device, red, redTexel, "a draw through a replayed pipeline");
+        draw(*device, green, greenTexel, "a draw through the pipeline an earlier run was refused");
+        const auto drawn = Snapshot();
+        Require(creates == 7 && drawn.store.misses == replayed.store.misses, "a draw built a pipeline the replay had built");
+        draw(*device, blue, blueTexel, "a draw of a new pipeline");
+        Require(creates == 8, "a new draw did not build its pipeline");
+    }
+    {
+        const auto before = Snapshot().journal;
+        refusalsLeft = Always;
+        const auto device = OpenVulkanTestDevice();
+        Require(device != nullptr, "the third device could not be opened");
+        device->WaitForPipelineJournalReplay();
+        const auto replayed = Snapshot().journal;
+        Require(replayed.replayFailed == before.replayFailed + 6 && replayed.replayedGraphics == before.replayedGraphics && replayed.replayedCompute == before.replayedCompute, "a replay whose pipelines are always refused did not end with each counted once");
+        refusalsLeft = 0;
+        draw(*device, red, redTexel, "a draw after a replay that built nothing");
+    }
+    std::puts("refused pipelines passed");
+    return 0;
+}
+
 int main(int argc, char** argv) {
     try {
         if (argc == 2 && std::string_view(argv[1]) == "--fingerprint") {
@@ -1289,6 +1409,7 @@ int main(int argc, char** argv) {
         SetEnvironment("APS5_VERIFY_SET_LAYOUTS", "1");
         SetEnvironment("APS5_PIPELINE_JOURNAL_THREADS", "2");
         SetEnvironment("APS5_PIPELINE_JOURNAL_MAX_MIB", "1");
+        if (argc >= 2 && std::string(argv[1]) == "--refused") SetEnvironment("APS5_NO_GPL", "1");
         const bool cacheSwitches = argc >= 2 && std::string(argv[1]) == "--cache-switches";
         if (cacheSwitches) SetEnvironment("APS5_HEADLESS_PIPELINE_CACHE", "1");
         struct Cleanup {
@@ -1314,6 +1435,7 @@ int main(int argc, char** argv) {
         }
         if (argc >= 2 && std::string(argv[1]) == "--bindless-switch") return BindlessSwitchTests();
         if (cacheSwitches) return PipelineCacheSwitchTests();
+        if (argc >= 2 && std::string(argv[1]) == "--refused") return RefusedPipelineTests();
         if (argc >= 2 && std::string(argv[1]) == "--undecodable-module") {
             UndecodableModuleIsNotExpanded();
             std::puts("pipeline journal undecodable module passed");

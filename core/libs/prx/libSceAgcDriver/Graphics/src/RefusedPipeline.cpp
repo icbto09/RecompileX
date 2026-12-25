@@ -1,0 +1,81 @@
+#include "prx/libSceAgcDriver/Graphics/include/RefusedPipeline.hpp"
+#include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
+#include "prx/libSceAgcDriver/Execution/include/HostStall.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/BufferPool.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/DeferredDestruction.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/MemoryBudget.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/PipelineJournal.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/ShaderResources.hpp"
+#include <algorithm>
+#include <atomic>
+#include <cstdio>
+#include <thread>
+
+namespace AgcDriver::Graphics {
+
+namespace {
+
+constexpr std::size_t LargePipelineWords = 65536;
+constexpr std::uint64_t CompilerRoom = 1536ull << 20u;
+constexpr std::uint64_t CompilerRelease = 4096ull << 20u;
+std::atomic<VkResult (*)(VkResult)> createResultForTest{nullptr};
+
+}
+
+VkResult PipelineCreateResult(VkResult created) {
+    const auto result = createResultForTest.load(std::memory_order_acquire);
+    return result != nullptr ? result(created) : created;
+}
+
+void SetPipelineCreateResultForTest(VkResult (*result)(VkResult)) {
+    createResultForTest.store(result, std::memory_order_release);
+}
+
+unsigned RefusedPipelineRetries() {
+    return static_cast<unsigned>(PipelineSwitch("APS5_REFUSED_PIPELINE_RETRIES", ProcessMemoryLimited() ? 2u : 0u));
+}
+
+std::chrono::milliseconds RefusedPipelinePause() {
+    return std::chrono::milliseconds(PipelineSwitch("APS5_REFUSED_PIPELINE_PAUSE_MS", 12000u));
+}
+
+std::uint64_t MakeRoomForShaderCompiler(const Context& context) {
+    std::uint64_t released = ReleaseTextureCaches(CompilerRelease);
+    if (context.bufferPool != nullptr) released += context.bufferPool->ReleaseRetained();
+    if (GuestMemory::GpuMutex().HeldByThisThread()) DestroyDeferredAtIdle(context, std::chrono::steady_clock::time_point::max());
+    return released;
+}
+
+void PauseBeforePipelineRetry(const std::function<bool()>& stop) {
+    const auto end = std::chrono::steady_clock::now() + RefusedPipelinePause();
+    for (auto now = std::chrono::steady_clock::now(); now < end && !(stop && stop()); now = std::chrono::steady_clock::now()) {
+        std::this_thread::sleep_for(std::min<std::chrono::steady_clock::duration>(end - now, std::chrono::milliseconds(100)));
+    }
+}
+
+RefusedPipelineBuild::RefusedPipelineBuild(const Context& context, std::size_t words, bool retry) : context(context), retries(retry ? RefusedPipelineRetries() : 0u) {
+    if (retries == 0 || words < LargePipelineWords) return;
+    if (const auto left = ProcessMemoryLeft(); left && *left < CompilerRoom) MakeRoomForShaderCompiler(context);
+}
+
+void RefusedPipelineBuild::Refused(const char* error, const std::function<void()>& remember) {
+    if (retries == 0) throw;
+    if (attempts == 0 && remember) {
+        remember();
+        FlushPipelineJournal();
+    }
+    if (attempts == retries) {
+        const bool remembered = remember && PipelineJournalEnabled();
+        std::fprintf(stderr, "[pipeline] giving up on a pipeline after %u tries: %s%s\n", attempts + 1u, error, remembered ? "; it is remembered and built before the title starts next time" : "");
+        std::fflush(stderr);
+        throw;
+    }
+    ++attempts;
+    const HostStall::Scope stall;
+    const auto released = MakeRoomForShaderCompiler(context);
+    std::fprintf(stderr, "[pipeline] %s; released %llu MiB, trying again in %lld ms (retry %u of %u)\n", error, static_cast<unsigned long long>(released >> 20u), static_cast<long long>(RefusedPipelinePause().count()), attempts, retries);
+    std::fflush(stderr);
+    PauseBeforePipelineRetry();
+}
+
+}
