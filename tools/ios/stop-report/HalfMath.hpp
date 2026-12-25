@@ -267,7 +267,8 @@ private:
 
     static void* InstanceLookup(void* instance, const char* name) {
         void* const found = instanceLookup(instance, name);
-        if (found == nullptr || name == nullptr || (!Same(name, "vkGetPhysicalDeviceProperties2") && !Same(name, "vkGetPhysicalDeviceProperties2KHR"))) return found;
+        if (found == nullptr || name == nullptr) return found;
+        if (!Same(name, "vkGetPhysicalDeviceProperties2") && !Same(name, "vkGetPhysicalDeviceProperties2KHR")) return Host::Wrap(name, found);
         properties = reinterpret_cast<void (*)(void*, Properties*)>(found);
         return reinterpret_cast<void*>(ReadProperties);
     }

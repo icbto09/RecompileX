@@ -51,6 +51,7 @@ struct Host {
 
     static void* Find(const char* name);
     static void* Lookup(void* library, const char* name);
+    static void* Wrap(const char*, void* found) { return found; }
     static bool RedirectLookup(const void* replacement) {
         lookup = replacement;
         return true;

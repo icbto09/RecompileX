@@ -351,6 +351,38 @@ build command is:
 bash "$HOME/recompilex-build.sh"
 ```
 
+`player` builds the RecompileX player instead of RxProbe:
+
+```bash
+bash "$HOME/recompilex-build.sh" player
+```
+
+It takes the same build lock, refuses a changed checkout, fast-forwards `main` and
+starts [`build-player-local.sh`](../../tools/ios/build-player-local.sh) of that revision.
+That script needs `brew install cmake ninja ccache pkg-config` and builds the host
+tools, FFmpeg, MoltenVK, the PRX libraries, the runtime and the player. Everything stays in
+`$HOME/Library/Caches/recompilex/player`, so a later build compiles only what changed.
+The IPA, its manifest and one log per step go to
+`$HOME/RecompileX-Artifacts/player/<revision>`. It runs in the terminal and uploads
+nothing. The steps were rehearsed on Linux with stand-ins for Apple's tools; no Mac has
+run them yet.
+
+[`build-moltenvk.sh`](../../tools/ios/build-moltenvk.sh) builds MoltenVK from fixed
+commits, because the released 1.4.2 has no `VK_EXT_mesh_shader`:
+
+- MoltenVK `b93bdef3`, the head of
+  [pull request 2842](https://github.com/KhronosGroup/MoltenVK/pull/2842) by dttdrv,
+  which is not merged upstream;
+- SPIRV-Cross `6c09849f`, the revision that MoltenVK names, with the fixes of
+  [pull request 2686](https://github.com/KhronosGroup/SPIRV-Cross/pull/2686), which is
+  merged upstream.
+
+The MoltenVK change splits Metal's 32 KiB of threadgroup memory in fixed halves between
+a mesh shader's shared variables and its outputs. The script makes it report the whole
+amount for each, because the sum depends on the shader; Metal refuses a pipeline that
+needs more in total. MoltenVK and SPIRV-Cross are under the
+[Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0).
+
 The launcher initializes Homebrew from `/opt/homebrew/bin/brew` (or `brew` on
 PATH), then sources `$HOME/recompilex-env.sh` when that existing optional file
 is readable. This preserves any configured compiler-cache path but does not
@@ -1656,6 +1688,9 @@ The tweak exports nothing and replaces no function of the game. Before the game 
 - in a thorough build, then reads one byte from every code page of the game library and logs its progress every 4 MiB. iOS closes an app marked `CS_KILL` as soon as it loads a code page that does not match its signature, without a signal or an exception, so the last of these lines names the 4 MiB with the bad page;
 - redirects `pthread_create` in `libkernel.prx`, so it knows the game's first thread, and each thread it creates gets a signal stack;
 - redirects `pthread_attr_setstacksize` there and adds 64 MiB to each host stack. This changes how the game runs: compare a run with the tweak against one without it before drawing conclusions about stack use;
+- gives the game's threads the user-initiated quality of service;
+- measures time in windows of 10 seconds, for 10 minutes: frames shown, batches sent, time each thread waited for the GPU ([`DriverCalls.hpp`](../../tools/ios/stop-report/DriverCalls.hpp)), processor time, the share of the fast cores and the clock rate. In every third window it also samples the 12 busiest threads 100 times a second and lists where they run and wait ([`TimeProfile.hpp`](../../tools/ios/stop-report/TimeProfile.hpp));
+- leaves writes to watched memory to the game libraries while the game runs. Only in every third window do they pass through the tweak, which counts them, so the windows show what that detour costs;
 - receives the app's Mach exceptions, except breakpoints, which LiveContainer uses, on a thread of its own, logs them and passes them on, so a fault is logged even when the faulting thread has no stack left for a signal handler;
 - replaces the Metal device's methods that compile Metal source and create pipelines. It passes every call on and logs those that fail or take over 3 seconds. iOS compiles shaders in a separate process. If that process ends (`XPC_ERROR`), the tweak writes the shader's Metal source to the log and compiles compiles it up to four more times: for size, for size in Metal language 3.2, that with fast math, and unchanged. The next failed shader starts with the setting that worked. This changes how the game runs: a shader compiled with fast math can differ in rare values, and the log names the setting;
 - wraps the functions of `libSceAvPlayer` that set up and run a video, through the runtime's table of library functions. It logs their first calls and results. For `sceAvPlayerInitEx` it passes on a copy of the settings in which the game's functions are replaced by callable ones (`rx::IntegerCallbackFor`), because the libraries of Release 3 call them at guest addresses;

@@ -168,6 +168,33 @@ and samples the game without pause. Its signature check is tested against a sign
 a changed and an unsigned library. Its phone-only code ran on Linux against
 stand-ins for the Apple functions, and has not run on a phone.
 
+**PRAGMATA has sound and reaches a scene that needs mesh shaders (December 24, 2026, user report and log).**
+With version 16 of the tweak both sound streams opened and the user heard the game. The
+game ran for about 155 seconds at 6 to 10 frames per second and then ended.
+
+- *Tenth stop.* A draw on the geometry path has a pixel shader that reads the values of
+  the triangle's three vertices. The driver can provide them only with
+  `VK_EXT_mesh_shader`, which MoltenVK 1.4.2 lacks, and stopped with that message. The
+  geometry path itself needs the extension too, so the scene cannot be drawn without it.
+- *Memory was not the cause, but it is close.* The app used 7,787 MB and iOS allowed 404
+  MB more. The game had mapped about 3.6 GB of that. The driver took the whole 8,192 MB
+  that Metal reports as its budget, without regard to the game's own memory.
+- *Not only the GPU limits the speed.* In the version 15 run a frame took 140 to 180 ms,
+  of which the GPU worked 88 to 96 ms. The entry below calls the GPU the limit; the rest
+  of the time is not explained yet.
+
+Prepared in the source, not built:
+
+- MoltenVK with mesh shaders, built from fixed sources
+  ([`build-moltenvk.sh`](../../tools/ios/build-moltenvk.sh)). Two mesh programs of the
+  driver's tests translate to Metal with it, with and without the vertex values. No
+  Metal compiler or GPU has seen the result.
+- The driver's memory budgets follow what iOS still allows the app, so its texture and
+  image caches shrink before the app is ended.
+- `bash "$HOME/recompilex-build.sh" player` builds the whole player on the Mac.
+- Version 17 of the tweak raises the priority of the driver's threads
+  (`APS5_THREAD_PRIORITY=high`) and of the game's, and records where the time goes.
+
 **Native 16-bit floats make PRAGMATA three times as fast; the cause of the silence (December 24, 2026, user report and log).**
 With version 15 of the tweak the driver used the phone's 16-bit floats.
 

@@ -1,9 +1,11 @@
 #include "AudioStreams.hpp"
+#include "DriverCalls.hpp"
 #include "HalfMath.hpp"
 #include "Inventory.hpp"
 #include "MixerWatch.hpp"
 #include "ShaderCompile.hpp"
 #include "Signature.hpp"
+#include "TimeProfile.hpp"
 #include "VideoPlayer.hpp"
 
 #include <stddef.h>
@@ -32,6 +34,10 @@ unsigned int mach_thread_self(void);
 int thread_suspend(unsigned int thread);
 int thread_resume(unsigned int thread);
 int thread_get_state(unsigned int thread, int flavor, unsigned int* state, unsigned int* count);
+int thread_info(unsigned int thread, unsigned int flavor, int* info, unsigned int* count);
+int task_threads(unsigned int task, unsigned int** threads, unsigned int* count);
+int vm_deallocate(unsigned int task, uintptr_t address, uintptr_t size);
+int pthread_set_qos_class_self_np(unsigned int quality, int relative);
 int task_info(unsigned int task, unsigned int flavor, int* info, unsigned int* count);
 int task_set_exception_ports(unsigned int task, unsigned int mask, unsigned int port, int behavior, int flavor);
 int mach_port_allocate(unsigned int task, int right, unsigned int* port);
@@ -1200,10 +1206,19 @@ struct StreamHost {
     static bool RedirectOpen(const void* replacement) { return RedirectIn("libSceAudioOut.prx", "_AudioQueueNewOutput", replacement) > 0; }
 };
 
+struct CallHost {
+    using Line = ::Line;
+
+    static uint64_t Now() { return ::Now(); }
+    static uint64_t Thread() { return reinterpret_cast<uint64_t>(pthread_self()); }
+    static void Name(char* name, size_t size) { pthread_getname_np(pthread_self(), name, size); }
+};
+
 struct HalfHost {
     using Line = ::Line;
 
     static void* Find(const char* name) { return ::Find(name); }
+    static void* Wrap(const char* name, void* found) { return stop_report::DriverCalls<CallHost>::Wrap(name, found); }
     static void* Lookup(void* library, const char* name) { return dlsym(library, name); }
     static bool RedirectLookup(const void* replacement) { return RedirectIn("libSceAgcDriver.prx", "_dlsym", replacement) > 0; }
 };
@@ -1230,6 +1245,178 @@ struct VideoHost {
     template <typename Visit>
     static void EachVideoLibrary(Visit&& visit) { EachLoadedLibrary("libSceAvPlayer", visit); }
 };
+
+struct TimeHost {
+    using Line = ::Line;
+
+    static uint64_t Now() { return ::Now(); }
+    static void Sleep(unsigned int microseconds) { usleep(microseconds); }
+    static bool Own(unsigned int thread) { return thread == self; }
+
+    static bool Wanted(const char* name) {
+        constexpr const char* Starts[] = {"presenter", "draw-", "qworker"};
+        for (const char* const start : Starts) {
+            size_t length = 0;
+            while (start[length] != 0) ++length;
+            if (stop_report::Same(name, start, length)) return true;
+        }
+        return false;
+    }
+
+    static int Threads(unsigned int* ports, int most) {
+        static unsigned int kept[256];
+        static int keptCount = 0;
+        for (int index = 0; index < keptCount; ++index) mach_port_deallocate(mach_task_self_, kept[index]);
+        keptCount = 0;
+        if (self == 0) self = mach_thread_self();
+        unsigned int* threads = nullptr;
+        unsigned int count = 0;
+        if (task_threads(mach_task_self_, &threads, &count) != 0) return 0;
+        for (unsigned int index = 0; index < count; ++index) {
+            if (keptCount < most && keptCount < 256) kept[keptCount] = ports[keptCount] = threads[index], ++keptCount;
+            else mach_port_deallocate(mach_task_self_, threads[index]);
+        }
+        vm_deallocate(mach_task_self_, reinterpret_cast<uintptr_t>(threads), count * sizeof(unsigned int));
+        return keptCount;
+    }
+
+    static bool Used(unsigned int thread, stop_report::ThreadUse& use) {
+        constexpr unsigned int Extended = 5;
+        struct {
+            uint64_t user;
+            uint64_t system;
+            int32_t numbers[7];
+            char name[64];
+            int32_t padding;
+        } info{};
+        static_assert(sizeof(info) == 112);
+        unsigned int count = sizeof(info) / sizeof(int);
+        if (thread_info(thread, Extended, reinterpret_cast<int*>(&info), &count) != 0) return false;
+        use.nanoseconds = info.user + info.system;
+        use.priority = info.numbers[4];
+        for (size_t index = 0; index < sizeof(use.name); ++index) use.name[index] = info.name[index];
+        use.name[sizeof(use.name) - 1] = 0;
+        return true;
+    }
+
+    static int Stack(unsigned int thread, uint64_t* addresses, int most, bool& running) {
+        constexpr unsigned int Basic = 3;
+        constexpr int Running = 1;
+        int info[10] = {};
+        unsigned int words = 10;
+        if (thread_info(thread, Basic, info, &words) != 0) return 0;
+        running = info[6] == Running;
+        ThreadState state;
+        int count = 0;
+        if (thread_suspend(thread) != 0) return 0;
+        if (state.Get(thread)) {
+            addresses[count++] = state.Code() & AddressMask;
+            addresses[count++] = state.Link() & AddressMask;
+            count += Frames(state.Frame(), addresses + count, most - count);
+        }
+        thread_resume(thread);
+        return count;
+    }
+
+    static bool System(uint64_t address) {
+        for (int index = 0; index < ownCount; ++index)
+            if (address >= own[index].begin && address < own[index].end) return false;
+        return true;
+    }
+
+    static uint64_t Symbol(uint64_t address) {
+        struct Known {
+            uint64_t address;
+            uint64_t symbol;
+        };
+        constexpr size_t Entries = 4096;
+        static Known known[Entries];
+        Known& entry = known[(address >> 2) * 0x9e3779b97f4a7c15 >> 52];
+        if (entry.address != address) {
+            Dl_info info{};
+            const bool found = dladdr(reinterpret_cast<const void*>(address), &info) != 0;
+            const uint64_t symbol = found ? reinterpret_cast<uint64_t>(info.dli_saddr) : 0;
+            entry = {address, symbol != 0 && address - symbol < 0x100000 ? symbol : address};
+        }
+        return entry.symbol;
+    }
+
+    static void WriteCode(Line& line, uint64_t address) {
+        Dl_info info{};
+        if (dladdr(reinterpret_cast<const void*>(address), &info) == 0 || info.dli_fname == nullptr) {
+            line.Hex(address);
+            return;
+        }
+        line.Text(" ");
+        line.Text(FileName(info.dli_fname));
+        line.Text("+0x");
+        line.Digits(address - reinterpret_cast<uint64_t>(info.dli_fbase), 16);
+        if (info.dli_sname == nullptr) return;
+        line.Text("(");
+        for (int index = 0; index < 150 && info.dli_sname[index] != 0; ++index) {
+            const char letter[2] = {info.dli_sname[index], 0};
+            line.Text(letter);
+        }
+        line.Text(")");
+    }
+
+    static void ListOwn() {
+        for (int index = 0; index < loadedCount && ownCount < MostOwn; ++index) {
+            const Loaded& image = loadedImages[index];
+            size_t length = 0;
+            while (image.name[length] != 0) ++length;
+            const bool library = length > 4 && stop_report::Same(image.name + length - 4, ".prx", 5);
+            const bool game = stop_report::Same(image.name, "RecompileX-Game", 15);
+            if ((library && !stop_report::Same(image.name, "libkernel.prx", 14) && !stop_report::Same(image.name, "libc.prx", 9)) || game) own[ownCount++] = image;
+        }
+    }
+
+private:
+    static constexpr int MostOwn = 128;
+    static inline Loaded own[MostOwn] = {};
+    static inline int ownCount = 0;
+    static inline unsigned int self = 0;
+};
+
+struct ProcessUse {
+    uint64_t user = 0, system = 0, cycles = 0, fastTime = 0, fastCycles = 0;
+
+    bool Get() {
+        constexpr int Version = 6;
+        uint64_t words[130] = {};
+        const auto read = reinterpret_cast<int (*)(int, int, void*)>(Find("proc_pid_rusage"));
+        if (read == nullptr || read(getpid(), Version, words) != 0) return false;
+        user = words[2];
+        system = words[3];
+        cycles = words[32];
+        fastTime = words[38] + words[39];
+        fastCycles = words[41];
+        return true;
+    }
+};
+
+void WriteProcessUse(const ProcessUse& before, const ProcessUse& after) {
+    uint32_t ratio[2] = {1, 1};
+    if (const auto timebase = reinterpret_cast<int (*)(uint32_t*)>(Find("mach_timebase_info"))) timebase(ratio);
+    const auto microseconds = [&](uint64_t ticks) { return ticks * ratio[0] / ratio[1] / 1000; };
+    const uint64_t time = microseconds(after.user + after.system - before.user - before.system);
+    const uint64_t fast = microseconds(after.fastTime - before.fastTime);
+    if (time == 0) return;
+    Line line;
+    line.Text(" processor time ms");
+    line.Decimal(time / 1000);
+    line.Text(" in the system percent");
+    line.Decimal(microseconds(after.system - before.system) * 100 / time);
+    line.Text(" on the fast cores percent");
+    line.Decimal(fast * 100 / time);
+    line.Text(" MHz");
+    line.Decimal((after.cycles - before.cycles) / time);
+    if (fast != 0) {
+        line.Text(" MHz of the fast cores");
+        line.Decimal((after.fastCycles - before.fastCycles) / fast);
+    }
+    line.Write();
+}
 
 #ifdef STOP_REPORT_CERTIFICATES
 bool WriteCertificates(const char* path) {
@@ -1259,6 +1446,8 @@ void OfferCertificates() {
     line.Write();
 }
 #endif
+
+void* WatchTime(void*);
 
 void* Watch(void*) {
     Line line;
@@ -1292,6 +1481,7 @@ void* Watch(void*) {
         line.Write();
     }
     stop_report::HalfMath<HalfHost>::Offer();
+    TimeHost::ListOwn();
     stop_report::ShaderCompile<ShaderHost>::MakeKept();
 #ifdef STOP_REPORT_TRIALS
     stop_report::ShaderCompile<ShaderHost>::Try(stopReportTrials, static_cast<uint64_t>(stopReportTrialsEnd - stopReportTrials));
@@ -1301,6 +1491,8 @@ void* Watch(void*) {
     line.Text(" the game may run");
     line.Write();
     __atomic_store_n(&gameReleased, 1, __ATOMIC_RELEASE);
+    void* timer = nullptr;
+    pthread_create(&timer, nullptr, WatchTime, nullptr);
     if (Thorough && ready && base != nullptr) Follow(*base);
     const uint64_t began = Now();
     constexpr uint64_t Second = 1000000000;
@@ -1345,6 +1537,9 @@ struct ExceptionReply {
 static_assert(offsetof(ExceptionMessage, exception) == 60 && offsetof(ExceptionMessage, codes) == 68 && sizeof(ExceptionReply) == 36);
 
 unsigned int exceptionPort = 0;
+uint64_t writeTraps = 0;
+constexpr int DefaultWithCodes = static_cast<int>(0x80000001u);
+constexpr int StateFlavor = 6;
 
 void ReportException(const ExceptionMessage& message, uint64_t number) {
     ThreadState state;
@@ -1399,6 +1594,7 @@ void* ReceiveExceptions(void*) {
     for (;;) {
         if (mach_msg(&message, Receive, 0, sizeof(message), exceptionPort, 0, 0) != 0) continue;
         const bool trap = ExpectedWriteTrap(message);
+        if (trap) __atomic_fetch_add(&writeTraps, 1, __ATOMIC_RELAXED);
         if (trap ? traps++ < MostTraps : reports++ < MostReports) ReportException(message, reports + traps);
         ExceptionReply reply{};
         reply.bits = message.bits & 0x1f;
@@ -1417,8 +1613,6 @@ void CatchExceptions() {
     constexpr int ReceiveRight = 1;
     constexpr unsigned int MakeSend = 20;
     constexpr unsigned int Mask = 1u << 1 | 1u << 2 | 1u << 3 | 1u << 5 | 1u << 11 | 1u << 12;
-    constexpr int DefaultWithCodes = static_cast<int>(0x80000001u);
-    constexpr int StateFlavor = 6;
     Line line;
     line.Text(" watching exceptions");
     int result = mach_port_allocate(mach_task_self_, ReceiveRight, &exceptionPort);
@@ -1429,6 +1623,38 @@ void CatchExceptions() {
     line.Text(result == 0 ? " ready" : " unavailable, result");
     if (result != 0) line.Decimal(static_cast<uint64_t>(static_cast<unsigned int>(result)));
     line.Write();
+}
+
+void* WatchTime(void*) {
+    constexpr uint64_t Window = 10000000000;
+    constexpr int Windows = 60;
+    constexpr unsigned int BadAccess = 1u << 1;
+    constexpr unsigned int Interactive = 0x21;
+    pthread_set_qos_class_self_np(Interactive, 0);
+    Line line;
+    for (int window = 0; window < Windows && __atomic_load_n(&reporting, __ATOMIC_ACQUIRE) == 0; ++window) {
+        const bool sampled = window % 3 == 0;
+        const bool trapped = window % 3 == 2;
+        task_set_exception_ports(mach_task_self_, BadAccess, trapped ? exceptionPort : 0, DefaultWithCodes, StateFlavor);
+        __atomic_store_n(&writeTraps, 0, __ATOMIC_RELAXED);
+        ProcessUse before;
+        ProcessUse after;
+        const bool known = before.Get();
+        const uint64_t began = Now();
+        if (sampled) stop_report::TimeProfile<TimeHost>::Sample(Window);
+        while (Now() - began < Window) usleep(100000);
+        line.Text(" window");
+        line.Decimal(static_cast<uint64_t>(window));
+        line.Text(sampled ? " with samples" : trapped ? " with watched writes through this report" : " undisturbed");
+        if (trapped) {
+            line.Text(", writes");
+            line.Decimal(__atomic_load_n(&writeTraps, __ATOMIC_RELAXED));
+        }
+        line.Write();
+        stop_report::DriverCalls<CallHost>::Report(Now() - began);
+        if (known && after.Get()) WriteProcessUse(before, after);
+    }
+    return nullptr;
 }
 
 struct ThreadStart {
@@ -1445,7 +1671,9 @@ int threadCount = 0;
 void* RunThread(void* argument) {
     constexpr size_t FirstThreadStack = size_t{8} << 20;
     static int first = 0;
+    constexpr unsigned int Initiated = 0x19;
     const auto* start = static_cast<const ThreadStart*>(argument);
+    pthread_set_qos_class_self_np(Initiated, 0);
     const AppleSignalStack stack{threadSignalStacks[start - threadStarts], SignalStackBytes, 0};
     sigaltstack(&stack, nullptr);
     void* self = pthread_self();
@@ -1569,7 +1797,7 @@ void Prepare() {
     constexpr const char* Kernel = "EnterGuestMainStack_nid_no_patch";
     constexpr const char* Runtime = "LibcRunEndFlush_nid_no_patch";
     Line line;
-    line.Text(" version 16");
+    line.Text(" version 17");
     line.Write();
     Redirect(Kernel, "_pthread_create", reinterpret_cast<const void*>(CreateThread));
     Redirect(Kernel, "_pthread_attr_setstacksize", reinterpret_cast<const void*>(LargerStack));
