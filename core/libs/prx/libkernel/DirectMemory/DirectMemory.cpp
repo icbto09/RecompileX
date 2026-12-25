@@ -578,11 +578,6 @@ private:
 #endif
 };
 
-struct PhysicalPage {
-    std::shared_ptr<PhysicalBacking> backing;
-    std::uint64_t offset;
-};
-
 struct PhysicalBlock {
     std::uint64_t end;
     std::uint64_t base;
@@ -618,7 +613,6 @@ struct DirectMemoryState {
     std::map<std::uint64_t, PhysicalSpan> physicalSpans;
     std::mutex directLock;
     std::map<std::uint64_t, PhysicalBlock> physBlocks;
-    std::map<std::uint64_t, PhysicalPage> physPages;
     std::map<std::uintptr_t, DirectMapping> directMappings;
     std::map<std::uint64_t, std::uint64_t> releaseClaims;
     std::vector<std::pair<std::uint64_t, std::uint64_t>> mapHolds;
@@ -639,7 +633,6 @@ std::vector<bool>& PhysicalUsed() { return MemoryState().physicalUsed; }
 
 auto& g_directLock = MemoryState().directLock;
 auto& g_physBlocks = MemoryState().physBlocks;
-auto& g_physPages = MemoryState().physPages;
 auto& g_directMappings = MemoryState().directMappings;
 auto& g_releaseClaims = MemoryState().releaseClaims;
 auto& g_mapHolds = MemoryState().mapHolds;
@@ -935,6 +928,13 @@ bool FlexibleBacking(std::uintptr_t address, std::size_t bytes, int* file, std::
 #endif
 
 #if defined(__linux__)
+static const PhysicalBlock* PhysicalBlockAt(std::uint64_t phys) {
+    const auto next = g_physBlocks.upper_bound(phys);
+    if (next == g_physBlocks.begin()) return nullptr;
+    const auto& block = std::prev(next)->second;
+    return phys < block.end ? &block : nullptr;
+}
+
 bool SharedBacking(std::uintptr_t address, std::size_t bytes, int* file, std::uint64_t* offset) {
     if (FlexibleBacking(address, bytes, file, offset)) return true;
     std::lock_guard lock(g_directLock);
@@ -944,8 +944,8 @@ bool SharedBacking(std::uintptr_t address, std::size_t bytes, int* file, std::ui
     if (address >= it->second.end) return false;
     const auto backing = it->second.backing;
     const auto phys = it->second.phys + (address - it->first);
-    const auto page = g_physPages.find(phys - phys % PS5_PAGE_SIZE);
-    if (page == g_physPages.end() || page->second.backing != backing) return false;
+    const auto* block = PhysicalBlockAt(phys);
+    if (block == nullptr || block->backing != backing) return false;
     const auto end = address + bytes;
     for (auto covered = it->second.end; covered < end;) {
         const auto following = std::next(it);
@@ -956,7 +956,7 @@ bool SharedBacking(std::uintptr_t address, std::size_t bytes, int* file, std::ui
     const int duplicate = fcntl(backing->File(), F_DUPFD_CLOEXEC, 0);
     if (duplicate < 0) throw std::system_error(errno, std::generic_category(), "duplicate direct memory backing");
     *file = duplicate;
-    *offset = backing->FileOffset() + page->second.offset + phys % PS5_PAGE_SIZE;
+    *offset = backing->FileOffset() + (phys - block->base);
     return true;
 }
 
@@ -978,10 +978,10 @@ bool SharedBackingRuns(std::uintptr_t address, std::size_t bytes, int* file, Gue
     for (auto cursor = address; cursor < end;) {
         if (it == g_directMappings.end() || it->first > cursor || it->second.backing->File() != backingFile) return false;
         const auto phys = it->second.phys + (cursor - it->first);
-        const auto page = g_physPages.find(phys - phys % PS5_PAGE_SIZE);
-        if (page == g_physPages.end() || page->second.backing != it->second.backing) return false;
+        const auto* block = PhysicalBlockAt(phys);
+        if (block == nullptr || block->backing != it->second.backing) return false;
         const auto stop = std::min(end, static_cast<std::uintptr_t>(it->second.end));
-        const auto offset = it->second.backing->FileOffset() + page->second.offset + phys % PS5_PAGE_SIZE;
+        const auto offset = it->second.backing->FileOffset() + (phys - block->base);
         if (filled != 0 && runs[filled - 1].offset + runs[filled - 1].bytes == offset) {
             runs[filled - 1].bytes += stop - cursor;
         } else {
@@ -1013,9 +1013,9 @@ bool WriteSharedBacking(std::uintptr_t address, const void* source, std::size_t 
     for (auto cursor = address; cursor < end; ++it) {
         if (it == g_directMappings.end() || it->first > cursor || cursor >= it->second.end) return false;
         const auto physical = it->second.phys + (cursor - it->first);
-        const auto page = g_physPages.find(physical - physical % PS5_PAGE_SIZE);
-        if (page == g_physPages.end() || page->second.backing != it->second.backing) return false;
-        const auto offset = page->second.offset + physical % PS5_PAGE_SIZE;
+        const auto* block = PhysicalBlockAt(physical);
+        if (block == nullptr || block->backing != it->second.backing) return false;
+        const auto offset = physical - block->base;
         const auto length = std::min(end, it->second.end) - cursor;
         auto* destination = it->second.backing->HostWriteData(offset, length);
         if (destination == nullptr) return false;
@@ -2156,11 +2156,7 @@ void CreateDirectMemoryBacking(int64_t start, size_t len) {
 #if defined(__linux__)
     RegisterSharedBacking();
 #endif
-    const auto backing = std::make_shared<PhysicalBacking>(len, first);
-    std::map<std::uint64_t, PhysicalPage> pages;
-    for (std::size_t offset = 0; offset < len; offset += PS5_PAGE_SIZE) pages.emplace(first + offset, PhysicalPage{backing, offset});
-    g_physBlocks.emplace(first, PhysicalBlock{last, first, backing});
-    g_physPages.merge(pages);
+    g_physBlocks.emplace(first, PhysicalBlock{last, first, std::make_shared<PhysicalBacking>(len, first)});
     Trace("allocate physical 0x%llx+0x%zx", static_cast<unsigned long long>(first), len);
 }
 
@@ -2171,7 +2167,6 @@ void ForgetDirectMemory(int64_t start, size_t len) {
     SplitPhysicalBlock(first);
     SplitPhysicalBlock(first + len);
     g_physBlocks.erase(g_physBlocks.lower_bound(first), g_physBlocks.lower_bound(first + len));
-    g_physPages.erase(g_physPages.lower_bound(first), g_physPages.lower_bound(first + len));
     ErasePhysMappings(first, first + len);
     Trace("release physical 0x%llx+0x%zx", static_cast<unsigned long long>(first), len);
 }

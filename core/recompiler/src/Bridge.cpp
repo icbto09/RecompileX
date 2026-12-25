@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <new>
 #include <shared_mutex>
 #include <stdexcept>
 #include <string>
@@ -38,9 +39,13 @@ std::vector<GuestModule>& GuestModules() {
 
 constexpr std::size_t ThreadStackBytes = 1 << 20;
 
+struct FreeStack {
+    void operator()(std::uint8_t* stack) const { std::free(stack); }
+};
+
 struct ThreadState {
     GuestContext context{};
-    std::unique_ptr<std::uint8_t[]> stack;
+    std::unique_ptr<std::uint8_t[], FreeStack> stack;
     std::unique_ptr<std::uint8_t[]> tls;
 };
 
@@ -125,7 +130,8 @@ void RegisterHost(std::uint64_t address, GuestFunction bridge) {
 GuestContext* CurrentContext() {
     if (current == nullptr) {
         owned = std::make_unique<ThreadState>();
-        owned->stack = std::make_unique<std::uint8_t[]>(ThreadStackBytes);
+        owned->stack.reset(static_cast<std::uint8_t*>(std::calloc(ThreadStackBytes, 1)));
+        if (owned->stack == nullptr) throw std::bad_alloc();
         owned->context.mxcsr = 0x1F80;
         owned->context.x87Control = 0x37F;
         owned->context.gpr[Rsp] = (reinterpret_cast<std::uint64_t>(owned->stack.get()) + ThreadStackBytes) & ~std::uint64_t{15};

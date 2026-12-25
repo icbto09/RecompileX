@@ -1058,6 +1058,12 @@ BOOL AttachWindow(UIWindow* window) {
     setenv("ANYPS5_SHADER_CACHE_DIR", kept.fileSystemRepresentation, 0);
 }
 
+- (void)limitShaderMemory {
+    setenv("APS5_RESOURCE_PLAN_MB", "96", 0);
+    setenv("APS5_RESULT_MEMO_MB", "64", 0);
+    setenv("APS5_NO_RESULT_MEMO_GROWTH", "1", 0);
+}
+
 - (void)startGame {
     RxGame* game = self.game;
     NSString* documents = DocumentsPath();
@@ -1073,6 +1079,7 @@ BOOL AttachWindow(UIWindow* window) {
     setenv("ANYPS5_VULKAN_LIBRARY", vulkan.fileSystemRepresentation, 1);
     setenv("SDL_VULKAN_LIBRARY", vulkan.fileSystemRepresentation, 1);
     [self keepShaderCache];
+    [self limitShaderMemory];
     if (NSString* roots = [NSBundle.mainBundle pathForResource:@"TrustedRoots" ofType:@"pem"]; roots != nil) setenv("SSL_CERT_FILE", roots.fileSystemRepresentation, 0);
     if (chdir(root.fileSystemRepresentation) != 0) {
         [self report:@"Cannot open the game's folder."];
