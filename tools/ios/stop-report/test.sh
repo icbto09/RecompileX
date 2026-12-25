@@ -13,6 +13,8 @@ cxx=${CXX:-clang++-18}
 "$work/streams"
 "$cxx" -std=c++20 -O1 -Wall -Wextra -Werror -o "$work/time" "$source_dir/TimeProfileTest.cpp"
 "$work/time"
+"$cxx" -std=c++20 -O1 -Wall -Wextra -Werror -o "$work/map" "$source_dir/MemoryMapTest.cpp"
+"$work/map"
 "$cxx" -std=c++20 -O1 -Wall -Wextra -Werror -pthread -o "$work/calls" "$source_dir/DriverCallsTest.cpp"
 "$work/calls"
 "$cxx" -std=c++20 -O1 -Wall -Wextra -Werror -o "$work/video" "$source_dir/VideoPlayerTest.cpp"

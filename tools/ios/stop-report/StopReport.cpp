@@ -3,6 +3,7 @@
 #include "HalfMath.hpp"
 #include "WaveGroups.hpp"
 #include "Inventory.hpp"
+#include "MemoryMap.hpp"
 #include "MixerWatch.hpp"
 #include "ShaderCompile.hpp"
 #include "Signature.hpp"
@@ -739,12 +740,20 @@ struct ThreadState {
 
 void WriteMemory(Line& line) {
     constexpr unsigned int VirtualMemory = 22;
-    constexpr unsigned int Words = 40;
+    constexpr unsigned int Words = 84;
     uint64_t info[Words / 2] = {};
     unsigned int count = Words;
     if (task_info(mach_task_self_, VirtualMemory, reinterpret_cast<int*>(info), &count) == 0 && count >= 38) {
         line.Text(" memory in use MB");
         line.Decimal(info[18] >> 20);
+        if (count >= 72) {
+            line.Text(" most MB");
+            line.Decimal(info[21] >> 20);
+            line.Text(" graphics MB");
+            line.Decimal(info[34] >> 20);
+            line.Text(" written MB");
+            line.Decimal(info[6] >> 20);
+        }
     }
     line.Text(" available MB");
     line.Decimal(os_proc_available_memory() >> 20);
@@ -1249,6 +1258,48 @@ struct VideoHost {
     static void EachVideoLibrary(Visit&& visit) { EachLoadedLibrary("libSceAvPlayer", visit); }
 };
 
+struct MapHost {
+    using Line = ::Line;
+    static uint64_t Now() { return ::Now(); }
+
+    static bool Heap(uint64_t& used, uint64_t& taken) {
+        const auto statistics = reinterpret_cast<void (*)(void*, uint64_t*)>(Find("malloc_zone_statistics"));
+        if (statistics == nullptr) return false;
+        uint64_t values[4] = {};
+        statistics(nullptr, values);
+        used = values[1];
+        taken = values[3];
+        return true;
+    }
+
+    static bool Region(uint64_t address, stop_report::MemoryRegion& region) {
+        static void* found = nullptr;
+        if (found == nullptr) found = Find("mach_vm_region_recurse");
+        const auto next = reinterpret_cast<int (*)(unsigned int, uint64_t*, uint64_t*, unsigned int*, int*, unsigned int*)>(found);
+        constexpr unsigned int Words = 19;
+        unsigned int depth = 0;
+        for (;;) {
+            unsigned int info[Words] = {};
+            unsigned int count = Words;
+            uint64_t begin = address;
+            uint64_t bytes = 0;
+            if (next == nullptr || next(mach_task_self_, &begin, &bytes, &depth, reinterpret_cast<int*>(info), &count) != 0) return false;
+            if (info[12] != 0) {
+                ++depth;
+                continue;
+            }
+            region.begin = begin;
+            region.bytes = bytes;
+            region.tag = info[5];
+            region.resident = info[6] * uint64_t{PageBytes};
+            region.swapped = info[8] * uint64_t{PageBytes};
+            region.dirty = info[9] * uint64_t{PageBytes};
+            region.share = info[11] >> 24;
+            return true;
+        }
+    }
+};
+
 struct TimeHost {
     using Line = ::Line;
 
@@ -1500,10 +1551,25 @@ void* Watch(void*) {
     if (Thorough && ready && base != nullptr) Follow(*base);
     const uint64_t began = Now();
     constexpr uint64_t Second = 1000000000;
+    constexpr uint64_t LittleMemory = uint64_t{1200} << 20;
+    uint64_t nextBeat = 0;
+    uint64_t nextMap = 20;
     for (uint64_t seconds = 0; seconds < 600; seconds = (Now() - began) / Second) {
         if (__atomic_load_n(&reporting, __ATOMIC_ACQUIRE) != 0) break;
-        Beat(seconds * 1000);
-        usleep(seconds < 30 ? 1000000 : 5000000);
+        if (seconds >= nextBeat) {
+            Beat(seconds * 1000);
+            nextBeat = seconds < 30 ? seconds + 1 : seconds + 5;
+        } else if (os_proc_available_memory() < LittleMemory) {
+            line.Text(" at ms");
+            line.Decimal(seconds * 1000);
+            WriteMemory(line);
+            line.Write();
+        }
+        if (seconds >= nextMap) {
+            stop_report::MemoryMap<MapHost>::Write();
+            nextMap = seconds + 30;
+        }
+        usleep(1000000);
     }
     return nullptr;
 }
@@ -1801,7 +1867,7 @@ void Prepare() {
     constexpr const char* Kernel = "EnterGuestMainStack_nid_no_patch";
     constexpr const char* Runtime = "LibcRunEndFlush_nid_no_patch";
     Line line;
-    line.Text(" version 19");
+    line.Text(" version 20");
     line.Write();
     Redirect(Kernel, "_pthread_create", reinterpret_cast<const void*>(CreateThread));
     Redirect(Kernel, "_pthread_attr_setstacksize", reinterpret_cast<const void*>(LargerStack));
