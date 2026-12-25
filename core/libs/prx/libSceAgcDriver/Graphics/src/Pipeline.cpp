@@ -123,6 +123,16 @@ void LogPipelineBuildStart(std::string_view kind, std::span<const CompiledShader
     writeBuildStart(PipelineBuildStartLine(currentThreadHash(), kind, shaders));
 }
 
+void ReportRefusedPipeline(VkResult result, const State& state, std::span<const CompiledShader> shaders) {
+    if (result == VK_SUCCESS) return;
+    std::string sizes;
+    if (state.stages.mesh) {
+        const auto& mesh = *state.stages.mesh;
+        sizes = "; mesh group: " + std::to_string(mesh.threadsPerGroup) + " threads, " + std::to_string(mesh.maxVertices) + " vertices, " + std::to_string(mesh.maxPrimitives) + " primitives, " + std::to_string(mesh.ldsSizeDwords * 4u) + " bytes of guest shared memory";
+    }
+    std::fprintf(stderr, "[pipeline] the graphics driver refused a pipeline (Vulkan result %d)%s; %s\n", static_cast<int>(result), sizes.c_str(), PipelineBuildStartLine(currentThreadHash(), "graphics", shaders).c_str());
+}
+
 void LogComputePipelineBuildStart(const ShaderRecompiler::RecompileResult& shader) {
     writeBuildStart(ComputePipelineBuildStartLine(currentThreadHash(), shader));
 }
@@ -1358,17 +1368,23 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
         if (libraries) pipeline = LinkPipelineFromLibraries(context, pipelineInfo, rendering, layoutInfo, keys, &optimized, false, _modules);
         else {
             auto pipelineCacheLock = context.LockPipelineCacheForUse();
-            Check(context.Function<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines")(context.device, pipelineCache, 1, &pipelineInfo, nullptr, &pipeline), "vkCreateGraphicsPipelines");
+            const auto created = context.Function<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines")(context.device, pipelineCache, 1, &pipelineInfo, nullptr, &pipeline);
+            ReportRefusedPipeline(created, state, shaders);
+            Check(created, "vkCreateGraphicsPipelines");
         }
         if (alternateAlpha) {
             blend.pAttachments = secondChannels.data();
             auto pipelineCacheLock = context.LockPipelineCacheForUse();
-            Check(context.Function<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines")(context.device, pipelineCache, 1, &pipelineInfo, nullptr, &secondChannel), "vkCreateGraphicsPipelines");
+            const auto created = context.Function<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines")(context.device, pipelineCache, 1, &pipelineInfo, nullptr, &secondChannel);
+            ReportRefusedPipeline(created, state, shaders);
+            Check(created, "vkCreateGraphicsPipelines");
         }
         if (state.depthBiasPerFace) {
             raster.cullMode = VK_CULL_MODE_FRONT_BIT;
             auto pipelineCacheLock = context.LockPipelineCacheForUse();
-            Check(context.Function<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines")(context.device, pipelineCache, 1, &pipelineInfo, nullptr, &backFaces), "vkCreateGraphicsPipelines");
+            const auto created = context.Function<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines")(context.device, pipelineCache, 1, &pipelineInfo, nullptr, &backFaces);
+            ReportRefusedPipeline(created, state, shaders);
+            Check(created, "vkCreateGraphicsPipelines");
         }
         for (const auto module : _modules) context.Function<PFN_vkDestroyShaderModule>("vkDestroyShaderModule")(context.device, module, nullptr);
         _modules.clear();
