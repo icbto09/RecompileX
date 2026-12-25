@@ -53,10 +53,34 @@ VKAPI_ATTR VkResult VKAPI_CALL mockQueueWaitIdle(VkQueue queue) {
     return idleResult;
 }
 
+std::uintptr_t nextHandle = 0;
+
+VKAPI_ATTR VkResult VKAPI_CALL mockCreateBuffer(VkDevice, const VkBufferCreateInfo*, const VkAllocationCallbacks*, VkBuffer* buffer) {
+    *buffer = Handle<VkBuffer>(nextHandle);
+    return nextHandle != 0 ? VK_SUCCESS : VK_ERROR_OUT_OF_DEVICE_MEMORY;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL mockAllocateMemory(VkDevice, const VkMemoryAllocateInfo*, const VkAllocationCallbacks*, VkDeviceMemory* memory) {
+    *memory = Handle<VkDeviceMemory>(nextHandle);
+    return VK_SUCCESS;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL mockBindBufferMemory(VkDevice, VkBuffer, VkDeviceMemory, VkDeviceSize) {
+    return VK_SUCCESS;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL mockBindBufferMemory2(VkDevice, std::uint32_t, const VkBindBufferMemoryInfo*) {
+    return VK_SUCCESS;
+}
+
 VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL mockProc(VkDevice, const char* name) {
     if (std::strcmp(name, "vkDestroyBuffer") == 0) return reinterpret_cast<PFN_vkVoidFunction>(&mockDestroyBuffer);
     if (std::strcmp(name, "vkFreeMemory") == 0) return reinterpret_cast<PFN_vkVoidFunction>(&mockFreeMemory);
     if (std::strcmp(name, "vkQueueWaitIdle") == 0) return reinterpret_cast<PFN_vkVoidFunction>(&mockQueueWaitIdle);
+    if (std::strcmp(name, "vkCreateBuffer") == 0) return reinterpret_cast<PFN_vkVoidFunction>(&mockCreateBuffer);
+    if (std::strcmp(name, "vkAllocateMemory") == 0) return reinterpret_cast<PFN_vkVoidFunction>(&mockAllocateMemory);
+    if (std::strcmp(name, "vkBindBufferMemory") == 0) return reinterpret_cast<PFN_vkVoidFunction>(&mockBindBufferMemory);
+    if (std::strcmp(name, "vkBindBufferMemory2") == 0) return reinterpret_cast<PFN_vkVoidFunction>(&mockBindBufferMemory2);
     return nullptr;
 }
 
@@ -137,6 +161,63 @@ void OtherDevicesDestroyAtOnce() {
         threw = true;
     }
     Expect(threw, "deferred destruction was set up twice for one device");
+    DestroyDeferredObjects(device);
+}
+
+void OnlyAddressableObjectsWait() {
+    events.clear();
+    const auto device = Handle<VkDevice>(0x120);
+    const auto context = ContextFor(device, DeferDestructionToIdle(device, mockProc));
+    const auto create = [&](std::uintptr_t handle, VkBufferUsageFlags usage, const void* next = nullptr) {
+        nextHandle = handle;
+        VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, next};
+        info.size = 16;
+        info.usage = usage;
+        VkBuffer buffer = VK_NULL_HANDLE;
+        Expect(context.Function<PFN_vkCreateBuffer>("vkCreateBuffer")(device, &info, nullptr, &buffer) == VK_SUCCESS && buffer == Handle<VkBuffer>(handle), "a buffer was not created through the wrapper");
+        return buffer;
+    };
+    const auto allocate = [&](std::uintptr_t handle) {
+        nextHandle = handle;
+        const VkMemoryAllocateInfo info{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        VkDeviceMemory memory = VK_NULL_HANDLE;
+        Expect(context.Function<PFN_vkAllocateMemory>("vkAllocateMemory")(device, &info, nullptr, &memory) == VK_SUCCESS && memory == Handle<VkDeviceMemory>(handle), "memory was not allocated through the wrapper");
+        return memory;
+    };
+    const auto bind = context.Function<PFN_vkBindBufferMemory>("vkBindBufferMemory");
+    const auto bind2 = context.Function<PFN_vkBindBufferMemory2>("vkBindBufferMemory2");
+    const auto destroy = context.Function<PFN_vkDestroyBuffer>("vkDestroyBuffer");
+    const auto release = context.Function<PFN_vkFreeMemory>("vkFreeMemory");
+    constexpr VkBufferUsageFlags Storage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+    constexpr VkBufferUsageFlags Addressed = Storage | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
+    const auto plain = create(0x41, Storage);
+    const auto plainMemory = allocate(0x51);
+    Expect(bind(device, plain, plainMemory, 0) == VK_SUCCESS, "a plain buffer was not bound");
+    destroy(device, plain, nullptr);
+    release(device, plainMemory, nullptr);
+    Expect(events == std::vector<std::string>{"buffer 65 on 288", "memory 81 on 288"} && DeferredObjects(device) == 0, "a buffer without a device address, or its memory, waited for an idle queue");
+    events.clear();
+    const auto addressed = create(0x41, Addressed);
+    const auto addressedMemory = allocate(0x51);
+    const auto sharing = create(0x42, Storage);
+    Expect(bind(device, addressed, addressedMemory, 0) == VK_SUCCESS && bind(device, sharing, addressedMemory, 256) == VK_SUCCESS, "an addressable buffer was not bound");
+    destroy(device, addressed, nullptr);
+    destroy(device, sharing, nullptr);
+    release(device, addressedMemory, nullptr);
+    Expect(events == std::vector<std::string>{"buffer 66 on 288"} && DeferredObjects(device) == 2, "an addressable buffer or its memory was destroyed at once, or a plain buffer beside it waited");
+    DestroyDeferredAtIdle(context, std::chrono::steady_clock::now() + std::chrono::seconds(1));
+    Expect(events == std::vector<std::string>{"buffer 66 on 288", "idle 2304", "buffer 65 on 288", "memory 81 on 288"}, "an addressable buffer and its memory were not destroyed after a queue wait");
+    events.clear();
+    const VkBufferUsageFlags2CreateInfoKHR usage{VK_STRUCTURE_TYPE_BUFFER_USAGE_FLAGS_2_CREATE_INFO_KHR, nullptr, VK_BUFFER_USAGE_2_SHADER_DEVICE_ADDRESS_BIT_KHR};
+    const auto extended = create(0x43, 0, &usage);
+    const auto extendedMemory = allocate(0x52);
+    const VkBindBufferMemoryInfo binding{VK_STRUCTURE_TYPE_BIND_BUFFER_MEMORY_INFO, nullptr, extended, extendedMemory, 0};
+    Expect(bind2(device, 1, &binding) == VK_SUCCESS, "a buffer was not bound through vkBindBufferMemory2");
+    destroy(device, extended, nullptr);
+    release(device, extendedMemory, nullptr);
+    Expect(events.empty() && DeferredObjects(device) == 2, "a buffer with its usage in the extended flags was taken for a plain one");
+    release(device, allocate(0x53), nullptr);
+    Expect(events == std::vector<std::string>{"memory 83 on 288"} && DeferredObjects(device) == 2, "memory without a buffer waited for an idle queue");
     DestroyDeferredObjects(device);
 }
 
@@ -252,6 +333,7 @@ int main(int argc, char** argv) {
         }
         DeferredUntilTheQueueIsIdle();
         OtherDevicesDestroyAtOnce();
+        OnlyAddressableObjectsWait();
         ALaterDeviceUsesItsOwnResolver();
     } catch (const std::exception& error) {
         std::fprintf(stderr, "FAIL: %s\n", error.what());
