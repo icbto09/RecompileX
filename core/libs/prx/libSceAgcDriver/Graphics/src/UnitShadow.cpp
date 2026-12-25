@@ -1,4 +1,5 @@
 #include "prx/libSceAgcDriver/Graphics/include/MemoryAccounting.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/MemoryBudget.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/UnitShadow.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/SlimMutex.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/GuestBufferMemory.hpp"
@@ -556,7 +557,8 @@ std::uint64_t UnitShadowBudget(const VkPhysicalDeviceMemoryProperties& memory, c
 }
 
 bool UnitShadowEnabled() {
-    static const bool enabled = std::getenv("APS5_NO_UNIT_SHADOW") == nullptr && GuestMemory::WriteWatched();
+    static const bool wanted = !ProcessMemoryLimited() || std::getenv("APS5_UNIT_SHADOW_MIB") != nullptr;
+    static const bool enabled = wanted && std::getenv("APS5_NO_UNIT_SHADOW") == nullptr && GuestMemory::WriteWatched();
     return enabled;
 }
 
