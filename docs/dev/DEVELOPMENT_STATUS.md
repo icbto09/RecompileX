@@ -168,6 +168,34 @@ and samples the game without pause. Its signature check is tested against a sign
 a changed and an unsigned library. Its phone-only code ran on Linux against
 stand-ins for the Apple functions, and has not run on a phone.
 
+**One lane per invocation more than halves PRAGMATA's GPU time (December 24, 2026, user log of version 18).**
+The user ran version 18 of the tweak with the libraries of Release 3. The phone passed the
+check of its thread groups (16,384 threads, none wrong). The run ended at the same mesh
+shader stop, about 110 seconds after the heavy scenes began.
+
+- *GPU.* In scenes with the same passes per frame, the GPU worked 72 to 87 ms per frame
+  instead of about 177 ms. The menus ran at 60 frames per second instead of about 37.
+  About ten compute programs keep two lanes, because a branch that differs between
+  threads surrounds a barrier.
+- *Frame time.* A frame took 150 to 170 ms instead of 207 ms. Now the GPU idles for about
+  half of it, so waits and processor work are the limit.
+- *Processor clock.* The driver translated all shaders again for the new form, which kept
+  four cores busy for 95 seconds in the menus. The fast cores then fell from 4.3 to 1.5 GHz,
+  most likely from heat. The next start reads the shaders from the cache.
+- *Memory check of prepared dispatches.* On the asynchronous queue, the check that a
+  prepared dispatch still matches guest memory took 8 to 9 ms per dispatch, about 45 ms
+  per frame, and the main queue waited for it. It made one system call for each of the
+  captured pieces, thousands per dispatch. The other checks already read whole pages.
+- *DCC keys.* The recording thread still waited about 55 ms per frame for a writer of DCC
+  keys whose value is not known.
+- `APS5_PROVEN_OVERWRITE` made no measurable difference over ten changes and stays off.
+- The app used 7,427 MB at the end, with 764 MB left.
+
+Prepared in the source, not built: both checks now share
+[`CompareCapturedRun`](../../core/libs/prx/libSceAgcDriver/Execution/src/Driver/Memory/CapturedRun.cpp),
+which reads each page once (16 KiB on Apple devices). The `[keywaits]` profile lines also
+print the code of each unknown writer, up to 128 words, so its value can be recognized.
+
 **First player build on the Mac stops at a typing error (December 24, 2026, user screenshot).**
 MoltenVK with mesh shaders and FFmpeg built. The libraries stopped at step 3,281 of 5,719:
 `VideoOutDriver.cpp` read `SDL_DisplayEvent::data`, which is named `data1`. The line dates
