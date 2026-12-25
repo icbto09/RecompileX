@@ -100,12 +100,12 @@ reset or discard unique commits or edits to recover repository access.
 
 ## Current tasks — PRAGMATA runtime (P0); Preview 4 suspended
 
-- **P0 — Player build with the refused pipeline fix on the Mac.** With the user's approval,
-  run `bash "$HOME/recompilex-build.sh" player` and install the IPA. MoltenVK is unchanged.
-- **P0 — PRAGMATA: pass the first large pixel shader of the mesh scene.** The next log must
-  show `[pipeline] … released … trying again` and then either a built pipeline or
-  `giving up`. After `giving up`, the next start must show `the title waited … ms` and no
-  refusal of the same modules. If Metal refuses it even then, make the shader smaller.
+- **P0 — Player build with the idle memory release on the Mac.** With the user's approval,
+  run `bash "$HOME/recompilex-build.sh" player` and install the IPA with tweak version 20.
+- **P0 — PRAGMATA: stay below the memory limit in the scene after the large pixel shader.**
+  That shader is now built before the title starts. Read `[memory-trim]`, `memory map` and
+  `[storage-images]` in the next log: explain the 1.4 GiB that are not device memory, then
+  reduce the largest part.
 - **PRAGMATA: more mesh scenes.** A title's LDS and the staging of vertex values must fit in
   32 KiB together. If Metal refuses a pipeline for that, the `[pipeline]` line names the
   sizes: put the LDS in a buffer, as `DeviceMemoryLdsBytes` does for compute.
@@ -119,13 +119,13 @@ reset or discard unique commits or edits to recover repository access.
   images and guest memory (per frame 124 MB in, 134 MB out and 95 MB shadow, 11 ms). Most
   copies in are for a `shadow` reason and most copies out for a `storage refresh`: two
   images over the same memory take turns, so each store of one is written back, tiled and
-  read again for the other. Copy from image to image where both have the same layout. The
+  read again for the other. `[storage-pairs]` names them. Copy from image to image, or share
+  one image, where the layouts allow it. The
   draws take 11 to 14 ms. The game draws its output at 3840x2160 although the library
   reports a 1080p screen.
 - **P0 — PRAGMATA: memory.** 7.5 GB in the heavy scene: 3.7 GB are the title's own memory,
   1.85 GB storage images (none was evicted, so the scene uses them all) and 0.5 GB idle
-  buffers. The app stays below its limit, but only 0.2 to 0.6 GB are left for the rest of
-  the phone, Metal's compiler included.
+  buffers. Only 0.2 to 0.6 GB are left for the rest of the phone, Metal's compiler included.
 - **P0 — Large shaders in the player, for every title.** Until now only the tweak
   handles them. When Apple's compiler ends, compile for size (MoltenVK has no option for
   it, so the Metal call must be replaced as the tweak does). A refused pipeline is now

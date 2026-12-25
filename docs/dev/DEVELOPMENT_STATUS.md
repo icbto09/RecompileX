@@ -191,6 +191,29 @@ and samples the game without pause. Its signature check is tested against a sign
 a changed and an unsigned library. Its phone-only code ran on Linux against
 stand-ins for the Apple functions, and has not run on a phone.
 
+**PRAGMATA ended without a message near the memory limit (December 24, 2026, 21:22, user log of player `0eafecda`).**
+The user reports this as about the tenth run. The pipeline journal grew from 79 to 200
+pipelines in those runs. The replay built all of them in 162 ms before the title went on, none
+was refused, and the large pixel shader that ended the earlier runs is among them.
+
+- *How it ended.* After about 72 seconds the log stops in the middle of a scene change, without
+  a signal, an exit or a driver error. The last sample shows 7,387 MB in use and 804 MB left.
+  The title then mapped 261 MiB more and prepared 11 new shaders. This fits iOS ending the app
+  at its memory limit, but no system report confirms it.
+- *What holds the memory.* 3,430 MiB are the title's own memory, 1,767 MiB storage images,
+  362 MiB idle buffers and about 300 MiB other device memory. About 1.4 GiB are not device
+  memory and are unexplained. They grew from about 1.0 GiB in a minute. The dispatch cache is
+  about 223 MiB of them.
+- *Fix.* On iOS the driver now keeps 768 instead of 384 MiB free, limits the dispatch cache to
+  64 MiB, and below 2.5 GiB releases images unused for 120 presents, buffers unused for 2
+  seconds and unused heap pages. Buffers and dispatch cache alone are about 450 MiB in this log.
+- *Evidence.* New tests cover the image and buffer release (used, noted, pending and idle ones)
+  and the memory threshold. The heap release is an Apple function and has not run anywhere yet.
+- *Next.* Version 20 of the tweak writes a breakdown of the app's memory by kind, the highest
+  use so far, and one line per second when little is left. The driver lists its storage images
+  by kind (`[storage-images]`) and the images that force each other to be copied
+  (`[storage-pairs]`).
+
 **Metal's compiler ended on a large pixel shader (December 24, 2026, 20:36, user log of player `79670fd6`).**
 The player with the MoltenVK change opened, reused its stored shaders and drew two mesh
 draws. The heavy scene ran at 12 to 13 frames per second, the user saw up to 16, and no
