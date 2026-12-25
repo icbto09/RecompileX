@@ -191,6 +191,33 @@ and samples the game without pause. Its signature check is tested against a sign
 a changed and an unsigned library. Its phone-only code ran on Linux against
 stand-ins for the Apple functions, and has not run on a phone.
 
+**Metal's compiler ended on a large pixel shader (December 24, 2026, 20:36, user log of player `79670fd6`).**
+The player with the MoltenVK change opened, reused its stored shaders and drew two mesh
+draws. The heavy scene ran at 12 to 13 frames per second, the user saw up to 16, and no
+`[keywaits]` line is left. The run stopped after about 90 seconds:
+`Render pipeline compile failed … XPC_ERROR_CONNECTION_INTERRUPTED`.
+
+- *Cause.* The pixel shader has 194,277 SPIR-V words. Metal compiles in a process of its own,
+  which ended after 11 seconds. The app was not out of memory (7,470 MB in use, 721 MB left),
+  but the phone had only about 0.2 to 0.6 GB for everything else. A large shader that failed
+  in the game before compiled in 7 seconds in a test before the title started. That the
+  compiler ran out of memory fits this, but no system report confirms it.
+- *Why trying again failed.* The two repeats of the tweak came 2 seconds apart and failed at
+  once, which fits a pause iOS makes before it starts an ended process again.
+- *Fix.* The driver now releases idle images and buffers, before a large pipeline when little
+  memory is left and after a refusal, waits 12 seconds and tries twice more. It first records
+  the refused pipeline in the pipeline journal. On iOS the journal is now built before the
+  title gets the device, when the app uses about 0.5 GB (0.46 seconds for 79 pipelines
+  in this log), and pipelines refused there are built again one at a time.
+- *Evidence.* `agc_driver_pipeline_journal_refused` refuses pipelines on purpose, for draws and
+  dispatches: retries off, success at a later try, refusal at every try, replay at the next
+  start, refusal during the replay. Not tested on a phone. Whether the released memory is
+  enough within the same run is open. The next start does not depend on it.
+- *Next limit for speed.* See the speed task in [the task list](DEVELOPMENT_TASKS.md).
+
+Version 19 of the diagnostic tweak leaves refused pipelines to the player and no longer
+switches `APS5_PROVEN_OVERWRITE` on and off, which showed no clear gain.
+
 **First mesh draw refused for its shared memory (December 24, 2026, 19:50, user log of player `59d9ef08`).**
 The new player ran for about 220 seconds with MoltenVK 1.4.3 and mesh shaders. Metal
 refused the first mesh pipeline, which ended the run in the scene that needs it:

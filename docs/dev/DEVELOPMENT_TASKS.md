@@ -100,31 +100,36 @@ reset or discard unique commits or edits to recover repository access.
 
 ## Current tasks — PRAGMATA runtime (P0); Preview 4 suspended
 
-- **P0 — Player build with the mesh memory fix on the Mac.** With the user's approval, run
-  `bash "$HOME/recompilex-build.sh" player` and install the IPA. MoltenVK is rebuilt once.
-- **P0 — PRAGMATA: pass the first mesh scene.** Mesh outputs no longer use shared memory.
-  The title's LDS and the staging of vertex values must still fit in 32 KiB together. If
-  Metal refuses a pipeline for that, the `[pipeline]` line names the sizes: put the LDS in
-  a buffer, as `DeviceMemoryLdsBytes` does for compute.
+- **P0 — Player build with the refused pipeline fix on the Mac.** With the user's approval,
+  run `bash "$HOME/recompilex-build.sh" player` and install the IPA. MoltenVK is unchanged.
+- **P0 — PRAGMATA: pass the first large pixel shader of the mesh scene.** The next log must
+  show `[pipeline] … released … trying again` and then either a built pipeline or
+  `giving up`. After `giving up`, the next start must show `the title waited … ms` and no
+  refusal of the same modules. If Metal refuses it even then, make the shader smaller.
+- **PRAGMATA: more mesh scenes.** A title's LDS and the staging of vertex values must fit in
+  32 KiB together. If Metal refuses a pipeline for that, the `[pipeline]` line names the
+  sizes: put the LDS in a buffer, as `DeviceMemoryLdsBytes` does for compute.
 - **With the next change to the recompiler's sources:** report a larger
   `maxMeshOutputMemorySize` in the MoltenVK build. It is still 32,760 bytes, which is no
   longer a real limit, and barycentric emulation on the mesh path throws above it. The
   limit is part of the shader cache key, so changing it alone discards the user's cache.
-- **P0 — PRAGMATA: speed.** Lighter compute programs brought the GPU to about 80 ms per
-  frame on a cool phone and 140 ms on a hot one. The driver now knows the DCC keys that the
-  fill program of `MatchTableValueFill` stores: check that its `[keywaits]` time is gone.
-  Next are the four costliest programs (15 to 22 ms together before the phone gets hot),
-  the copies between images and guest memory (about 330 MB, 12 to 21 ms per frame) and the
-  draws (11 to 27 ms). The game draws its output at 3840x2160 although the library reports
-  a 1080p screen.
-- **P0 — PRAGMATA: memory.** `APS5_TRACE_MEMORY_BUDGET` in version 17 lists what the
-  driver holds. Check whether the new budget keeps the app below its limit.
+- **P0 — PRAGMATA: speed.** The heavy scene runs at 12 to 16 frames per second and the GPU
+  is busy for 53 to 57 ms of each frame. The waits for DCC keys are gone. Next: the program
+  that takes 16 to 23 ms alone (`0x7507d39100` in the 20:36 run), then the copies between
+  images and guest memory (per frame 124 MB in, 134 MB out and 95 MB shadow, 11 ms). Most
+  copies in are for a `shadow` reason and most copies out for a `storage refresh`: two
+  images over the same memory take turns, so each store of one is written back, tiled and
+  read again for the other. Copy from image to image where both have the same layout. The
+  draws take 11 to 14 ms. The game draws its output at 3840x2160 although the library
+  reports a 1080p screen.
+- **P0 — PRAGMATA: memory.** 7.5 GB in the heavy scene: 3.7 GB are the title's own memory,
+  1.85 GB storage images (none was evicted, so the scene uses them all) and 0.5 GB idle
+  buffers. The app stays below its limit, but only 0.2 to 0.6 GB are left for the rest of
+  the phone, Metal's compiler included.
 - **P0 — Large shaders in the player, for every title.** Until now only the tweak
   handles them. When Apple's compiler ends, compile for size (MoltenVK has no option for
-  it, so the Metal call must be replaced as the tweak does). Write a pipeline whose
-  build fails to the pipeline journal, and build it at the next start before the title
-  fills the memory (`CachedPipeline` records only pipelines that were built). Make such
-  shaders smaller: share repeated code with `SpirvOutline`, split functions that are too
+  it, so the Metal call must be replaced as the tweak does). A refused pipeline is now
+  tried again and built before the title at the next start. Make such shaders smaller: share repeated code with `SpirvOutline`, split functions that are too
   large, and make MoltenVK keep `DontInline` functions, which SPIRV-Cross does not.
 - **Later hurdles for PRAGMATA:** no multisampled storage images, and `v_permlanex16_b32` beyond the host
   subgroup. If area 0 runs out again, take space from areas 1 and 2.
