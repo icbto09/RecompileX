@@ -4,6 +4,7 @@
 #include "WaveGroups.hpp"
 #include "Inventory.hpp"
 #include "HeapPlaces.hpp"
+#include "EmptyMemory.hpp"
 #include "MemoryMap.hpp"
 #include "MixerWatch.hpp"
 #include "ShaderCompile.hpp"
@@ -1301,6 +1302,23 @@ struct MapHost {
     }
 };
 
+struct EmptyHost {
+    using Line = ::Line;
+    static uint64_t Now() { return ::Now(); }
+    static bool Region(uint64_t address, stop_report::MemoryRegion& region) { return MapHost::Region(address, region); }
+
+    static bool Present(uint64_t address, size_t pages, unsigned char* states) {
+        if (mincore(reinterpret_cast<const void*>(address), pages * PageBytes, reinterpret_cast<char*>(states)) != 0) return false;
+        for (size_t page = 0; page < pages; ++page) states[page] &= 1;
+        return true;
+    }
+
+    static bool Copy(uint64_t address, void* target, uint64_t bytes) {
+        uintptr_t copied = 0;
+        return vm_read_overwrite(mach_task_self_, address, bytes, reinterpret_cast<uintptr_t>(target), &copied) == 0 && copied == bytes;
+    }
+};
+
 struct TimeHost {
     using Line = ::Line;
 
@@ -1600,6 +1618,7 @@ void* Watch(void*) {
         }
         if (seconds >= nextMap) {
             stop_report::MemoryMap<MapHost>::Write();
+            stop_report::EmptyMemory<EmptyHost>::Write();
             stop_report::HeapPlaces<HeapHost>::Write();
             nextMap = seconds + 30;
         }
@@ -1917,7 +1936,7 @@ void Prepare() {
     constexpr const char* Kernel = "EnterGuestMainStack_nid_no_patch";
     constexpr const char* Runtime = "LibcRunEndFlush_nid_no_patch";
     Line line;
-    line.Text(" version 22");
+    line.Text(" version 23");
     line.Write();
     WatchHeap();
     Redirect(Kernel, "_pthread_create", reinterpret_cast<const void*>(CreateThread));

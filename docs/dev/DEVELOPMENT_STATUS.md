@@ -191,6 +191,31 @@ and samples the game without pause. Its signature check is tested against a sign
 a changed and an unsigned library. Its phone-only code ran on Linux against
 stand-ins for the Apple functions, and has not run on a phone.
 
+**Faster and further, still ended by the memory limit (December 25, 2026, 10:46, user log of player `d6b5cd01`).**
+The run ended after about 124 seconds with 53 to 122 MB left and no error in the log. It got further
+than any run before, because the title loads faster: 120 to 129 pictures in ten seconds instead of
+72 to 87, and 53 to 57 ms of GPU work per picture instead of 75.
+
+- *Memory.* The changes of the last build worked: the sampled heap is 1,149 instead of 1,470 MB and
+  most freed buffers go at once. The title's own memory grew from 4.0 to 4.2 GiB meanwhile.
+- *Idle buffers.* The driver held 279 MiB of unused device buffers, but its pool reports only 64 to
+  98. Each depth and each multisampled surface made a pool of its own, with a limit of 128 MiB each,
+  that nothing trimmed. They now share the device's pool. Copies of depth planes that were not
+  sampled for a while are released when memory is short.
+- *Copies for nothing.* Before dispatches that replace a whole image, the driver stored about 38 GB
+  of old content in this run. The switch that skips this ignored images with DCC and memory with a
+  depth surface in it, which covers all of PRAGMATA's cases. It now handles both, and the player
+  turns it on. Without the store the new image also needs no upload.
+- *Waiting.* The thread that records draws waited 2.8 to 4.8 of ten seconds for the GPU before
+  such stores. For images without DCC the GPU already keeps the order by itself; images with
+  DCC now do the same when nothing pending touches their keys.
+- *Evidence.* `agc_driver_replaced_images_tests` runs 24 random sequences of stores and loads on four
+  surfaces that share memory, with and without the switch, and compares memory and every load. The
+  stored shaders stay valid. Not built for iOS yet, and the gain on the phone is not measured.
+- *Open question.* All of the title's memory is resident, also one block of 768 MiB from which only
+  part may be in use: Metal keeps every page of an imported range resident. Tweak version 23 counts
+  the pages that hold nothing, in blocks of 16 KiB to 16 MiB.
+
 **Memory ends the run in the second loading screen (December 25, 2026, 09:39, user log of player `842b0589`).**
 The vertex formats work: the run passed the point where the last two ended and lasted about 162
 seconds, 40 more than before. The log then stops without an error. The last sample shows 8,079 MB

@@ -15,6 +15,8 @@ cxx=${CXX:-clang++-18}
 "$work/time"
 "$cxx" -std=c++20 -O1 -Wall -Wextra -Werror -o "$work/map" "$source_dir/MemoryMapTest.cpp"
 "$work/map"
+"$cxx" -std=c++20 -O1 -Wall -Wextra -Werror -o "$work/empty" "$source_dir/EmptyMemoryTest.cpp"
+"$work/empty"
 "$cxx" -std=c++20 -O2 -Wall -Wextra -Werror -pthread -o "$work/heap" "$source_dir/HeapPlacesTest.cpp"
 "$work/heap"
 "$cxx" -std=c++20 -O1 -Wall -Wextra -Werror -pthread -o "$work/calls" "$source_dir/DriverCallsTest.cpp"

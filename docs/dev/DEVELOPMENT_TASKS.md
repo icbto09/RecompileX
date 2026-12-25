@@ -100,14 +100,17 @@ reset or discard unique commits or edits to recover repository access.
 
 ## Current tasks — PRAGMATA runtime (P0); Preview 4 suspended
 
-- **P0 — Player build with less memory on the Mac.** With the user's approval, run
-  `bash "$HOME/recompilex-build.sh" player` and install the IPA together with tweak version 22.
-- **P0 — PRAGMATA: read the next log.** Compare memory with the run of player `842b0589`, and
-  check the reloads in `resource plans` (many per second mean the limit is too small), the
-  `[destroy]` line and the uses named in `[storage-pairs]`.
-- **PRAGMATA: skip copies of replaced images.** `APS5_PROVEN_OVERWRITE` drops the old content of
-  shared memory when a dispatch replaces an image, but covers neither draws nor images with DCC,
-  and it does not skip reading the new image in. Decide from the uses in the next log.
+- **P0 — Player build with fewer copies on the Mac.** With the user's approval, run
+  `bash "$HOME/recompilex-build.sh" player` and install the IPA together with tweak version 23.
+- **P0 — PRAGMATA: read the next log.** Compare memory, speed and the wait of `draw-commit` with the
+  run of player `d6b5cd01`. Check the uses in `[storage-pairs]`, the `[depth-memory]` line and the
+  tweak's `title memory` lines. Watch for wrong pictures: skipped stores would show as such.
+- **PRAGMATA: import only used memory.** Address-based shaders import every range the title maps,
+  and Metal then keeps all of it resident. If the `title memory` lines show large empty blocks,
+  leave those out of the import until the title or the GPU writes to them.
+- **PRAGMATA: the remaining copies.** Draws with a depth surface force about 24 GB of stores per
+  run and dispatches without a proof 30 GB (`0x751157d400`, `0x766ad96800`, `0x766adaa100`). A better
+  proof changes the recompiler's sources, so do it with the next batch.
 - **P1 — Refusals that time cannot cure.** A pipeline Metal refuses for its size is still tried
   three times with 12-second pauses, at the draw and before every start. MoltenVK returns the
   same result code as for a compiler process that iOS ended, so tell them apart first.
