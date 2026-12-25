@@ -932,6 +932,71 @@ KeyWaitTotals& KeyWaits() {
     return totals;
 }
 
+struct KeyWriterWait {
+    Recorder::WriteSource writer;
+    std::uint64_t writeBegin = 0;
+    std::uint64_t writeBytes = 0;
+    std::uint64_t keys = 0;
+    std::uint64_t keyBytes = 0;
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    std::uint32_t format = 0;
+    std::uint64_t count = 0;
+    double ms = 0;
+};
+
+class KeyWriterWaits {
+public:
+    KeyWriterWait Describe(const Recorder& recorder, const GuestTextureResource& resource, std::size_t count) const {
+        KeyWriterWait wait{};
+        std::uint64_t newest = 0;
+        for (const auto& write : recorder.PendingWritesOver(resource.dccAddress, count)) {
+            if (write.value >= 0 || write.word >= 0 || write.note < newest) continue;
+            newest = write.note;
+            wait.writer = write.source;
+            wait.writeBegin = write.begin;
+            wait.writeBytes = write.end - write.begin;
+        }
+        wait.keys = resource.dccAddress;
+        wait.keyBytes = count;
+        wait.width = resource.width;
+        wait.height = resource.height;
+        wait.format = resource.format;
+        return wait;
+    }
+
+    void Add(KeyWriterWait wait, double ms) {
+        std::lock_guard lock(mutex);
+        const auto same = std::find_if(waits.begin(), waits.end(), [&](const KeyWriterWait& known) { return known.writer.program == wait.writer.program && known.writer.queue == wait.writer.queue && known.keys == wait.keys && known.writeBegin == wait.writeBegin; });
+        auto& kept = same != waits.end() ? *same : waits.size() < MostWriters ? waits.emplace_back(wait) : others;
+        ++kept.count;
+        kept.ms += ms;
+        const auto now = std::chrono::steady_clock::now();
+        if (now - reported < std::chrono::seconds(10)) return;
+        reported = now;
+        std::sort(waits.begin(), waits.end(), [](const KeyWriterWait& left, const KeyWriterWait& right) { return left.ms > right.ms; });
+        std::string report = "[keywaits] (10 s) waits for a writer of DCC keys whose value is not known, by writer:";
+        char text[320];
+        for (std::size_t index = 0; index < waits.size() && index < MostReported; ++index) {
+            const auto& each = waits[index];
+            std::snprintf(text, sizeof(text), " [%s 0x%llx queue 0x%x: %llu/%.0f ms, writes 0x%llx+0x%llx over keys 0x%llx+0x%llx of %ux%u format %u]", each.writer.indirect ? "indirect" : "direct", static_cast<unsigned long long>(each.writer.program), each.writer.queue, static_cast<unsigned long long>(each.count), each.ms, static_cast<unsigned long long>(each.writeBegin), static_cast<unsigned long long>(each.writeBytes), static_cast<unsigned long long>(each.keys), static_cast<unsigned long long>(each.keyBytes), each.width, each.height, each.format);
+            report += text;
+        }
+        std::snprintf(text, sizeof(text), "; others %llu/%.0f ms", static_cast<unsigned long long>(others.count), others.ms);
+        AgcDriver::ProfilePrint_nid_no_patch("%s%s\n", report.c_str(), text);
+        waits.clear();
+        others = {};
+    }
+
+private:
+    static constexpr std::size_t MostWriters = 64;
+    static constexpr std::size_t MostReported = 8;
+    AgcDriver::Mutex mutex;
+    std::vector<KeyWriterWait> waits;
+    KeyWriterWait others{};
+    std::chrono::steady_clock::time_point reported = std::chrono::steady_clock::now();
+};
+
 }
 
 DccKeyWaitCounts KeyWaitCounts() {
@@ -974,7 +1039,15 @@ std::optional<DccKeys> WaitForKeyWriters(const GuestTextureResource& resource, s
     }
     waits.synced.fetch_add(1, std::memory_order_relaxed);
     Recorder::CountSync(2);
+    if (!ScanProfileEnabled()) {
+        recorder->SyncThrough(metaAddress, count);
+        return std::nullopt;
+    }
+    static KeyWriterWaits writers;
+    const auto wait = writers.Describe(*recorder, resource, count);
+    const auto start = std::chrono::steady_clock::now();
     recorder->SyncThrough(metaAddress, count);
+    writers.Add(wait, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
     return std::nullopt;
 }
 

@@ -4871,7 +4871,8 @@ bool VulkanDevice::PresentDisplayBuffer(const DisplayBuffer& buffer, const Displ
     if (buffer.dccAddress != 0 && buffer.tilingMode == 0) {
         static const bool profile = std::getenv("APS5_PROFILE_DRAW") != nullptr;
         const auto before = profile ? Graphics::Recorder::ThreadWaitedMs() : 0.0;
-        state->recorder->SyncThrough(buffer.dccAddress, DisplayBufferKeyBytes(buffer), true);
+        const auto keyBytes = DisplayBufferKeyBytes(buffer);
+        if (Graphics::DccKeyWriterNeedsSync(buffer.dccAddress, keyBytes)) state->recorder->SyncThrough(buffer.dccAddress, keyBytes, true);
         if (const auto waited = profile ? Graphics::Recorder::ThreadWaitedMs() - before : 0.0; waited > 0.0) {
             ++presentCounters.keyWriterWaits;
             presentCounters.keyWriterWaitMs += waited;

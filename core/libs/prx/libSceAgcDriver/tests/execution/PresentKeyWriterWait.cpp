@@ -3,6 +3,7 @@
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/DccMetadata.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
 #include "prx/libc/include/GuestAllocations.hpp"
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
@@ -162,6 +163,23 @@ void RunPendingWriter(AgcDriver::VulkanDevice& device, const Scenario& scenario)
     Require(scenario.keys[0] == Uncompressed && scenario.keys[CopiedKeys - 1] == Uncompressed, "the present read the display keys before their writer landed");
 }
 
+void RunKnownWriter(AgcDriver::VulkanDevice& device, const Scenario& scenario) {
+    Reset(scenario);
+    std::memset(scenario.keys, Cleared, scenario.keyBytes);
+    const std::array<std::uint32_t, 4> pattern{0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu};
+    std::lock_guard gpu(AgcDriver::GuestMemory::GpuMutex());
+    Require(device.FillBuffer(AddressOf(scenario.keys), scenario.keyBytes, pattern), "present key writer wait: the display keys cannot be filled on the GPU");
+    auto* const recorder = AgcDriver::Graphics::Recorder::Active();
+    Require(recorder != nullptr && recorder->PendingWriteOverlaps(scenario.buffer.dccAddress, scenario.keyBytes), "a recorded fill of the display keys is not pending");
+    const auto holds = AgcDriver::GuestMemory::GpuHoldSerial();
+    const auto failure = PresentFailure(device, scenario.buffer);
+    const auto acquired = AgcDriver::GuestMemory::GpuHoldSerial() - holds;
+    Require(failure == NoSwapchain, "a present behind a fill of the display keys stopped before the swapchain: " + failure);
+    Require(acquired == 0, "the presenter waited for a fill of the display keys although its value is known");
+    device.WaitIdle();
+    Require(scenario.keys[0] == Uncompressed && scenario.keys[scenario.keyBytes - 1] == Uncompressed, "the fill of the display keys did not land");
+}
+
 void RunNoWriter(AgcDriver::VulkanDevice& device, const Scenario& scenario) {
     std::memset(scenario.keys, Uncompressed, scenario.keyBytes);
     AgcDriver::GuestMemory::BumpCollectEpoch();
@@ -192,6 +210,7 @@ int main() {
             return VulkanTestSkipped;
         }
         RunPendingWriter(*device, scenario);
+        RunKnownWriter(*device, scenario);
         RunNoWriter(*device, scenario);
         std::puts("present key writer wait tests passed");
         return 0;
