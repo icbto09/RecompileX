@@ -74,6 +74,7 @@ void renewBacking(std::uintptr_t address, std::size_t bytes, std::vector<std::pa
         if (it->first + it->second->bytes <= address) continue;
         auto renewed = *it->second;
         renewed.backingSerial = freshBacking();
+        renewed.use = Use::Unsettled;
         extents.emplace_back(it->first, it->first + it->second->bytes);
         it->second = std::make_shared<const Range>(renewed);
     }
@@ -884,6 +885,7 @@ RangePatch replaceRange(const void* pointer, std::size_t bytes, bool remove, boo
             updated.gpuWritable = gpuWritable;
             updated.backingSerial = freshBacking();
             updated.mappingSerial = updated.backingSerial;
+            updated.use = Use::Unsettled;
             insert(std::max<std::uint64_t>(base, address), std::min<std::uint64_t>(finish, end), updated);
         }
         insert(std::min<std::uint64_t>(finish, end), finish, range);
@@ -1007,7 +1009,7 @@ Lease GuestAllocationsAcquireMapped_nid_no_patch(const Mapped& mapped) {
     std::sort(targets.begin(), targets.end(), [](const auto& a, const auto& b) { return a->first < b->first; });
     auto ranges = std::make_shared<Lease::Ranges>();
     const auto continues = [](const Range& before, const Range& after) {
-        return before.address + before.bytes == after.address && before.readable == after.readable && before.writable == after.writable && before.gpu == after.gpu && before.HostWritable() == after.HostWritable();
+        return before.address + before.bytes == after.address && before.readable == after.readable && before.writable == after.writable && before.gpu == after.gpu && before.HostWritable() == after.HostWritable() && (before.use == Use::Unused) == (after.use == Use::Unused);
     };
     for (const auto target : targets) {
         if (!ranges->empty() && target->first < ranges->back()->address + ranges->back()->bytes) continue;
@@ -1068,6 +1070,61 @@ void GuestAllocationsLookupEach_nid_postfix(const std::uintptr_t* addresses, std
 std::shared_ptr<const Range> GuestAllocationsLookup_nid_postfix(std::uintptr_t address, bool next) {
     std::lock_guard lock(registry().mutex);
     return lookupLocked(address, next);
+}
+
+void GuestAllocationsUseEntries_nid_no_patch(std::vector<UseEntry>& entries, std::uint64_t& current, std::uint64_t& mapped) {
+    entries.clear();
+    std::lock_guard lock(registry().mutex);
+    current = generation.load(std::memory_order_acquire);
+    mapped = mapGeneration.load(std::memory_order_acquire);
+    entries.reserve(registry().ranges.size());
+    for (const auto& [address, range] : registry().ranges) {
+        if (range->bytes == 0 || !range->HostReadable()) continue;
+        const std::uint32_t access = (range->readable ? 1u : 0u) | (range->writable ? 2u : 0u) | (range->gpu ? 4u : 0u) | (range->HostWritable() ? 8u : 0u);
+        entries.push_back({address, range->bytes, range->backingSerial, access, range->gpu, range->gpu && range->readable && range->writable && range->HostWritable() && range->releasable && !isRetiring(*range), range->use});
+    }
+}
+
+bool GuestAllocationsSetUse_nid_no_patch(const std::vector<UseSpan>& spans) {
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> extents;
+    std::lock_guard lock(registry().mutex);
+    auto& ranges = registry().ranges;
+    for (const auto& span : spans) {
+        for (auto cursor = span.begin; cursor < span.end;) {
+            auto found = ranges.upper_bound(cursor);
+            if (found != ranges.begin() && std::prev(found)->first + std::prev(found)->second->bytes > cursor) --found;
+            if (found == ranges.end() || found->first >= span.end) break;
+            const auto range = found->second;
+            const auto base = found->first;
+            const auto finish = base + range->bytes;
+            const auto from = std::max(cursor, base);
+            const auto to = std::min(span.end, finish);
+            cursor = std::max(finish, cursor + 1);
+            const bool settles = range->use == Use::Unsettled && span.serial != 0 && range->backingSerial == span.serial;
+            const bool changes = range->use == Use::Unused && (span.use == Use::Used || span.use == Use::Margin);
+            if (from >= to || (!settles && !changes)) continue;
+            std::map<std::uint64_t, std::shared_ptr<const Range>> pieces;
+            const auto piece = [&](std::uint64_t first, std::uint64_t last, Use use) {
+                if (first >= last) return;
+                auto part = *range;
+                part.address = first;
+                part.bytes = static_cast<std::size_t>(last - first);
+                part.use = use;
+                pieces.emplace(first, std::make_shared<const Range>(part));
+            };
+            piece(base, from, range->use);
+            piece(from, to, span.use);
+            piece(to, finish, range->use);
+            extents.emplace_back(base, finish);
+            ranges.erase(found);
+            ranges.merge(pieces);
+        }
+    }
+    if (extents.empty()) return false;
+    registry().readableLease.reset();
+    registry().allLease.reset();
+    logChanges(extents, true);
+    return true;
 }
 
 Lease GuestAllocationsAcquireAll_nid_postfix() {

@@ -1,4 +1,5 @@
 #include "prx/libc/include/GuestWriteWatch.hpp"
+#include "prx/libc/include/GuardedWriteRing.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -1282,13 +1283,36 @@ public:
         return true;
     }
 
+    bool Guard(std::uintptr_t begin, std::uintptr_t end, bool guarded) {
+        if (!_available) return false;
+        begin = pageStart(begin);
+        end = pageEnd(end);
+        if (end <= begin) return false;
+        const Lock lock(_lock);
+        if (guarded && !covers(begin, end)) return false;
+        forEachPage(begin, end, [&](std::uintptr_t, std::uint8_t& state) {
+            state = static_cast<std::uint8_t>(guarded ? state | Guarded : state & ~Guarded);
+        });
+        return true;
+    }
+
+    std::uint64_t GuardedWrites() const {
+        return _guardedWrites.Count();
+    }
+
+    bool TakeGuardedWrites(std::uint64_t& seen, std::uintptr_t* pages, std::size_t capacity, std::size_t* count) {
+        const Lock lock(_lock);
+        return _guardedWrites.Take(seen, pages, capacity, *count);
+    }
+
     void ProtectionChanged(std::uintptr_t begin, std::uintptr_t end, int protection) {
         if (!_available || end <= begin) return;
         begin = pageStart(begin);
         end = pageEnd(end);
         if (end <= begin) return;
         withoutTraps(begin, end, false, [&] {
-            forEachPage(begin, end, [&](std::uintptr_t, std::uint8_t& state) {
+            forEachPage(begin, end, [&](std::uintptr_t page, std::uint8_t& state) {
+                noteGuarded(page, state);
                 state = static_cast<std::uint8_t>(Written | (state & Fresh) | (protection & ProtectionMask));
             });
         });
@@ -1301,7 +1325,8 @@ public:
         return withoutTraps(first, last, true, [&] {
             if (::mprotect(reinterpret_cast<void*>(begin), end - begin, protection) != 0) return errno;
             if (first < last) {
-                forEachPage(first, last, [&](std::uintptr_t, std::uint8_t& state) {
+                forEachPage(first, last, [&](std::uintptr_t page, std::uint8_t& state) {
+                    noteGuarded(page, state);
                     state = static_cast<std::uint8_t>(Written | (state & Fresh) | (protection & ProtectionMask));
                 });
             }
@@ -1341,6 +1366,7 @@ public:
         _hostWrites.emplace_back(begin, end);
         forEachPage(begin, end, [&](std::uintptr_t page, std::uint8_t& state) {
             if ((state & Protected) != 0) ::mprotect(reinterpret_cast<void*>(page), _page, state & ProtectionMask);
+            noteGuarded(page, state);
             state = static_cast<std::uint8_t>((state & (ProtectionMask | Fresh)) | Written);
         });
     }
@@ -1446,6 +1472,7 @@ public:
 
 private:
     static constexpr std::uint8_t ProtectionMask = PROT_READ | PROT_WRITE | PROT_EXEC;
+    static constexpr std::uint8_t Guarded = 0x08;
     static constexpr std::uint8_t Written = 0x10;
     static constexpr std::uint8_t Protected = 0x20;
     static constexpr std::uint8_t Fresh = 0x40;
@@ -1595,7 +1622,10 @@ private:
                 while (count < limit && (pages[index + count] & (Protected | ReadTrapped)) == Protected && (pages[index + count] & ProtectionMask) == protection) ++count;
             }
             if (::mprotect(reinterpret_cast<void*>(page), count * _page, protection) != 0) return false;
-            for (std::size_t at = index; at < index + count; ++at) pages[at] = static_cast<std::uint8_t>((pages[at] & (ProtectionMask | Fresh)) | Written);
+            for (std::size_t at = index; at < index + count; ++at) {
+                noteGuarded(page + (at - index) * _page, pages[at]);
+                pages[at] = static_cast<std::uint8_t>((pages[at] & (ProtectionMask | Fresh)) | Written);
+            }
             return true;
         }
         if ((state & PROT_WRITE) == 0) return false;
@@ -1832,6 +1862,10 @@ private:
         });
     }
 
+    void noteGuarded(std::uintptr_t page, std::uint8_t state) {
+        if ((state & Guarded) != 0) _guardedWrites.Note(page);
+    }
+
     static int untrappedProtection(std::uint8_t state) {
         return (state & Protected) != 0 ? (state & ProtectionMask & ~PROT_WRITE) : (state & ProtectionMask);
     }
@@ -1928,6 +1962,7 @@ private:
     std::map<std::uintptr_t, Range> _ranges;
     std::vector<std::pair<std::uintptr_t, std::uintptr_t>> _hostWrites;
     std::vector<std::pair<std::uintptr_t, std::uintptr_t>> _ownStores;
+    GuardedWriteRing _guardedWrites;
     std::multimap<std::uintptr_t, std::uintptr_t> _traps;
     std::vector<Resolving> _resolving;
     std::vector<Resolving> _deferred;
@@ -2591,6 +2626,37 @@ int GuestWriteWatchProtection_nid_postfix(std::uintptr_t address, std::uintptr_t
     static_cast<void>(address);
     *runEnd = limit;
     return -1;
+#endif
+}
+
+bool GuestWriteWatchGuard_nid_no_patch(std::uintptr_t address, std::size_t bytes, bool guarded) {
+#if defined(__APPLE__)
+    return bytes != 0 && address + bytes > address && Watch::Get().Guard(address, address + bytes, guarded);
+#else
+    static_cast<void>(address);
+    static_cast<void>(bytes);
+    static_cast<void>(guarded);
+    return false;
+#endif
+}
+
+std::uint64_t GuestWriteWatchGuardedWrites_nid_no_patch() {
+#if defined(__APPLE__)
+    return Watch::Get().GuardedWrites();
+#else
+    return 0;
+#endif
+}
+
+bool GuestWriteWatchTakeGuardedWrites_nid_no_patch(std::uint64_t* seen, std::uintptr_t* pages, std::size_t capacity, std::size_t* count) {
+    *count = 0;
+#if defined(__APPLE__)
+    return Watch::Get().TakeGuardedWrites(*seen, pages, capacity, count);
+#else
+    static_cast<void>(seen);
+    static_cast<void>(pages);
+    static_cast<void>(capacity);
+    return false;
 #endif
 }
 

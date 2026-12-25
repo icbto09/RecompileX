@@ -1,5 +1,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/ShaderResources.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/UnusedMemory.hpp"
 #include "BindlessImageAbi.hpp"
+#include "Optimization/include/Optimization/ShaderStageInputInfo.hpp"
 #include <spirv/unified1/spirv.hpp>
 #include <algorithm>
 #include <chrono>
@@ -260,6 +262,21 @@ bool SpirvFaultReportOnly(std::span<const std::uint32_t> words, std::uint32_t se
     return reportOnly;
 }
 
+void ShaderResources::takeDescribedMemoryIntoUse(std::span<const CompiledShader> shaders) const {
+    ClassifyUnusedMemory();
+    for (const auto& shader : shaders) {
+        for (const auto& binding : shader.program->bindings) {
+            if (binding.role != ShaderRecompiler::DescriptorRole::GuestBuffers) continue;
+            for (std::size_t first = 0; first + 4u <= binding.guestDescriptor.size(); first += 4u) {
+                const auto words = std::span<const std::uint32_t>(binding.guestDescriptor).subspan(first, 4u);
+                const auto bytes = guestBufferBytes(words);
+                const ShaderRecompiler::ShaderBufferResource descriptor{{words[0], words[1], words[2], words[3]}};
+                if (bytes <= context.limits.maxStorageBufferRange) TakeMemoryIntoUse(descriptor.Base48(), bytes, "a described buffer");
+            }
+        }
+    }
+}
+
 void ShaderResources::prepareAddressBindings(std::span<const CompiledShader> shaders, std::span<const GuestMemorySnapshot> snapshots) {
     static const bool loopGuarded = std::getenv("APS5_LOOP_GUARD") != nullptr;
     for (const auto& shader : shaders) {
@@ -289,6 +306,7 @@ void ShaderResources::prepareAddressBindings(std::span<const CompiledShader> sha
     if (usesBda) {
         Require(context.bufferDeviceAddress, "buffer device address is not enabled");
         static const bool profile = std::getenv("APS5_PROFILE_DRAW") != nullptr;
+        if (UnusedMemoryActive()) takeDescribedMemoryIntoUse(shaders);
         guestMemory.AcquireRegistered();
         if (!bdaReadOnly) guestMemory.AllowAddressStores();
         const auto snapshotsStart = profile ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};

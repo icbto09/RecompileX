@@ -191,6 +191,30 @@ and samples the game without pause. Its signature check is tested against a sign
 a changed and an unsigned library. Its phone-only code ran on Linux against
 stand-ins for the Apple functions, and has not run on a phone.
 
+**Empty memory leaves the imports (December 25, 2026, 13:15, user log of player `d64530c9`).**
+The run lasted 150 seconds, the longest so far, and ended with 180 MB left after a peak of 8,213 MB.
+The log stops without an error.
+
+- *Finding.* Tweak 23 counted pages that hold only zeros: 1.5 to 2.0 GB of the 2.4 to 4.3 GB the
+  title maps, 1.3 GB of it in blocks of 4 MiB and 512 MB in one block of 768 MiB. All of it is
+  resident, because importing a range into Metal makes every page of it resident.
+- *Change.* The driver now looks for memory that nothing ever touched before it imports a range, and
+  leaves cells of 2 MiB out. Address-based shaders see one shared buffer of zeros there. Their stores
+  still arrive: they go to the store pages and are written to memory when the batch ends. A write by
+  the CPU, a buffer, an image or a label takes the cell into use. A border of 64 KiB between used and
+  unused memory stays imported, so that an access across it works.
+- *Also.* The copy of a depth plane sizes its staging buffer for the slices it really copies and gives
+  back large ones, which held 128 of its 257 MiB.
+- *Evidence.* `agc_driver_unused_memory_tests` compares random sequences of loads, stores, chained
+  dispatches, buffers and remaps with plain memory: 2,800 sequences pass, 600 of them without the
+  cache of address spaces. The other graphics tests give the same results
+  with the switch on and off, except `agc_driver_bda_store_heap_mirror_tests`, which counts the bytes
+  of a store path that untouched memory no longer takes.
+- *Limits.* How much of the empty memory was really never touched is not known: the title may have
+  zeroed some itself. The `[unused-memory]` line of the next log shows it, and names who took large
+  pieces into use. The part that catches CPU writes on iOS is only checked for syntax here.
+  The stored shaders stay valid.
+
 **Faster and further, still ended by the memory limit (December 25, 2026, 10:46, user log of player `d6b5cd01`).**
 The run ended after about 124 seconds with 53 to 122 MB left and no error in the log. It got further
 than any run before, because the title loads faster: 120 to 129 pictures in ten seconds instead of

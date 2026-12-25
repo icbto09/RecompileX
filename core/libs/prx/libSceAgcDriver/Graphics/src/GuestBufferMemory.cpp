@@ -18,6 +18,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/ReferenceStorage.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ShaderResources.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/UnitShadow.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/UnusedMemory.hpp"
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
 #include "prx/libSceAgcDriver/Execution/include/CaptureTrace.hpp"
 #include "prx/libSceAgcDriver/Execution/include/SubmissionSnapshots.hpp"
@@ -153,6 +154,23 @@ struct ImageMirror {
 // ranges while any build, batch or the cache holds it; the registry's pin waiter (WaitForLeases)
 // drops the cache's reference first, lock-free, so a guest free of a range held only by the cache
 // costs no GPU wait. APS5_NO_ADDRESS_SPACE_CACHE=1 restores the per-build path.
+struct GuestBufferMemory::UnusedSpace {
+    struct Span {
+        std::uint64_t begin = 0;
+        std::uint64_t end = 0;
+        std::uint64_t coreBegin = 0;
+        std::uint64_t coreEnd = 0;
+    };
+    std::shared_ptr<Buffer> zero;
+    std::vector<Span> spans;
+    std::vector<ShaderRecompiler::BdaAbi::Range> ranges;
+
+    bool Overlaps(std::uint64_t begin, std::uint64_t end) const {
+        const auto found = std::partition_point(spans.begin(), spans.end(), [&](const Span& span) { return span.end <= begin; });
+        return found != spans.end() && found->begin < end;
+    }
+};
+
 struct GuestBufferMemory::AddressSpace {
     std::uint64_t generation = 0;
     std::uint64_t importsEpoch = 0;
@@ -179,6 +197,7 @@ struct GuestBufferMemory::AddressSpace {
     std::vector<CopiedRange> copied;
     // The BDA table entries of `base`, in its order.
     std::vector<ShaderRecompiler::BdaAbi::Range> ranges;
+    std::shared_ptr<const UnusedSpace> unused;
     std::shared_ptr<const std::vector<std::pair<std::uint64_t, std::uint64_t>>> directReads;
     mutable AgcDriver::Mutex tableMutex;
     struct Table {
@@ -223,6 +242,7 @@ static thread_local std::vector<MirrorPublishEntry>* publishing = nullptr;
 std::atomic<std::uint64_t> importSetGeneration{1};
 
 struct RetiredImport;
+void clearUnusedZero(VkDevice device);
 
 std::atomic<std::uint64_t> retiredPinnedBytes{0};
 std::atomic<std::uint64_t> retiredLabelBytes{0};
@@ -1855,7 +1875,7 @@ bool importStaysWatched(const Context& context, HostImports& state, const Import
 }
 
 bool sameAccess(const GuestAllocations::Range& before, const GuestAllocations::Range& after) {
-    return before.HostReadable() && after.HostReadable() && before.readable == after.readable && before.writable == after.writable && before.gpu == after.gpu && before.HostWritable() == after.HostWritable();
+    return before.HostReadable() && after.HostReadable() && before.readable == after.readable && before.writable == after.writable && before.gpu == after.gpu && before.HostWritable() == after.HostWritable() && (before.use == GuestAllocations::Use::Unused) == (after.use == GuestAllocations::Use::Unused);
 }
 
 bool continuesRun(const GuestAllocations::Range& before, const GuestAllocations::Range& after) {
@@ -1940,7 +1960,7 @@ bool joinedWithin(const HostImports& state, std::uint64_t begin, std::uint64_t e
 
 RunBounds importRunBounds(const GuestAllocations::Lease& lease, std::uint64_t address, std::uint64_t largest = std::numeric_limits<std::uint64_t>::max(), std::uint64_t budget = 0) {
     const auto index = leasedIndexContaining(lease, address);
-    if (index == lease.size()) return {};
+    if (index == lease.size() || lease[index]->use == GuestAllocations::Use::Unused) return {};
     const RunBounds single{index, index, true};
     const auto& containing = *lease[index];
     const auto& state = Imports();
@@ -2008,7 +2028,7 @@ bool runCovers(const GuestAllocations::Lease& lease, std::uint64_t begin, std::u
 
 ImportRun crossedRun(const GuestAllocations::Lease& lease, std::uint64_t begin, std::uint64_t end) {
     auto last = leasedIndexContaining(lease, begin);
-    if (last == lease.size()) return {};
+    if (last == lease.size() || lease[last]->use == GuestAllocations::Use::Unused) return {};
     const auto first = last;
     while (lease[last]->address + lease[last]->bytes < end) {
         if (last + 1 == lease.size() || !continuesRun(*lease[last], *lease[last + 1])) return {};
@@ -4967,6 +4987,7 @@ void ClearImageMirrors(VkDevice device) {
     if (space != nullptr && space->device == device) {
         Spaces().current.compare_exchange_strong(space, std::shared_ptr<const GuestBufferMemory::AddressSpace>{});
     }
+    clearUnusedZero(device);
     auto& state = Mirrors();
     std::map<std::uint64_t, std::shared_ptr<ImageMirror>> entries;
     {
@@ -5558,6 +5579,8 @@ const HostImport* HostImportFor(const Context& context, std::uint64_t address, s
     if (!importsStale(context, state) || refreshedFromLoggedChanges(context, state)) {
         if (const auto* entry = findImport(state, address, address + bytes)) return entry;
     }
+    ClassifyUnusedMemory();
+    TakeMemoryIntoUse(address, bytes, ImportRequesterName(requester));
     const auto lease = GuestAllocations::GuestAllocationsAcquire_nid_postfix();
     refreshImports(context, state, lease);
     return importAccess(context, state, address, address + bytes, lease, requester);
@@ -5594,6 +5617,8 @@ const HostImport* HostImportJoinedFor(const Context& context, std::uint64_t addr
     if (!importsStale(context, state) || refreshedFromLoggedChanges(context, state)) {
         if (const auto* entry = findImport(state, address, end)) return entry;
     }
+    ClassifyUnusedMemory();
+    TakeMemoryIntoUse(address, bytes, ImportRequesterName(ImportRequester::Join));
     const auto lease = GuestAllocations::GuestAllocationsAcquire_nid_postfix();
     refreshImports(context, state, lease);
     if (const auto* entry = importAccess(context, state, address, end, lease, ImportRequester::Access)) return entry;
@@ -5752,6 +5777,8 @@ bool ImportMappedRanges(const Context& context, const GuestAllocations::Mapped& 
     auto& state = Imports();
     std::unique_lock lock(state.mutex);
     if (!adoptDevice && (state.device != context.device || state.watchDevice != context.device)) return false;
+    ClassifyUnusedMemory();
+    if (UnusedMemoryActive()) return true;
     const bool adopting = state.device != context.device;
     GuestAllocations::Lease current;
     if (adopting) {
@@ -6009,6 +6036,165 @@ void stampSpaceUse(HostImports& state, const GuestBufferMemory::AddressSpace& sp
 
 }
 
+namespace {
+
+constexpr std::uint64_t UnusedZeroBytes = std::uint64_t{8} << 20u;
+
+struct UnusedZero {
+    AgcDriver::Mutex mutex;
+    VkDevice device = VK_NULL_HANDLE;
+    std::shared_ptr<Buffer> buffer;
+};
+
+UnusedZero& SharedUnusedZero() {
+    static auto* zero = new UnusedZero;
+    return *zero;
+}
+
+std::shared_ptr<Buffer> unusedZeroBuffer(const Context& context) {
+    auto& shared = SharedUnusedZero();
+    std::lock_guard lock(shared.mutex);
+    if (shared.buffer == nullptr || shared.device != context.device) {
+        auto buffer = std::make_shared<Buffer>(context, static_cast<std::size_t>(UnusedZeroBytes), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT);
+        std::memset(buffer->Bytes().data(), 0, static_cast<std::size_t>(UnusedZeroBytes));
+        shared.buffer = std::move(buffer);
+        shared.device = context.device;
+    }
+    return shared.buffer;
+}
+
+void clearUnusedZero(VkDevice device) {
+    std::shared_ptr<Buffer> dropped;
+    auto& shared = SharedUnusedZero();
+    std::lock_guard lock(shared.mutex);
+    if (shared.device != device) return;
+    dropped = std::move(shared.buffer);
+    shared.device = VK_NULL_HANDLE;
+}
+
+void appendUnusedRanges(const Buffer& zero, std::uint64_t begin, std::uint64_t end, std::vector<ShaderRecompiler::BdaAbi::Range>& ranges) {
+    namespace Abi = ShaderRecompiler::BdaAbi;
+    for (auto at = begin; at < end;) {
+        const auto to = std::min(end, at + UnusedZeroBytes);
+        ranges.push_back({at, to, zero.DeviceAddress(), Abi::Read | Abi::Write | Abi::Spill | Abi::Masked, 0});
+        if (to == end) break;
+        at = to - UnusedMemoryMarginBytes;
+    }
+}
+
+struct UnusedStoreList {
+    AgcDriver::Mutex mutex;
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> pending;
+    std::atomic<std::size_t> count{0};
+};
+
+UnusedStoreList& PendingUnusedStores() {
+    static auto* list = new UnusedStoreList;
+    return *list;
+}
+
+void finishUnusedStores(const Context& context) {
+    auto& list = PendingUnusedStores();
+    if (list.count.load(std::memory_order_acquire) == 0 || Recorder::InCompletion()) return;
+    std::lock_guard gpu(GuestMemory::GpuMutex());
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> pending;
+    {
+        std::lock_guard lock(list.mutex);
+        pending = list.pending;
+    }
+    for (const auto& [begin, end] : pending) CompletePendingCpuWrites(context, begin, static_cast<std::size_t>(end - begin));
+}
+
+}
+
+struct GuestBufferMemory::UnusedStores {
+    explicit UnusedStores(std::pair<std::uint64_t, std::uint64_t> bounds) : bounds(bounds) {
+        auto& list = PendingUnusedStores();
+        std::lock_guard lock(list.mutex);
+        list.pending.push_back(bounds);
+        list.count.store(list.pending.size(), std::memory_order_release);
+    }
+    ~UnusedStores() {
+        auto& list = PendingUnusedStores();
+        std::lock_guard lock(list.mutex);
+        if (const auto found = std::find(list.pending.begin(), list.pending.end(), bounds); found != list.pending.end()) list.pending.erase(found);
+        list.count.store(list.pending.size(), std::memory_order_release);
+    }
+    UnusedStores(const UnusedStores&) = delete;
+    UnusedStores& operator=(const UnusedStores&) = delete;
+    std::pair<std::uint64_t, std::uint64_t> bounds;
+};
+
+std::shared_ptr<const GuestBufferMemory::UnusedSpace> GuestBufferMemory::collectUnused(const Context& context, const GuestAllocations::Lease& lease) {
+    using GuestAllocations::Use;
+    std::shared_ptr<UnusedSpace> unused;
+    for (std::size_t index = 0; index < lease.size(); ++index) {
+        if (lease[index]->use != Use::Unused) continue;
+        const auto first = index;
+        while (index + 1 < lease.size() && lease[index + 1]->use == Use::Unused && continuesRun(*lease[index], *lease[index + 1])) ++index;
+        const auto margin = [&](const GuestAllocations::Range& neighbor, bool joined) { return joined && neighbor.use == Use::Margin ? std::min<std::uint64_t>(neighbor.bytes / 2, UnusedMemoryOverlapBytes) : 0; };
+        const auto& front = *lease[first];
+        const auto& back = *lease[index];
+        const auto access = [&](const GuestAllocations::Range& neighbor) { return neighbor.readable == front.readable && neighbor.writable == front.writable && neighbor.gpu == front.gpu && neighbor.HostWritable() == front.HostWritable(); };
+        UnusedSpace::Span span;
+        span.coreBegin = front.address;
+        span.coreEnd = back.address + back.bytes;
+        span.begin = span.coreBegin - (first > 0 ? margin(*lease[first - 1], lease[first - 1]->address + lease[first - 1]->bytes == front.address && access(*lease[first - 1])) : 0);
+        span.end = span.coreEnd + (index + 1 < lease.size() ? margin(*lease[index + 1], lease[index + 1]->address == span.coreEnd && access(*lease[index + 1])) : 0);
+        if (unused == nullptr) {
+            unused = std::make_shared<UnusedSpace>();
+            unused->zero = unusedZeroBuffer(context);
+        }
+        appendUnusedRanges(*unused->zero, span.begin, span.end, unused->ranges);
+        unused->spans.push_back(span);
+    }
+    return unused;
+}
+
+std::vector<ShaderRecompiler::BdaAbi::Range> GuestBufferMemory::withUnused(std::vector<ShaderRecompiler::BdaAbi::Range> ranges, const UnusedSpace* unused) {
+    if (unused == nullptr) return ranges;
+    std::vector<ShaderRecompiler::BdaAbi::Range> merged;
+    merged.reserve(ranges.size() + unused->ranges.size());
+    std::merge(ranges.begin(), ranges.end(), unused->ranges.begin(), unused->ranges.end(), std::back_inserter(merged), [](const auto& left, const auto& right) { return left.begin < right.begin; });
+    return merged;
+}
+
+void GuestBufferMemory::takeUnusedForDescriptor(std::uint64_t begin, std::uint64_t end) {
+    if (unusedSpace == nullptr || !OverlapsUnusedMemory(begin, end - begin)) return;
+    TakeMemoryIntoUse(begin, end - begin, "a buffer descriptor");
+    const bool dissolved = space == nullptr;
+    auto own = std::exchange(regions, {});
+    if (dissolved) std::erase_if(own, [](const Region& region) { return region.direct != nullptr || region.mirror != nullptr; });
+    lease.clear();
+    space.reset();
+    unusedSpace.reset();
+    importFloor = 0;
+    AcquireRegistered();
+    regions.insert(regions.end(), std::make_move_iterator(own.begin()), std::make_move_iterator(own.end()));
+    regionsSorted = false;
+    if (dissolved && space != nullptr) dissolveSpace(false);
+}
+
+void GuestBufferMemory::storeUnusedPages() {
+    if (unusedStores == nullptr || unusedSpace == nullptr) return;
+    constexpr std::uint64_t page = ShaderRecompiler::BdaAbi::StorePageBytes;
+    for (const auto& entry : storePageEntries) {
+        if (!unusedSpace->Overlaps(entry.address, entry.address + page)) continue;
+        const auto stored = [&](std::uint64_t at) { return ((entry.mask[static_cast<std::size_t>(at / 32u)] >> (at % 32u)) & 1u) != 0u && unusedSpace->Overlaps(entry.address + at, entry.address + at + 1); };
+        for (std::uint64_t at = 0; at < page;) {
+            if (!stored(at)) {
+                ++at;
+                continue;
+            }
+            const auto first = at;
+            while (at < page && stored(at)) ++at;
+            const auto bytes = static_cast<std::size_t>(at - first);
+            Recorder::NoteWrittenBack(entry.address + first, bytes);
+            GuestMemory::Write(entry.address + first, std::span<const std::byte>(entry.data).subspan(static_cast<std::size_t>(first), bytes));
+        }
+    }
+}
+
 void GuestBufferMemory::AcquireRegistered() {
     struct BuildingScope {
         explicit BuildingScope(GuestBufferMemory* self) {
@@ -6025,6 +6211,9 @@ void GuestBufferMemory::AcquireRegistered() {
     const BuildingScope buildingScope(this);
     Require(!uploaded && regions.empty() && lease.empty() && space == nullptr, "guest allocation lease must precede resource registration");
     ensurePinWaiter();
+    finishUnusedStores(context);
+    SettleUnusedMemory();
+    unusedSpace.reset();
     static const bool profile = std::getenv("APS5_PROFILE_DRAW") != nullptr;
     auto& timing = ThreadAddressTiming();
     const auto lap = [&](double& into, std::chrono::steady_clock::time_point& from) {
@@ -6045,7 +6234,7 @@ void GuestBufferMemory::AcquireRegistered() {
     auto& spaces = Spaces();
     // Read before the lease below is acquired: a mutation ending in between leaves the space
     // stale by its generation, never newer than it (see AddressSpace).
-    const auto generation = GuestAllocations::GuestAllocationsGeneration_nid_postfix();
+    auto generation = GuestAllocations::GuestAllocationsGeneration_nid_postfix();
     if (addressSpaceCacheEnabled()) {
         auto current = spaces.current.load();
         const auto published = current;
@@ -6073,6 +6262,8 @@ void GuestBufferMemory::AcquireRegistered() {
             built->directReads = old->directReads;
             built->ranges.reserve(built->base.size());
             for (const auto& region : built->base) built->ranges.push_back(addressRange(region));
+            built->unused = old->unused;
+            built->ranges = withUnused(std::move(built->ranges), built->unused.get());
             planSpaceMirrors(*built);
             const auto imported = [&](ImageMirror* mirror) { return importsNow(context, state, old->lease, mirror->base); };
             if (std::any_of(built->heapMirrors.begin(), built->heapMirrors.end(), imported) || std::any_of(built->sparseMirrors.begin(), built->sparseMirrors.end(), imported)) return nullptr;
@@ -6138,6 +6329,7 @@ void GuestBufferMemory::AcquireRegistered() {
             spaces.hits.fetch_add(1, std::memory_order_relaxed);
             ensureRetention();
             space = std::move(current);
+            unusedSpace = space->unused;
             lap(timing.leaseUs, at);
             for (const auto& range : space->copied) addCopiedRange(range);
             regionsSorted = sortedLookup;
@@ -6158,6 +6350,12 @@ void GuestBufferMemory::AcquireRegistered() {
     if (space == nullptr) {
         // Pending GPU results in these ranges are stored when Upload prepares each region.
         lease = GuestAllocations::GuestAllocationsAcquire_nid_postfix();
+        for (int attempt = 0; attempt < 3 && !UnusedMemorySettled(); ++attempt) {
+            lease.clear();
+            SettleUnusedMemory();
+            generation = GuestAllocations::GuestAllocationsGeneration_nid_postfix();
+            lease = GuestAllocations::GuestAllocationsAcquire_nid_postfix();
+        }
         lap(timing.leaseUs, at);
         {
             auto& state = Imports();
@@ -6190,7 +6388,7 @@ void GuestBufferMemory::AcquireRegistered() {
         std::uint64_t coveredEnd = 0;
         std::uint64_t copiedBytes = 0;
         for (const auto& range : lease) {
-            if (!range->HostReadable() || !range->gpu) continue;
+            if (!range->HostReadable() || !range->gpu || range->use == GuestAllocations::Use::Unused) continue;
             validate(range->address, range->bytes);
             Region region{range->address, range->address + range->bytes, range->HostWritable(), {}, nullptr};
             const HostImport* entry = nullptr;
@@ -6303,6 +6501,7 @@ void GuestBufferMemory::AcquireRegistered() {
             copies.push_back({copied.begin, copied.end, committed, reason, reason == nullptr, overBudget});
         }
         releaseImportedMirrors(context, imported);
+        unusedSpace = collectUnused(context, lease);
         for (const auto& region : regions) {
             if (region.mirror != nullptr && region.mirror->heap && !region.mirror->sparse) heaps.push_back(region.mirror.get());
         }
@@ -6358,7 +6557,8 @@ void GuestBufferMemory::AcquireRegistered() {
                 built->device = context.device;
                 built->serial = spaces.serials.fetch_add(1, std::memory_order_relaxed) + 1;
                 built->lease = std::move(lease);
-                built->ranges = std::move(ranges);
+                built->unused = unusedSpace;
+                built->ranges = withUnused(std::move(ranges), unusedSpace.get());
                 std::vector<Region> extras;
                 for (auto& region : regions) {
                     if (region.direct != nullptr || region.mirror != nullptr) {
@@ -6512,6 +6712,7 @@ void GuestBufferMemory::addDescriptorRegion(std::uint64_t address, std::size_t b
     validate(address, bytes);
     const auto begin = address & ~std::uint64_t{3};
     const auto end = begin == address ? address + bytes : (address + bytes + 3) & ~std::uint64_t{3};
+    takeUnusedForDescriptor(begin, end);
     const Region* inside = nullptr;
     bool overlay = false;
     switch (baseOverlap(begin, end, &inside)) {
@@ -6884,6 +7085,8 @@ void GuestBufferMemory::AbandonSpace() {
 
 bool GuestBufferMemory::takeSpace(std::shared_ptr<const AddressSpace> current) {
     auto& spaces = Spaces();
+    finishUnusedStores(context);
+    SettleUnusedMemory();
     const auto generation = GuestAllocations::GuestAllocationsGeneration_nid_postfix();
     {
         auto& state = Imports();
@@ -6902,6 +7105,7 @@ bool GuestBufferMemory::takeSpace(std::shared_ptr<const AddressSpace> current) {
     }
     spaces.hits.fetch_add(1, std::memory_order_relaxed);
     space = std::move(current);
+    unusedSpace = space->unused;
     if (!space->base.empty()) {
         const auto begin = space->base.front().begin;
         StorageTexture::PublishShadowsOnly(begin, static_cast<std::size_t>(space->base.back().end - begin), PublishScope::Whole, "address-based heaps");
@@ -7444,6 +7648,10 @@ void GuestBufferMemory::resolveOverlays() {
 void GuestBufferMemory::UploadPrepare(bool addressable) {
     Require(!prepared && !uploaded, "guest memory was already uploaded");
     prepared = true;
+    if (UnusedMemoryActive() && lease.empty() && space == nullptr) {
+        ClassifyUnusedMemory();
+        for (const auto& region : regions) tookUnused = TakeMemoryIntoUse(region.begin, region.end - region.begin, "a buffer region") || tookUnused;
+    }
     resolveOverlays();
     servedInsideBase.clear();
     const bool orderedDisjoint = std::adjacent_find(regions.begin(), regions.end(), [](const Region& previous, const Region& next) {
@@ -7682,6 +7890,12 @@ void GuestBufferMemory::UploadFinish(bool addressable, std::optional<std::pair<s
         std::lock_guard lock(state.mutex);
         state.buildFloor = importFloor != 0 ? importFloor : state.useCounter + 1;
     }
+    if (UnusedMemoryActive() && lease.empty() && space == nullptr) {
+        ClassifyUnusedMemory();
+        for (const auto& region : regions) {
+            if (region.direct == nullptr && region.mirror == nullptr) tookUnused = TakeMemoryIntoUse(region.begin, region.end - region.begin, "a buffer region") || tookUnused;
+        }
+    }
     // Registered ranges to import from. Address-based shaders hold their lease until write-back;
     // descriptor-only uploads acquire one only when the registry changed or an import must be made
     // (a lease copies every registered range's shared_ptr under the registry lock), so the guest can
@@ -7716,6 +7930,11 @@ void GuestBufferMemory::UploadFinish(bool addressable, std::optional<std::pair<s
         std::lock_guard lock(state.mutex);
         if (importsStale(context, state)) refreshImports(context, state, importRanges());
         importsRefreshed = true;
+        if (tookUnused) {
+            for (const auto& region : regions) {
+                if (region.pending && region.mirror == nullptr && region.direct == nullptr && !region.sparse && peekImport(state, region.begin, region.end) == nullptr) static_cast<void>(importAccess(context, state, region.begin, region.end, importRanges(), ImportRequester::Build));
+            }
+        }
         const bool straddleJoins = joinStraddleEnabled();
         for (const auto& region : regions) {
             if (!region.pending || region.mirror != nullptr || region.direct != nullptr || sparseHeapCandidate(region)) continue;
@@ -9072,6 +9291,22 @@ std::vector<ShaderRecompiler::BdaAbi::Range> GuestBufferMemory::AddressRanges() 
         result.reserve(regions.size());
         for (const auto& region : regions) result.push_back(addressRange(region));
     }
+    if (space == nullptr && unusedSpace != nullptr) {
+        std::vector<ShaderRecompiler::BdaAbi::Range> unused;
+        for (const auto& span : unusedSpace->spans) {
+            auto cursor = span.coreBegin;
+            const auto append = [&](std::uint64_t end) {
+                if (cursor < end) appendUnusedRanges(*unusedSpace->zero, cursor == span.coreBegin ? span.begin : cursor, end == span.coreEnd ? span.end : end, unused);
+            };
+            auto cover = std::partition_point(result.begin(), result.end(), [&](const AddressRange& range) { return range.end <= span.coreBegin; });
+            for (; cover != result.end() && cover->begin < span.coreEnd; ++cover) {
+                append(cover->begin);
+                cursor = std::max(cursor, cover->end);
+            }
+            append(span.coreEnd);
+        }
+        result = MergeByBegin(result, unused);
+    }
     if (writes.empty()) return result;
     auto sortedWrites = writes;
     std::sort(sortedWrites.begin(), sortedWrites.end());
@@ -9195,6 +9430,7 @@ std::optional<GuestBufferMemory::CachedTable> GuestBufferMemory::CachedAddressTa
 }
 
 bool GuestBufferMemory::HasCopiedWrites() const {
+    if (unusedStores != nullptr) return true;
     for (const auto& [begin, end] : writes) {
         const auto* found = owner(begin, end);
         if (found == nullptr) continue;
@@ -9214,6 +9450,7 @@ bool GuestBufferMemory::HasCopiedWrites() const {
 
 bool GuestBufferMemory::CopiedWritesOverlap(std::uint64_t address, std::size_t bytes) const {
     if (bytes == 0) return false;
+    if (unusedStores != nullptr && unusedSpace != nullptr && unusedSpace->Overlaps(address, address + bytes)) return true;
     for (const auto& [begin, end] : writes) {
         if (!(address < end && begin < address + bytes)) continue;
         const auto* found = owner(begin, end);
@@ -9372,6 +9609,9 @@ std::vector<GuestBufferMemory::StoreSpan> GuestBufferMemory::AddressStoreSpans()
         const auto& mirror = *region->mirror;
         spans.push_back({at->first, at->second, mirrorAddress(mirror) + (at->first - mirror.base), mirror.resident != nullptr});
     }
+    if (unusedStores != nullptr) {
+        for (const auto& span : unusedSpace->spans) spans.push_back({span.begin, span.end, 0, false});
+    }
     std::sort(spans.begin(), spans.end(), [](const StoreSpan& left, const StoreSpan& right) { return left.begin < right.begin; });
     return spans;
 }
@@ -9379,6 +9619,7 @@ std::vector<GuestBufferMemory::StoreSpan> GuestBufferMemory::AddressStoreSpans()
 void GuestBufferMemory::addAddressStoreSpans() {
     if (!addressStores) return;
     declaredWrites = writes.size();
+    if (unusedSpace != nullptr) unusedStores = std::make_shared<const UnusedStores>(std::pair{unusedSpace->spans.front().begin, unusedSpace->spans.back().end});
     const auto add = [&](const Region& region) {
         if (region.mirror == nullptr || !region.mirror->heap || !region.mirror->writable || !region.writable) return;
         const auto served = servedEnd(region);
@@ -9560,6 +9801,7 @@ std::span<const std::byte> GuestBufferMemory::heapReference(std::uint64_t begin)
 
 void GuestBufferMemory::WriteBack() {
     Require(uploaded && !committed, "guest memory cannot be committed twice or before upload");
+    storeUnusedPages();
     const auto merged = mergeWrites(writes);
     const auto declared = addressStores ? mergeWrites(Pieces(writes.begin(), writes.begin() + static_cast<std::ptrdiff_t>(declaredWrites))) : Pieces{};
     // The CPU keeps running while the GPU works, so storing whole ranges would roll back its writes to
@@ -9731,6 +9973,8 @@ void GuestBufferMemory::WriteBack() {
     heapReferenceCopies.clear();
     storedPages.reset();
     storePageEntries.clear();
+    unusedStores.reset();
+    unusedSpace.reset();
 }
 
 std::optional<std::vector<std::pair<std::uint64_t, std::uint64_t>>> GuestBufferMemory::DirectRegions() const {
@@ -9848,6 +10092,9 @@ void GuestBufferMemory::AddressStores(std::vector<std::pair<std::uint64_t, std::
     }
     for (const auto& region : regions) {
         if (addressWritable(region)) result.emplace_back(region.begin, inPlaceEnd(region));
+    }
+    if (unusedStores != nullptr) {
+        for (const auto& span : unusedSpace->spans) result.emplace_back(span.begin, span.end);
     }
 }
 

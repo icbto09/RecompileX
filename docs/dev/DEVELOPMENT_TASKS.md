@@ -100,14 +100,18 @@ reset or discard unique commits or edits to recover repository access.
 
 ## Current tasks — PRAGMATA runtime (P0); Preview 4 suspended
 
-- **P0 — Player build with fewer copies on the Mac.** With the user's approval, run
+- **P0 — Player build without the empty memory on the Mac.** With the user's approval, run
   `bash "$HOME/recompilex-build.sh" player` and install the IPA together with tweak version 23.
-- **P0 — PRAGMATA: read the next log.** Compare memory, speed and the wait of `draw-commit` with the
-  run of player `d6b5cd01`. Check the uses in `[storage-pairs]`, the `[depth-memory]` line and the
-  tweak's `title memory` lines. Watch for wrong pictures: skipped stores would show as such.
-- **PRAGMATA: import only used memory.** Address-based shaders import every range the title maps,
-  and Metal then keeps all of it resident. If the `title memory` lines show large empty blocks,
-  leave those out of the import until the title or the GPU writes to them.
+- **P0 — PRAGMATA: read the next log.** Compare memory and speed with the run of player `d64530c9`
+  (8,213 MB at most, 150 seconds). The `[unused-memory]` lines show how much stays out of the imports
+  and who took large pieces into use. Watch for missing or black parts: memory left out by mistake
+  would read as zeros. `APS5_UNUSED_MEMORY_FROM_MIB=0` turns it off.
+- **PRAGMATA: about 0.4 GB of Metal memory without an owner.** It is not leftover shader text: at the
+  end of the 13:15 run the heap samples show 45 MB for the Metal source that MoltenVK's pipeline
+  cache keeps and 42 MB inside Metal itself. `MVK_CONFIG_SHADER_COMPRESSION_ALGORITHM` would shrink
+  the first part, but only for shaders converted from then on. Measure the pipelines next.
+- **PRAGMATA: images over empty memory.** Creating an image imports its memory and so takes it into
+  use, although its first contents are zeros. If the log names such images, clear them instead.
 - **PRAGMATA: the remaining copies.** Draws with a depth surface force about 24 GB of stores per
   run and dispatches without a proof 30 GB (`0x751157d400`, `0x766ad96800`, `0x766adaa100`). A better
   proof changes the recompiler's sources, so do it with the next batch.

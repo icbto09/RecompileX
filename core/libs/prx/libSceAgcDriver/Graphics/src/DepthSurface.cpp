@@ -3119,11 +3119,7 @@ public:
             throw std::runtime_error(text);
         }
         const auto stagingLayerStride = (std::max<VkDeviceSize>(geometry.sliceLinearBytes, sliceBytes()) + 3u) & ~VkDeviceSize{3u};
-        const auto stagingBytes = static_cast<std::size_t>(stagingLayerStride * requested);
         const VkDeviceSize paddedSliceBytes = static_cast<VkDeviceSize>(paddedDepthRowTexels(extent.width)) * extent.height * 2u;
-        const bool hasFallback = std::any_of(slices.begin(), slices.end(), [](const auto& slice) { return slice.convert; });
-        const auto stagingBaseBytes = (stagingBytes + 3u) & ~std::size_t{3u};
-        const auto allocatedStagingBytes = stagingBaseBytes + (hasFallback ? static_cast<std::size_t>(paddedSliceBytes * requested) : 0u);
         std::vector<std::shared_ptr<Buffer>> uploads;
         std::vector<std::uint32_t> uploadLayers;
         std::vector<GuestLayer> uploadGuest;
@@ -3150,6 +3146,9 @@ public:
             uploadGuest.push_back(current);
         }
         if (!copiedLayers.empty() || !uploads.empty()) {
+            const auto stagingBytes = static_cast<std::size_t>(stagingLayerStride * (copiedLayers.size() + uploads.size()));
+            const auto convertedLayers = static_cast<std::size_t>(std::count_if(copiedLayers.begin(), copiedLayers.end(), [&](std::uint32_t layer) { return slices[layer].convert; }));
+            const auto allocatedStagingBytes = ((stagingBytes + 3u) & ~std::size_t{3u}) + static_cast<std::size_t>(paddedSliceBytes) * convertedLayers;
             if (staging != nullptr && allocatedStagingBytes > staging->Size()) {
                 if (auto* current = RecorderFor(context)) current->Keep(staging, staging->Size());
             }
@@ -3167,6 +3166,8 @@ public:
                 }
                 throw;
             }
+            if (staging != nullptr && staging->Size() > KeptStagingBytes) staging.reset();
+            if (conversion != nullptr && conversion->Size() > KeptStagingBytes) conversion.reset();
             for (const auto layer : copiedLayers) {
                 guestLayers[layer] = {};
                 surfaceLayers[layer] = slices[layer];
@@ -3197,6 +3198,8 @@ public:
     VkDeviceSize HeldBytes() const { return imageBytes + (staging != nullptr ? staging->Size() : 0u) + (conversion != nullptr ? conversion->Size() : 0u); }
 
 private:
+    static constexpr VkDeviceSize KeptStagingBytes = VkDeviceSize{16} << 20u;
+
     struct GuestLayer {
         std::uint64_t address = 0;
         std::uint64_t bytes = 0;
@@ -3218,26 +3221,30 @@ private:
     bool filled = false;
 
     void record(std::span<const DepthPlaneSlice> slices, const GuestTextureResource& resource, const SurfaceGeometry& geometry, std::span<const std::uint32_t> copiedLayers, std::span<const std::shared_ptr<Buffer>> uploads, std::span<const std::uint32_t> uploadLayers, const std::shared_ptr<DeviceBuffer>& staging, VkDeviceSize stagingLayerStride) {
-        const auto requested = static_cast<std::uint32_t>(slices.size());
         std::vector<std::uint32_t> convertedLayers;
         for (const auto layer : copiedLayers) {
             if (slices[layer].convert) convertedLayers.push_back(layer);
         }
+        const auto slotIn = [](std::span<const std::uint32_t> listed, std::uint32_t layer) { return static_cast<VkDeviceSize>(std::find(listed.begin(), listed.end(), layer) - listed.begin()); };
+        const auto slotOf = [&](std::uint32_t layer) {
+            const auto copied = slotIn(copiedLayers, layer);
+            return copied < copiedLayers.size() ? copied : copied + slotIn(uploadLayers, layer);
+        };
         if (!uploads.empty() || !convertedLayers.empty()) {
             Require(context.detiler != nullptr, "depth plane copy requires a texture detiler");
             context.detiler->BeginBatch();
         }
         const VkDeviceSize r16SlotBytes = static_cast<VkDeviceSize>(paddedDepthRowTexels(extent.width)) * extent.height * 2u;
         const VkDeviceSize hostSlotBytes = static_cast<VkDeviceSize>(extent.width) * extent.height * 4u;
-        const VkDeviceSize r16Base = convertedLayers.empty() ? 0u : static_cast<VkDeviceSize>(staging->Size()) - r16SlotBytes * requested;
+        const VkDeviceSize r16Base = convertedLayers.empty() ? 0u : static_cast<VkDeviceSize>(staging->Size()) - r16SlotBytes * convertedLayers.size();
         if (!convertedLayers.empty()) {
-            Require(staging->Size() >= r16SlotBytes * requested, "a converted depth plane copy needs its staging tail");
+            Require(staging->Size() >= r16SlotBytes * convertedLayers.size(), "a converted depth plane copy needs its staging tail");
         }
-        if (!convertedLayers.empty() && (conversion == nullptr || conversion->Size() < hostSlotBytes * requested)) {
+        if (!convertedLayers.empty() && (conversion == nullptr || conversion->Size() < hostSlotBytes * convertedLayers.size())) {
             if (conversion != nullptr) {
                 if (auto* current = Recorder::Active(); current != nullptr && current->Device() == context.device) current->Keep(conversion, conversion->Size());
             }
-            conversion = std::make_shared<DeviceBuffer>(context, static_cast<std::size_t>(hostSlotBytes * requested), VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+            conversion = std::make_shared<DeviceBuffer>(context, static_cast<std::size_t>(hostSlotBytes * convertedLayers.size()), VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
         }
         auto* recorder = RecorderFor(context);
         std::unique_ptr<CommandBatch> batch;
@@ -3253,7 +3260,7 @@ private:
         const auto& mip = geometry.mips.front();
         const auto region = [&](std::uint32_t layer, VkImageAspectFlags aspectMask, std::uint32_t imageLayer) {
             VkBufferImageCopy copy{};
-            copy.bufferOffset = static_cast<VkDeviceSize>(layer) * stagingLayerStride + mip.linearOffset;
+            copy.bufferOffset = slotOf(layer) * stagingLayerStride + mip.linearOffset;
             copy.bufferRowLength = mip.pitchBytes / texelBytes();
             copy.imageSubresource = {aspectMask, 0, imageLayer, 1};
             copy.imageExtent = {extent.width, extent.height, 1};
@@ -3261,7 +3268,7 @@ private:
         };
         const auto convertedRegion = [&](std::uint32_t layer) {
             VkBufferImageCopy copy{};
-            copy.bufferOffset = r16Base + r16SlotBytes * layer;
+            copy.bufferOffset = r16Base + r16SlotBytes * slotIn(convertedLayers, layer);
             copy.bufferRowLength = paddedDepthRowTexels(extent.width);
             copy.imageSubresource = {aspect(), 0, layer, 1};
             copy.imageExtent = {extent.width, extent.height, 1};
@@ -3275,7 +3282,7 @@ private:
         for (const auto layer : copiedLayers) {
             if (slices[layer].convert) {
                 VkBufferImageCopy copy{};
-                copy.bufferOffset = hostSlotBytes * layer;
+                copy.bufferOffset = hostSlotBytes * slotIn(convertedLayers, layer);
                 copy.bufferRowLength = 0;
                 copy.imageSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1};
                 copy.imageExtent = {extent.width, extent.height, 1};
@@ -3291,11 +3298,11 @@ private:
             for (std::size_t upload = 0; upload < uploads.size(); ++upload) {
                 const auto layer = uploadLayers[upload];
                 if (recorder != nullptr) recorder->Keep(uploads[upload], uploads[upload]->Bytes().size());
-                context.detiler->Dispatch(commands, resource.tileMode, texelBytes(), uploads[upload]->Handle(), 0, staging->Handle(), static_cast<std::uint64_t>(layer) * stagingLayerStride, geometry.mips.front(), false, layer, geometry.thick, {.pipeBankXor = resource.pipeBankXor});
+                context.detiler->Dispatch(commands, resource.tileMode, texelBytes(), uploads[upload]->Handle(), 0, staging->Handle(), slotOf(layer) * stagingLayerStride, geometry.mips.front(), false, layer, geometry.thick, {.pipeBankXor = resource.pipeBankXor});
                 regions.push_back(region(layer, aspect(), layer));
             }
             for (const auto layer : convertedLayers) {
-                context.detiler->DispatchDepthConvert(commands, conversion->Handle(), hostSlotBytes * layer, staging->Handle(), r16Base + r16SlotBytes * layer, extent.width, extent.height, extent.width * 4u, paddedDepthRowTexels(extent.width) * 2u, slices[layer].hostFormat, false, registerValidation);
+                context.detiler->DispatchDepthConvert(commands, conversion->Handle(), hostSlotBytes * slotIn(convertedLayers, layer), staging->Handle(), r16Base + r16SlotBytes * slotIn(convertedLayers, layer), extent.width, extent.height, extent.width * 4u, paddedDepthRowTexels(extent.width) * 2u, slices[layer].hostFormat, false, registerValidation);
                 regions.push_back(convertedRegion(layer));
             }
         }

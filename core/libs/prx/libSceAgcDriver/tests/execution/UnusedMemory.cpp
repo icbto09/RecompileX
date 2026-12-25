@@ -1,0 +1,474 @@
+#include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
+#include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/BdaResources.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/GuestBufferMemory.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/UnusedMemory.hpp"
+#include "prx/libc/include/GuardedWriteRing.hpp"
+#include "prx/libc/include/GuestAllocations.hpp"
+#include "prx/libc/include/GuestWriteWatch.hpp"
+#include "Recompiler.hpp"
+#include "VulkanTestDevice.hpp"
+#ifndef _WIN32
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <functional>
+#include <iostream>
+#include <mutex>
+#include <random>
+#include <span>
+#include <string>
+#include <vector>
+
+namespace {
+
+using AgcDriver::Graphics::Require;
+using ShaderRecompiler::ShaderStage;
+
+constexpr std::uint32_t Threads = 64;
+constexpr std::uint64_t Block = 65536;
+constexpr std::uint64_t Cell = std::uint64_t{2} << 20u;
+constexpr std::uint64_t HeapBytes = 16 * Cell;
+constexpr std::uint64_t Bytes = Threads * sizeof(std::uint32_t);
+constexpr std::uint32_t Marker = 0x5a000000u;
+
+alignas(256) constexpr std::array<std::uint32_t, 6> StoreCode{0x34020082, 0x380402ff, Marker, 0xdc708000, 0x00000201, 0xbf810000};
+alignas(256) constexpr std::array<std::uint32_t, 8> MixedCode{0x34020082, 0x380402ff, Marker, 0xdc708000, 0x00000201, 0xe0701000, 0x80010201, 0xbf810000};
+alignas(256) constexpr std::array<std::uint32_t, 7> CopyCode{0x34060082, 0xe0301000, 0x80000403, 0xbf8c3f70, 0xe0701000, 0x80010403, 0xbf810000};
+alignas(256) constexpr std::array<std::uint32_t, 7> LoadCode{0x34020082, 0xdc308000, 0x03000001, 0xbf8c3f70, 0xe0701000, 0x80010301, 0xbf810000};
+alignas(256) constexpr std::array<std::uint32_t, 7> WideLoadCode{0x34020082, 0xdc388000, 0x03000001, 0xbf8c3f70, 0xe0701000, 0x80010601, 0xbf810000};
+alignas(256) constexpr std::array<std::uint32_t, 11> StoreLoadCode{0x34020082, 0x380402ff, Marker, 0xdc708000, 0x00000201, 0xdc308000, 0x03000001, 0xbf8c3f70, 0xe0701000, 0x80010301, 0xbf810000};
+
+#ifndef _WIN32
+
+class GuestHeap {
+public:
+    explicit GuestHeap(std::uint64_t bytes = HeapBytes, std::uint64_t pieces = 1) : bytes(bytes) {
+        raw = mmap(nullptr, bytes + Cell, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        Require(raw != MAP_FAILED, "unused memory: cannot map the guest heap");
+        base = reinterpret_cast<std::uint8_t*>((reinterpret_cast<std::uintptr_t>(raw) + Cell - 1) / Cell * Cell);
+        madvise(base, bytes, MADV_NOHUGEPAGE);
+        GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(base, bytes);
+        GuestAllocations::Mutation mutation;
+        for (std::uint64_t piece = 0; piece < pieces; ++piece) mutation.Add(base + piece * (bytes / pieces), bytes / pieces, true, true, true);
+        this->pieces = pieces;
+    }
+
+    ~GuestHeap() {
+        {
+            GuestAllocations::Mutation mutation;
+            for (std::uint64_t piece = 0; piece < pieces; ++piece) mutation.Remove(base + piece * (bytes / pieces));
+        }
+        GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(base, bytes);
+        munmap(raw, bytes + Cell);
+    }
+
+    GuestHeap(const GuestHeap&) = delete;
+    GuestHeap& operator=(const GuestHeap&) = delete;
+
+    void Replace(std::uint64_t offset, std::uint64_t length) const {
+        GuestAllocations::Mutation mutation;
+        mutation.Protect(base + offset, length, true, true, true, true, [&] {
+            Require(mmap(base + offset, length, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) != MAP_FAILED, "unused memory: cannot map a part again");
+            madvise(base + offset, length, MADV_NOHUGEPAGE);
+            GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(base + offset, length);
+        });
+    }
+
+    std::uint64_t Address() const { return reinterpret_cast<std::uintptr_t>(base); }
+    void Store(std::uint64_t offset, std::uint32_t value) const { std::memcpy(base + offset, &value, sizeof(value)); }
+    std::uint32_t Load(std::uint64_t offset) const {
+        std::uint32_t value = 0;
+        std::memcpy(&value, base + offset, sizeof(value));
+        return value;
+    }
+
+private:
+    std::uint64_t bytes;
+    std::uint64_t pieces = 1;
+    void* raw = nullptr;
+    std::uint8_t* base = nullptr;
+};
+
+class Outputs {
+public:
+    explicit Outputs(std::size_t count) : count(count) {
+        block = static_cast<std::uint32_t*>(std::aligned_alloc(Block, size()));
+        Require(block != nullptr, "unused memory: cannot allocate the output block");
+        std::memset(block, 0xdd, size());
+        GuestAllocations::Mutation().Add(block, size(), true, true, true);
+    }
+    ~Outputs() {
+        GuestAllocations::Mutation().Remove(block);
+        std::free(block);
+    }
+    Outputs(const Outputs&) = delete;
+    Outputs& operator=(const Outputs&) = delete;
+    std::uint32_t* At(std::size_t index) const { return block + index * Threads; }
+
+private:
+    std::size_t size() const { return (count * Bytes + Block - 1) / Block * Block; }
+    std::size_t count;
+    std::uint32_t* block = nullptr;
+};
+
+std::string Hex(std::uint64_t value) {
+    char text[24];
+    std::snprintf(text, sizeof(text), "0x%llx", static_cast<unsigned long long>(value));
+    return text;
+}
+
+std::uint32_t Stored(std::uint32_t thread) { return Marker | (thread * 4u); }
+
+void AppendBuffer(std::vector<std::uint32_t>& words, std::uint64_t address, std::uint32_t bytes) {
+    words.insert(words.end(), {static_cast<std::uint32_t>(address), static_cast<std::uint32_t>((address >> 32u) & 0xffffu), bytes, 0x31016facu});
+}
+
+std::vector<std::uint32_t> AddressData(std::uint64_t address) { return {static_cast<std::uint32_t>(address), static_cast<std::uint32_t>(address >> 32u)}; }
+
+std::vector<std::uint32_t> AddressAndBuffer(std::uint64_t address, std::uint64_t buffer, std::uint32_t bytes = Bytes) {
+    auto words = AddressData(address);
+    words.resize(4, 0u);
+    AppendBuffer(words, buffer, bytes);
+    return words;
+}
+
+std::uint64_t AddressOf(const void* data) { return reinterpret_cast<std::uintptr_t>(data); }
+
+class Runner {
+public:
+    explicit Runner(AgcDriver::VulkanDevice& device) : device(device) {}
+
+    void Dispatch(std::span<const std::uint32_t> code, const std::vector<std::uint32_t>& userData) {
+        const std::array<ShaderRecompiler::MemoryRegion, 1> regions{{{AddressOf(code.data()), std::as_bytes(code)}}};
+        const ShaderRecompiler::ShaderComputeStageInfo compute{{Threads, 1, 1}, 0, {false, false, false}, false, 1};
+        ShaderRecompiler::RecompileRequest request{{ShaderStage::Compute, AddressOf(code.data()), code, 0, {}}, {32, 0, userData, compute, std::nullopt, std::nullopt, regions}, device.Target(), {0, 0, 0, 128}};
+        request.useCache = false;
+        device.Dispatch(ShaderRecompiler::Recompile(request), 1, 1, 1, {}, AddressOf(code.data()));
+    }
+
+    void Store(std::uint64_t address) { Dispatch(StoreCode, AddressData(address)); }
+    void Load(std::uint64_t address, const std::uint32_t* output) { Dispatch(LoadCode, AddressAndBuffer(address, AddressOf(output))); }
+    void LoadInto(std::uint64_t address, std::uint64_t buffer, std::uint32_t bytes) { Dispatch(LoadCode, AddressAndBuffer(address, buffer, bytes)); }
+    void WideLoad(std::uint64_t address, const std::uint32_t* output) { Dispatch(WideLoadCode, AddressAndBuffer(address, AddressOf(output))); }
+    void StoreLoad(std::uint64_t address, const std::uint32_t* output) { Dispatch(StoreLoadCode, AddressAndBuffer(address, AddressOf(output))); }
+    void Mixed(std::uint64_t address, std::uint64_t buffer, std::uint32_t bytes = Bytes) { Dispatch(MixedCode, AddressAndBuffer(address, buffer, bytes)); }
+    void Copy(std::uint64_t from, std::uint64_t to) {
+        std::vector<std::uint32_t> words;
+        AppendBuffer(words, from, Bytes);
+        AppendBuffer(words, to, Bytes);
+        Dispatch(CopyCode, words);
+    }
+    void Wait() { device.WaitIdle(); }
+
+private:
+    AgcDriver::VulkanDevice& device;
+};
+
+struct Enabled {
+    Enabled() { AgcDriver::Graphics::SetUnusedMemory(1); }
+    ~Enabled() { AgcDriver::Graphics::SetUnusedMemory(0); }
+    Enabled(const Enabled&) = delete;
+    Enabled& operator=(const Enabled&) = delete;
+};
+
+std::uint64_t Unused() {
+    AgcDriver::Graphics::SettleUnusedMemory();
+    return AgcDriver::Graphics::UnusedMemoryTotals().unusedBytes;
+}
+
+void Expect(const std::uint32_t* output, const std::function<std::uint32_t(std::uint32_t)>& wanted, const std::string& what) {
+    for (std::uint32_t thread = 0; thread < Threads; ++thread) {
+        if (output[thread] != wanted(thread)) throw std::runtime_error("unused memory: " + what + ": thread " + std::to_string(thread) + " read " + Hex(output[thread]) + ", expected " + Hex(wanted(thread)));
+    }
+}
+
+void ReadTests(AgcDriver::VulkanDevice& device) {
+    const GuestHeap heap;
+    const Outputs outputs(8);
+    Runner run(device);
+    for (std::uint64_t at = 0; at < Cell; at += 4096) heap.Store(5 * Cell + at, 0x11110000u + static_cast<std::uint32_t>(at / 4096));
+    heap.Store(5 * Cell - 4, 0);
+    const Enabled enabled;
+    run.Load(heap.Address() + 5 * Cell, outputs.At(0));
+    const auto unused = AgcDriver::Graphics::UnusedMemoryTotals();
+    Require(unused.unusedBytes == HeapBytes - 2 * Cell - 2 * Block, "unused memory: " + std::to_string(unused.unusedBytes) + " bytes were kept out of the imports of a heap with two used cells");
+    run.Load(heap.Address() + 9 * Cell + 0x1000, outputs.At(1));
+    run.WideLoad(heap.Address() + 6 * Cell - Bytes / 2, outputs.At(2));
+    run.WideLoad(heap.Address() + 6 * Cell + Block - Bytes / 2, outputs.At(3));
+    run.WideLoad(heap.Address() + 6 * Cell + Block / 2 - Bytes / 2, outputs.At(4));
+    run.WideLoad(heap.Address() + 4 * Cell - Block / 2 - Bytes / 2, outputs.At(5));
+    run.WideLoad(heap.Address() + 7 * Cell - Bytes / 2, outputs.At(6));
+    run.Wait();
+    Expect(outputs.At(0), [](std::uint32_t thread) { return thread == 0 ? 0x11110000u : 0u; }, "a load from a used cell");
+    for (std::size_t index = 1; index < 7; ++index) Expect(outputs.At(index), [](std::uint32_t) { return 0u; }, "load " + std::to_string(index) + " from an unused cell or across its edges");
+    heap.Store(9 * Cell + 0x1000 + 12, 0x22222222u);
+    heap.Store(6 * Cell + Block / 2 + 64, 0x33333333u);
+    run.Load(heap.Address() + 9 * Cell + 0x1000, outputs.At(1));
+    run.Load(heap.Address() + 6 * Cell + Block / 2, outputs.At(2));
+    run.Wait();
+    Expect(outputs.At(1), [](std::uint32_t thread) { return thread == 3 ? 0x22222222u : 0u; }, "a load after the CPU wrote into an unused cell");
+    Expect(outputs.At(2), [](std::uint32_t thread) { return thread == 16 ? 0x33333333u : 0u; }, "a load after the CPU wrote beside a used cell");
+    Require(Unused() < unused.unusedBytes - 2 * Cell + Block && Unused() >= HeapBytes - 6 * Cell, "unused memory: two written cells left " + std::to_string(Unused()) + " bytes unused");
+}
+
+void StoreTests(AgcDriver::VulkanDevice& device) {
+    const GuestHeap heap;
+    const Outputs outputs(8);
+    Runner run(device);
+    heap.Store(0, 0x44444444u);
+    const Enabled enabled;
+    const auto stores = [&](std::uint64_t offset, const std::string& what) {
+        for (std::uint32_t thread = 0; thread < Threads; ++thread) {
+            const auto value = heap.Load(offset + thread * 4u);
+            Require(value == Stored(thread), "unused memory: " + what + ": the store of thread " + std::to_string(thread) + " reached guest memory as " + Hex(value));
+        }
+        Require(heap.Load(offset - 4) == 0 && heap.Load(offset + Bytes) == 0, "unused memory: " + what + " changed a dword beside its stores");
+    };
+    run.Store(heap.Address() + 3 * Cell + 0x200);
+    run.Wait();
+    stores(3 * Cell + 0x200, "a store through an address into an unused cell");
+    run.Store(heap.Address() + 5 * Cell + 0x200);
+    run.Load(heap.Address() + 5 * Cell + 0x200, outputs.At(0));
+    run.Wait();
+    stores(5 * Cell + 0x200, "a store through an address read by the next dispatch");
+    Expect(outputs.At(0), Stored, "a dispatch reading what the one before stored into an unused cell");
+    run.Store(heap.Address() + 7 * Cell + 0x200);
+    run.Copy(heap.Address() + 7 * Cell + 0x200, AddressOf(outputs.At(1)));
+    run.Wait();
+    Expect(outputs.At(1), Stored, "a buffer read of what the dispatch before stored through an address into an unused cell");
+    run.StoreLoad(heap.Address() + 9 * Cell + 0x200, outputs.At(2));
+    run.Wait();
+    stores(9 * Cell + 0x200, "a store read again by the same dispatch");
+    Expect(outputs.At(2), Stored, "a dispatch reading its own stores into an unused cell");
+    run.Mixed(heap.Address() + 11 * Cell + 0x200, heap.Address() + 13 * Cell + 0x200);
+    run.Load(heap.Address() + 13 * Cell + 0x200, outputs.At(3));
+    run.Wait();
+    stores(11 * Cell + 0x200, "a store through an address beside one through a buffer");
+    stores(13 * Cell + 0x200, "a store through a buffer into an unused cell");
+    Expect(outputs.At(3), Stored, "a load through an address of what a buffer store left in an unused cell");
+    run.Store(heap.Address() + 4 * Cell - Bytes / 2);
+    run.Wait();
+    stores(4 * Cell - Bytes / 2, "a store across the edge of a used cell");
+    run.Store(heap.Address() + 15 * Cell - Bytes / 2);
+    run.Wait();
+    stores(15 * Cell - Bytes / 2, "a store across the edge of two unused cells");
+    Require(Unused() != 0, "unused memory: nothing stayed unused after the stores");
+}
+
+void DescriptorTests(AgcDriver::VulkanDevice& device) {
+    const GuestHeap heap(HeapBytes, 8);
+    const Outputs outputs(4);
+    Runner run(device);
+    const Enabled enabled;
+    run.Load(heap.Address(), outputs.At(0));
+    const auto before = Unused();
+    Require(before == HeapBytes, "unused memory: a heap of eight mappings nobody touched kept " + std::to_string(before) + " bytes out of the imports");
+    run.Copy(heap.Address() + 2 * Cell, heap.Address() + 6 * Cell);
+    run.Wait();
+    Require(Unused() <= before - 2 * Cell && Unused() >= before - 3 * Cell, "unused memory: a copy between two unused cells left " + std::to_string(Unused()) + " bytes unused");
+    run.Store(heap.Address() + 2 * Cell);
+    run.Copy(heap.Address() + 2 * Cell, heap.Address() + 10 * Cell + Block);
+    run.Load(heap.Address() + 10 * Cell + Block, outputs.At(1));
+    run.Wait();
+    Expect(outputs.At(1), Stored, "a store, a copy into an unused cell and a load of the copy");
+    run.Mixed(heap.Address() + 14 * Cell, heap.Address() + 11 * Cell, static_cast<std::uint32_t>(2 * Cell));
+    run.Load(heap.Address() + 11 * Cell, outputs.At(2));
+    run.Load(heap.Address() + 14 * Cell, outputs.At(3));
+    run.Wait();
+    Expect(outputs.At(2), Stored, "a load of a store through a buffer that spans unused cells");
+    Expect(outputs.At(3), Stored, "a load of a store through an address beside a buffer that spans unused cells");
+}
+
+void RemapTests(AgcDriver::VulkanDevice& device) {
+    const GuestHeap heap;
+    const Outputs outputs(4);
+    Runner run(device);
+    const Enabled enabled;
+    heap.Store(8 * Cell, 0x66666666u);
+    run.Load(heap.Address() + 8 * Cell, outputs.At(0));
+    run.Wait();
+    const auto before = Unused();
+    heap.Replace(6 * Cell, 4 * Cell);
+    run.Load(heap.Address() + 8 * Cell, outputs.At(1));
+    run.Wait();
+    Expect(outputs.At(0), [](std::uint32_t thread) { return thread == 0 ? 0x66666666u : 0u; }, "a load before a part was mapped again");
+    Expect(outputs.At(1), [](std::uint32_t) { return 0u; }, "a load after a part was mapped again");
+    Require(Unused() >= before + Cell, "unused memory: a used cell mapped again stayed used (" + std::to_string(Unused()) + " of " + std::to_string(before) + " bytes unused)");
+    heap.Store(8 * Cell + 4, 0x77777777u);
+    run.Load(heap.Address() + 8 * Cell, outputs.At(2));
+    run.Wait();
+    Expect(outputs.At(2), [](std::uint32_t thread) { return thread == 1 ? 0x77777777u : 0u; }, "a load after a write into a part mapped again");
+}
+
+void RandomTests(AgcDriver::VulkanDevice& device, std::uint32_t seed, std::uint32_t steps) {
+    const GuestHeap heap(HeapBytes, (seed % 3 == 0) ? 1 : (seed % 3 == 1) ? 32 : 128);
+    const Outputs outputs(steps);
+    Runner run(device);
+    const Enabled enabled;
+    std::mt19937 random(seed);
+    std::vector<std::uint32_t> model(HeapBytes / 4, 0u);
+    struct Check {
+        std::size_t output;
+        std::vector<std::uint32_t> wanted;
+        std::string what;
+    };
+    std::vector<Check> checks;
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> busy;
+    std::string history;
+    const auto offset = [&] {
+        const auto cell = random() % 16;
+        const std::array<std::uint64_t, 6> places{0, Block / 2, Block, Cell - Block, Cell - Block / 2, Cell / 2};
+        const auto place = cell * Cell + places[random() % places.size()] + (random() % 3) * 128u;
+        return std::clamp<std::uint64_t>(place - (random() % 2) * 128u, 0, HeapBytes - 1024) & ~std::uint64_t{3};
+    };
+    const auto taken = [&](std::uint64_t at, std::uint64_t bytes) { return std::any_of(busy.begin(), busy.end(), [&](const auto& range) { return range.first < at + bytes && at < range.second; }); };
+    const auto settle = [&] {
+        run.Wait();
+        busy.clear();
+        for (const auto& check : checks) {
+            for (std::uint32_t thread = 0; thread < Threads; ++thread) {
+                if (outputs.At(check.output)[thread] != check.wanted[thread]) throw std::runtime_error("unused memory: seed " + std::to_string(seed) + ", " + check.what + ": thread " + std::to_string(thread) + " read " + Hex(outputs.At(check.output)[thread]) + ", expected " + Hex(check.wanted[thread]) + "; steps:" + history);
+            }
+        }
+        checks.clear();
+    };
+    const auto storeModel = [&](std::uint64_t at) { for (std::uint32_t thread = 0; thread < Threads; ++thread) model[at / 4 + thread] = Stored(thread); };
+    const auto expect = [&](std::size_t output, std::uint64_t at, const std::string& what, std::uint32_t ahead = 0) {
+        std::vector<std::uint32_t> wanted(Threads);
+        for (std::uint32_t thread = 0; thread < Threads; ++thread) wanted[thread] = model[at / 4 + thread + ahead];
+        checks.push_back({output, std::move(wanted), what + " at " + Hex(at) + " in step " + std::to_string(output)});
+        busy.emplace_back(at, at + Bytes + 16);
+    };
+    for (std::uint32_t step = 0; step < steps; ++step) {
+        const auto at = offset();
+        const auto other = offset();
+        const auto kind = random() % 12;
+        history += " " + std::to_string(kind) + ":" + Hex(at) + "/" + Hex(other);
+        if (kind <= 1) {
+            if (taken(at, 4)) settle();
+            const auto value = static_cast<std::uint32_t>(random() | 1u);
+            heap.Store(at, value);
+            model[at / 4] = value;
+        } else if (kind == 2 || kind == 3) {
+            run.Load(heap.Address() + at, outputs.At(step));
+            expect(step, at, "a load");
+        } else if (kind == 4) {
+            run.WideLoad(heap.Address() + at, outputs.At(step));
+            expect(step, at, "a wide load", 3);
+        } else if (kind == 5) {
+            run.Store(heap.Address() + at);
+            storeModel(at);
+            busy.emplace_back(at, at + Bytes);
+        } else if (kind == 6) {
+            if (at < other + Bytes && other < at + Bytes) continue;
+            run.Copy(heap.Address() + at, heap.Address() + other);
+            std::copy_n(model.begin() + static_cast<std::ptrdiff_t>(at / 4), Threads, model.begin() + static_cast<std::ptrdiff_t>(other / 4));
+            busy.emplace_back(at, at + Bytes);
+            busy.emplace_back(other, other + Bytes);
+        } else if (kind == 7) {
+            if (at < other + Bytes && other < at + Bytes) continue;
+            run.Mixed(heap.Address() + at, heap.Address() + other);
+            storeModel(at);
+            storeModel(other);
+            busy.emplace_back(at, at + Bytes);
+            busy.emplace_back(other, other + Bytes);
+        } else if (kind == 9) {
+            const auto first = at / (Cell / 2) * (Cell / 2);
+            const auto length = std::min<std::uint64_t>((1 + random() % 6) * (Cell / 2), HeapBytes - first);
+            if (taken(first, length)) settle();
+            heap.Replace(first, length);
+            std::fill_n(model.begin() + static_cast<std::ptrdiff_t>(first / 4), length / 4, 0u);
+        } else if (kind == 10) {
+            const auto view = static_cast<std::uint32_t>(std::min<std::uint64_t>(HeapBytes - other, Cell + Cell / 2));
+            if (at < other + view && other < at + Bytes) continue;
+            run.Mixed(heap.Address() + at, heap.Address() + other, view);
+            storeModel(at);
+            storeModel(other);
+            busy.emplace_back(at, at + Bytes);
+            busy.emplace_back(other, other + view);
+        } else if (kind == 11) {
+            const auto last = HeapBytes - Bytes - (random() % 2) * Cell;
+            if (at + Bytes > last) continue;
+            run.LoadInto(heap.Address() + at, heap.Address() + last, static_cast<std::uint32_t>(HeapBytes - last + Block));
+            std::copy_n(model.begin() + static_cast<std::ptrdiff_t>(at / 4), Threads, model.begin() + static_cast<std::ptrdiff_t>(last / 4));
+            busy.emplace_back(at, at + Bytes);
+            busy.emplace_back(last, HeapBytes);
+        } else {
+            run.StoreLoad(heap.Address() + at, outputs.At(step));
+            storeModel(at);
+            expect(step, at, "a load of the same dispatch's stores");
+        }
+        if (random() % 5 == 0) settle();
+    }
+    settle();
+    for (std::uint64_t at = 0; at < HeapBytes; at += 4) {
+        if (heap.Load(at) != model[at / 4]) throw std::runtime_error("unused memory: seed " + std::to_string(seed) + ": guest memory holds " + Hex(heap.Load(at)) + " at " + Hex(at) + ", expected " + Hex(model[at / 4]) + "; steps:" + history);
+    }
+}
+
+#endif
+
+void RingTests() {
+    GuestWriteWatch::GuardedWriteRing ring;
+    std::array<std::uintptr_t, GuestWriteWatch::GuardedWriteRing::Slots> blocks{};
+    std::uint64_t seen = 0;
+    std::size_t count = 0;
+    Require(ring.Take(seen, blocks.data(), blocks.size(), count) && count == 0, "guarded writes: an empty ring reported writes");
+    ring.Note(3 * Block + 4096);
+    ring.Note(3 * Block + 8192);
+    ring.Note(4 * Block);
+    Require(ring.Count() == 2 && ring.Take(seen, blocks.data(), blocks.size(), count) && count == 2 && blocks[0] == 3 * Block && blocks[1] == 4 * Block, "guarded writes: two blocks were not reported once each");
+    ring.Note(4 * Block + 4096);
+    Require(ring.Take(seen, blocks.data(), blocks.size(), count) && count == 1 && blocks[0] == 4 * Block, "guarded writes: a block written again after it was taken was lost");
+    for (std::uintptr_t block = 0; block < GuestWriteWatch::GuardedWriteRing::Slots + 1; ++block) ring.Note(block * Block);
+    Require(!ring.Take(seen, blocks.data(), blocks.size(), count) && count == 0, "guarded writes: an overflow was reported as complete");
+    Require(ring.Take(seen, blocks.data(), blocks.size(), count) && count == 0, "guarded writes: writes were reported twice");
+}
+
+}
+
+int main(int argc, char** argv) {
+    try {
+        RingTests();
+#ifdef _WIN32
+        static_cast<void>(argc);
+        static_cast<void>(argv);
+        std::puts("skipped, untouched memory is told apart on systems with mincore");
+        return VulkanTestSkipped;
+#else
+        const auto device = OpenVulkanTestDevice();
+        if (!device) return VulkanTestSkipped;
+        const auto context = device->graphicsContext();
+        if (!GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix() || context.hostImportAlignment == 0) {
+            std::puts("skipped, no guest write watch or no host imports");
+            return VulkanTestSkipped;
+        }
+        AgcDriver::Graphics::SetImportWatch(context, AgcDriver::Graphics::ImportWatch::Watch);
+        if (argc > 2) {
+            const auto first = static_cast<std::uint32_t>(std::strtoul(argv[1], nullptr, 10));
+            const auto last = static_cast<std::uint32_t>(std::strtoul(argv[2], nullptr, 10));
+            for (auto seed = first; seed < last; ++seed) RandomTests(*device, seed, argc > 3 ? static_cast<std::uint32_t>(std::strtoul(argv[3], nullptr, 10)) : 40);
+            std::puts("unused memory random tests passed");
+            return 0;
+        }
+        ReadTests(*device);
+        StoreTests(*device);
+        DescriptorTests(*device);
+        RemapTests(*device);
+        for (std::uint32_t seed = 0; seed < 6; ++seed) RandomTests(*device, seed, 40);
+        std::puts("unused memory tests passed");
+        return 0;
+#endif
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

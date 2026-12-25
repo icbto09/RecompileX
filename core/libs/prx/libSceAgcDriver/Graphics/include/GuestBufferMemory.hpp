@@ -698,6 +698,12 @@ private:
     void addAddressStoreSpans();
     bool joinPassShadows(Recorder& recorder, std::span<Region* const> copies);
     std::shared_ptr<Buffer> regionShadow(Region& region, bool addressable) const;
+    struct UnusedSpace;
+    struct UnusedStores;
+    static std::shared_ptr<const UnusedSpace> collectUnused(const Context& context, const GuestAllocations::Lease& lease);
+    static std::vector<ShaderRecompiler::BdaAbi::Range> withUnused(std::vector<ShaderRecompiler::BdaAbi::Range> ranges, const UnusedSpace* unused);
+    void takeUnusedForDescriptor(std::uint64_t begin, std::uint64_t end);
+    void storeUnusedPages();
     void takeHeapReferences();
     void recordHeapReferences();
     std::span<const std::byte> heapReference(std::uint64_t begin);
@@ -713,6 +719,9 @@ private:
     std::size_t declaredWrites = 0;
     std::optional<std::vector<std::pair<std::uint64_t, std::uint64_t>>> storedPages;
     std::vector<StorePage> storePageEntries;
+    std::shared_ptr<const UnusedSpace> unusedSpace;
+    std::shared_ptr<const UnusedStores> unusedStores;
+    bool tookUnused = false;
     GuestAllocations::Lease lease;
     // The cached address space this build maps through (its lease pins the ranges); `regions` then
     // holds only the regions outside it (V#s, snapshots, ranges copied per build).

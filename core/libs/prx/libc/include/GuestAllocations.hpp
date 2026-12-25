@@ -11,6 +11,8 @@
 
 namespace GuestAllocations {
 
+enum class Use : std::uint8_t { Unsettled, Used, Margin, Unused };
+
 struct Range {
     std::uint64_t address;
     std::size_t bytes;
@@ -23,6 +25,7 @@ struct Range {
     std::uint64_t backingSerial = 0;
     bool gpuWritable = false;
     std::uint64_t mappingSerial = backingSerial;
+    Use use = Use::Unsettled;
 
     bool HostReadable() const noexcept { return readable || gpu; }
     bool HostWritable() const noexcept { return writable || gpuWritable; }
@@ -57,6 +60,23 @@ private:
     std::shared_ptr<const Ranges> ranges;
 };
 using Mapped = std::vector<std::weak_ptr<const Range>>;
+
+struct UseEntry {
+    std::uint64_t address = 0;
+    std::uint64_t bytes = 0;
+    std::uint64_t serial = 0;
+    std::uint32_t access = 0;
+    bool gpu = false;
+    bool candidate = false;
+    Use use = Use::Unsettled;
+};
+
+struct UseSpan {
+    std::uint64_t begin = 0;
+    std::uint64_t end = 0;
+    std::uint64_t serial = 0;
+    Use use = Use::Used;
+};
 
 extern "C" {
 void* GuestAllocationsBegin_nid_postfix();
@@ -105,6 +125,8 @@ void GuestAllocationsSetGpuMapObserver_nid_postfix(void (*callback)(const Mapped
 void GuestAllocationsSetUnmapObserver_nid_postfix(void (*callback)(std::uintptr_t address, std::size_t bytes));
 bool GuestAllocationsUnmapObservedForTest_nid_postfix();
 void GuestAllocationsNoteGpuMapping_nid_postfix(void* mutation, const void* pointer, std::size_t bytes);
+void GuestAllocationsUseEntries_nid_no_patch(std::vector<UseEntry>& entries, std::uint64_t& generation, std::uint64_t& mapped);
+bool GuestAllocationsSetUse_nid_no_patch(const std::vector<UseSpan>& spans);
 }
 
 class Mutation {

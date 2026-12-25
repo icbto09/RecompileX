@@ -1068,6 +1068,10 @@ BOOL AttachWindow(UIWindow* window) {
     setenv("APS5_PROVEN_OVERWRITE", "1", 0);
 }
 
+- (void)importOnlyUsedMemory {
+    setenv("APS5_UNUSED_MEMORY_FROM_MIB", "768", 0);
+}
+
 - (void)startGame {
     RxGame* game = self.game;
     NSString* documents = DocumentsPath();
@@ -1085,6 +1089,7 @@ BOOL AttachWindow(UIWindow* window) {
     [self keepShaderCache];
     [self limitShaderMemory];
     [self skipReplacedCopies];
+    [self importOnlyUsedMemory];
     if (NSString* roots = [NSBundle.mainBundle pathForResource:@"TrustedRoots" ofType:@"pem"]; roots != nil) setenv("SSL_CERT_FILE", roots.fileSystemRepresentation, 0);
     if (chdir(root.fileSystemRepresentation) != 0) {
         [self report:@"Cannot open the game's folder."];
