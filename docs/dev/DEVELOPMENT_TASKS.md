@@ -100,16 +100,15 @@ reset or discard unique commits or edits to recover repository access.
 
 ## Current tasks — PRAGMATA runtime (P0); Preview 4 suspended
 
-- **P0 — Player build with the trimmed mesh interface on the Mac.** With the user's approval,
-  run `bash "$HOME/recompilex-build.sh" player` and install the IPA. Tweak version 20 stays.
-- **P0 — PRAGMATA: the first scene with four barycentric values per vertex.** Read the
-  `[mesh-interface]` line of the next log. If a pair stays above 32,768 bytes, use Metal's own
-  barycentric coordinates in the pixel shader (saves 60 bytes per vertex and primitive), or run
-  each group twice with half of its primitives. Both change the recompiler and its cache once.
+- **P0 — Player build with packed vertex formats and without unit shadows on the Mac.** With the
+  user's approval, run `bash "$HOME/recompilex-build.sh" player` and install the IPA together
+  with tweak version 21.
+- **P0 — PRAGMATA: read the next log.** Compare memory, frame times and `; shadow: off` with the
+  runs of player `246d0798`, and check that images still look right without unit shadows.
 - **P1 — Refusals that time cannot cure.** A pipeline Metal refuses for its size is still tried
   three times with 12-second pauses, at the draw and before every start. MoltenVK returns the
   same result code as for a compiler process that iOS ended, so tell them apart first.
-- **P0 — Heap of about 1 GB.** Mostly blocks of 1 to 32 KiB that are not touched again. A
+- **P0 — Heap of about 1.45 GB.** Read the `heap place` lines of tweak version 21 first. Mostly blocks of 1 to 32 KiB that are not touched again. A
   prepared shader with 3.6 KiB of code keeps 19 KiB in the recompiler, three copies of its
   code among them, and PRAGMATA prepares about 5,300. Count the registry's own copies too.
   The recompiler part changes its sources, so do it together with the next item.

@@ -191,6 +191,31 @@ and samples the game without pause. Its signature check is tested against a sign
 a changed and an unsigned library. Its phone-only code ran on Linux against
 stand-ins for the Apple functions, and has not run on a phone.
 
+**The second loading screen needs a packed integer vertex format (December 25, 2026, 02:16, two user logs of player `246d0798`).**
+The trimmed mesh works: `[mesh-interface]` lists the components as expected (`1:xyw, 4:xyzw,
+7:xyzw, 10:xyzw, 13:x`), all stored pipelines were built, and the wait before the title fell from
+24.9 to 3.7 and then 0.3 seconds. Both runs finished the first loading screen and ended in the
+second after about 120 seconds: `device does not support vertex format 68`.
+
+- *Cause.* The title stores four integers of 10, 10, 10 and 2 bits in one vertex attribute. Metal
+  can only fetch the normalized forms of that layout.
+- *Fix.* The driver keeps the format in the pipeline's description and key. When it creates the
+  pipeline, it fetches the attribute as one 32-bit integer and unpacks it in the vertex shader
+  (`Graphics/src/VertexFormatUnpack.cpp`). This covers the unsigned, signed and both scaled
+  forms. Stored shaders and stored pipelines stay valid.
+- *Evidence.* `agc_driver_packed_vertex_unpack_tests` draws 4,096 vertices in each of the four
+  forms on llvmpipe and reads back every component exactly.
+- *Memory.* Both runs reached 7.5 GB and had about 0.75 GB left. The title's own memory takes
+  3.9 GB and the heap 1.45 GB, of which 0.6 GB are compressed.
+- *Unit shadows.* These device-local copies of image memory took 353 to 430 MB. In ten seconds
+  the driver wrote 9.2 GB of image data into them and copied 6.6 GB of that back to the title's
+  memory. On a phone both are the same memory, so they are now off on iOS. Setting
+  `APS5_UNIT_SHADOW_MIB` turns them on again. Nine tests of images that share memory pass both
+  ways. In the recorder tests one check fails without shadows on llvmpipe only, whose stores
+  count as CPU writes; the rest pass. The effect on the phone is not measured yet.
+- *Heap.* Tweak version 21 samples every heap block with a chance in proportion to its size and
+  writes `heap place` lines that name the code holding the most.
+
 **Metal takes meshes of up to 32,768 bytes (December 25, 2026, 01:37 and 01:44, two user logs of player `bf18f43a`).**
 Both runs ended at the same draw. Memory was not the cause: 6.0 to 6.5 GB were in use and
 about 2 GB were left. Metal refused the mesh pipeline of the new scene with `Total mesh size
