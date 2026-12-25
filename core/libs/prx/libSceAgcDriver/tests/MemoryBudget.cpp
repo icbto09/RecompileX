@@ -275,9 +275,9 @@ void processLimit() {
         return reported;
     };
     Require(limited(5 * GiB, std::nullopt).heapBudget[0] == 8 * GiB, "a process without a memory limit got another budget");
-    Require(limited(1 * GiB, 7 * GiB).heapBudget[0] == 8 * GiB - 384 * MiB, "a process that may still use most of the heap got the wrong budget");
+    Require(limited(1 * GiB, 7 * GiB).heapBudget[0] == 8 * GiB - 768 * MiB, "a process that may still use most of the heap got the wrong budget");
     Require(limited(1 * GiB, 20 * GiB).heapBudget[0] == 8 * GiB, "the process limit raised the driver's budget");
-    Require(limited(5 * GiB, 1 * GiB).heapBudget[0] == 6 * GiB - 384 * MiB, "the budget is not the usage and what the process may still allocate, less the reserve");
+    Require(limited(5 * GiB, 1 * GiB).heapBudget[0] == 6 * GiB - 768 * MiB, "the budget is not the usage and what the process may still allocate, less the reserve");
     Require(limited(5 * GiB, 100 * MiB).heapBudget[0] < 5 * GiB, "a process near its limit is not over its budget");
     Require(limited(0, 100 * MiB).heapBudget[0] == 1u, "a process near its limit without device memory reads as a heap without a budget");
     const auto roomy = limited(5 * GiB, 3 * GiB);

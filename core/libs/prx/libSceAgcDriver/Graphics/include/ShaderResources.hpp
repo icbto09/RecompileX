@@ -47,6 +47,7 @@ struct WriteIndexOutcomes {
 };
 WriteIndexOutcomes WriteIndexOutcomesCounted();
 std::uint64_t ReleaseTextureCaches(std::uint64_t bytes, bool newImage = false);
+std::uint64_t ReleaseIdleStorageImages(std::uint64_t idlePresents);
 std::uint64_t StorageReclaimScans();
 struct StorageTextureBudgetSnapshot {
     std::optional<std::uint32_t> heap;

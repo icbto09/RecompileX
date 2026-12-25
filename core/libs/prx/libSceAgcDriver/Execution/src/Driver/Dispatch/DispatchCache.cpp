@@ -1,5 +1,6 @@
 #include "prx/libSceAgcDriver/Execution/include/Driver/Driver.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Dispatch/DispatchCache.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/MemoryBudget.hpp"
 #include "ControlFlow/GraphBuilder.hpp"
 #include "Optimization/SrtWalker.hpp"
 #include <cstdlib>
@@ -51,7 +52,8 @@ std::uint64_t Driver::DispatchCacheBytes() {
     static const std::uint64_t bytes = [] {
         const char* text = std::getenv("APS5_DISPATCH_CACHE_BYTES");
         const auto parsed = text != nullptr ? std::strtoull(text, nullptr, 10) : 0ull;
-        return parsed != 0 ? static_cast<std::uint64_t>(parsed) : std::uint64_t{1} << 30u;
+        if (parsed != 0) return static_cast<std::uint64_t>(parsed);
+        return Graphics::ProcessMemoryLimited() ? std::uint64_t{64} << 20u : std::uint64_t{1} << 30u;
     }();
     return bytes;
 }

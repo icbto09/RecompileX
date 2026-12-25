@@ -1,5 +1,6 @@
 #include "prx/libSceAgcDriver/Graphics/include/MemoryBudget.hpp"
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
@@ -54,7 +55,19 @@ void CapDeviceLocalBudget(const VkPhysicalDeviceMemoryProperties& memory, VkPhys
     }
 }
 
+namespace {
+
+constexpr std::uint64_t NoOverride = std::numeric_limits<std::uint64_t>::max();
+std::atomic<std::uint64_t> processMemoryLeftForTest{NoOverride};
+
+}
+
+void OverrideProcessMemoryLeftForTest(std::optional<std::uint64_t> left) {
+    processMemoryLeftForTest.store(left.value_or(NoOverride), std::memory_order_relaxed);
+}
+
 std::optional<std::uint64_t> ProcessMemoryLeft() {
+    if (const auto left = processMemoryLeftForTest.load(std::memory_order_relaxed); left != NoOverride) return left;
 #if defined(__APPLE__) && TARGET_OS_IPHONE
     if (const std::uint64_t left = os_proc_available_memory(); left != 0) return left;
 #endif
@@ -68,7 +81,7 @@ bool ProcessMemoryLimited() {
 
 void LimitBudgetToProcess(const VkPhysicalDeviceMemoryProperties& memory, VkPhysicalDeviceMemoryBudgetPropertiesEXT& reported, std::optional<std::uint64_t> left) {
     if (!left) return;
-    constexpr std::uint64_t Reserve = 384ull << 20u;
+    constexpr std::uint64_t Reserve = 768ull << 20u;
     for (std::uint32_t heap = 0; heap < std::min<std::uint32_t>(memory.memoryHeapCount, VK_MAX_MEMORY_HEAPS); ++heap) {
         if ((memory.memoryHeaps[heap].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) == 0 || reported.heapBudget[heap] == 0) continue;
         const auto reachable = reported.heapUsage[heap] + *left;

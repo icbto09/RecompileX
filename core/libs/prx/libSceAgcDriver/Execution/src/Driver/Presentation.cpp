@@ -8,6 +8,7 @@
 #include "prx/libSceAgcDriver/Execution/include/PerformanceTimer.hpp"
 #include <algorithm>
 #include "prx/libSceAgcDriver/Execution/include/TracyZone.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/MemoryBudget.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Pipeline.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/RenderOverride.hpp"
 #include <cstdio>
@@ -102,6 +103,7 @@ void Driver::Present(const PresentationWindow& window, const DisplayBuffer* buff
     if (PerformanceTrace::Configured()) PerformanceTrace::Present(window.width, window.height, device.Load().get());
     PerformanceContext timingContext(window.timing.get());
     PerformanceTimer timing("Driver.Present");
+    static Graphics::ProcessMemoryTrim memoryTrim;
     static thread_local bool pinned = false;
     if (!pinned) {
         pinned = true;
@@ -142,6 +144,10 @@ void Driver::Present(const PresentationWindow& window, const DisplayBuffer* buff
             presenting->Resize(drawableWidth, drawableHeight);
             presenting->SelectDynamicRange(buffer);
             timing.Mark("resize");
+            if (Graphics::ProcessMemoryLimited()) {
+                presenting->ReleaseIdleMemory(memoryTrim);
+                timing.Mark("memory_trim");
+            }
             presentable = presenting->Presentable();
             if (buffer != nullptr) require(buffer->width == window.width && buffer->height == window.height, "display buffer extent differs from output");
         }
@@ -209,6 +215,10 @@ void Driver::Present(const PresentationWindow& window, const DisplayBuffer* buff
         }
         gpuReady(context);
         timing.Mark("release_and_callback");
+        if (Graphics::ProcessMemoryLimited()) {
+            memoryTrim.ReleaseHeap();
+            timing.Mark("heap_trim");
+        }
         TracyZone::MarkFrame();
         if (profile) reportPresents(waitedMs, inFlight);
         CheckFailure();

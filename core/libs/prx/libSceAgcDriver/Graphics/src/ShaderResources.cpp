@@ -1910,6 +1910,66 @@ static void claimStoredMultisampleMemory(const Context& context, const GuestText
     for (const auto& [begin, end] : WrittenStorageBytes(ArrayLayerWindow(resource, context.limits.maxImageArrayLayers), mip).bytes) ClaimMultisampleTargetStore(begin, end - begin);
 }
 
+void reportStorageImages(const StorageTextureCache& cache) {
+    if (!MemoryAccounting::Enabled()) return;
+    static std::chrono::steady_clock::time_point reported{};
+    const auto now = std::chrono::steady_clock::now();
+    if (now - reported < std::chrono::seconds(15)) return;
+    reported = now;
+    struct Kind {
+        std::uint64_t images = 0;
+        std::uint64_t bytes = 0;
+        std::uint64_t idleBytes = 0;
+    };
+    std::map<std::string, Kind> kinds;
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> ranges;
+    Kind total;
+    const auto present = Recorder::Presents();
+    for (const auto& entry : cache.entries) {
+        const auto& surface = entry.texture->Descriptor();
+        const bool idle = std::max(entry.lastPresent, entry.texture->ProvedPresent()) + StorageTexture::CapIdlePresents < present;
+        char name[96];
+        std::snprintf(name, sizeof(name), "%ux%ux%u format %u tile %u mips %u", surface.width, surface.height, surface.depthOrLastArray, surface.format, static_cast<unsigned>(surface.tileMode), surface.mipCount);
+        for (auto* kind : {&kinds[name], &total}) {
+            ++kind->images;
+            kind->bytes += entry.accounted;
+            if (idle) kind->idleBytes += entry.accounted;
+        }
+        ranges.emplace_back(surface.baseAddress, surface.baseAddress + entry.texture->GuestBytes());
+    }
+    std::ranges::sort(ranges);
+    std::uint64_t covered = 0;
+    std::uint64_t end = 0;
+    for (const auto& [first, last] : ranges) {
+        if (last <= end) continue;
+        covered += last - std::max(first, end);
+        end = last;
+    }
+    const auto mebibytes = [](std::uint64_t bytes) { return static_cast<unsigned long long>(bytes >> 20u); };
+    std::fprintf(stderr, "[storage-images] %llu images, %llu MiB, %llu MiB unused for %llu presents, over %llu MiB of guest memory\n", static_cast<unsigned long long>(total.images), mebibytes(total.bytes), mebibytes(total.idleBytes), static_cast<unsigned long long>(StorageTexture::CapIdlePresents), mebibytes(covered));
+    std::vector<std::pair<std::string, Kind>> sorted(kinds.begin(), kinds.end());
+    std::ranges::sort(sorted, [](const auto& left, const auto& right) { return left.second.bytes > right.second.bytes; });
+    if (sorted.size() > 24) sorted.resize(24);
+    for (const auto& [name, kind] : sorted) std::fprintf(stderr, "[storage-images]   %llu of %s: %llu MiB, %llu unused\n", static_cast<unsigned long long>(kind.images), name.c_str(), mebibytes(kind.bytes), mebibytes(kind.idleBytes));
+}
+
+void retireStorage(std::span<const std::shared_ptr<StorageTexture>> evicted) {
+    for (const auto& image : evicted) {
+        std::vector<std::shared_ptr<ShaderResources>> resources;
+        SharedResourceCache().RemoveImage(image.get(), &resources);
+        if (auto* recorder = Recorder::Active(); recorder != nullptr && recorder->Recording()) {
+            if (image.use_count() > 1) recorder->KeepBytes(image.get(), static_cast<std::size_t>(heldBytes(*image)));
+            for (auto& resource : resources) {
+                resource->KeepStorageImageBytes(*recorder);
+                recorder->Keep(std::move(resource));
+            }
+        }
+    }
+    auto& sampled = Textures();
+    std::lock_guard lock(sampled.mutex);
+    dropUncachedViews(sampled);
+}
+
 // `guestBytes` is the surface size when the caller described the surface already (0: described here).
 std::shared_ptr<StorageTexture> cachedStorageTexture(const Context& context, std::span<const std::uint32_t> words, const GuestTextureResource& requested, std::uint32_t mip, std::uint64_t guestBytes, bool written, std::optional<std::pair<std::uint32_t, std::uint32_t>> layers) {
     const auto viewed = ArrayLayerWindow(requested, context.limits.maxImageArrayLayers);
@@ -2030,26 +2090,12 @@ std::shared_ptr<StorageTexture> cachedStorageTexture(const Context& context, std
             cache.index[key] = cache.entries.begin();
             cache.byImage[texture.get()] = cache.entries.begin();
             texture->SetCached(true);
+            reportStorageImages(cache);
             counters.storageCreated.fetch_add(1, std::memory_order_relaxed);
             if (profile) LookupOutcomes::Add(LookupOutcomes::StorageMade, start);
         }
     }
-    for (const auto& image : evicted) {
-        std::vector<std::shared_ptr<ShaderResources>> resources;
-        SharedResourceCache().RemoveImage(image.get(), &resources);
-        if (auto* recorder = Recorder::Active(); recorder != nullptr && recorder->Recording()) {
-            if (image.use_count() > 1) recorder->KeepBytes(image.get(), static_cast<std::size_t>(heldBytes(*image)));
-            for (auto& resource : resources) {
-                resource->KeepStorageImageBytes(*recorder);
-                recorder->Keep(std::move(resource));
-            }
-        }
-    }
-    if (!evicted.empty()) {
-        auto& sampled = Textures();
-        std::lock_guard lock(sampled.mutex);
-        dropUncachedViews(sampled);
-    }
+    if (!evicted.empty()) retireStorage(evicted);
     return texture;
 }
 
@@ -2381,6 +2427,38 @@ std::uint64_t ReleaseTextureCaches(std::uint64_t bytes, bool newImage) {
     }
     if (profile) LookupOutcomes::Add(LookupOutcomes::Release, releaseStart);
     return freed;
+}
+
+std::uint64_t ReleaseIdleStorageImages(std::uint64_t idlePresents) {
+    Require(GuestMemory::GpuMutex().HeldByThisThread(), "idle storage images are released under the GPU mutex");
+    const auto present = Recorder::Presents();
+    if (present <= idlePresents) return 0;
+    const auto releasedBefore = ImageMemoryReleasedBytes();
+    std::vector<std::shared_ptr<StorageTexture>> evicted;
+    {
+        auto& cache = StorageTextures();
+        std::lock_guard lock(cache.mutex);
+        const CacheHold held(storageCacheHeld);
+        for (auto it = cache.entries.end(); it != cache.entries.begin();) {
+            --it;
+            if (it->lastPresent + idlePresents >= present) break;
+            const auto next = std::next(it);
+            if (it->texture->ProvedPresent() + idlePresents >= present || it->texture->TakeUsed()) {
+                it->lastPresent = present;
+                it->lastSubmission = Recorder::SubmittedBatches();
+                cache.entries.splice(cache.entries.begin(), cache.entries, it);
+            } else if (it->texture->Dirty()) {
+                continue;
+            } else {
+                evicted.push_back(evictStorage(cache, it, true, "idle image"));
+            }
+            it = next;
+        }
+    }
+    if (evicted.empty()) return 0;
+    retireStorage(evicted);
+    evicted.clear();
+    return ImageMemoryReleasedBytes() - releasedBefore;
 }
 
 bool StorageImageCached(const Context& context, const StorageTexture* image) {

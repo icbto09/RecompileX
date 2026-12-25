@@ -9,6 +9,7 @@
 #include "prx/libSceAgcDriver/Execution/include/Recipe.hpp"
 #include "prx/libSceAgcDriver/Execution/include/ComputePipelineCapture.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/ProcessMemoryTrim.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
 #include "prx/libc/include/GuestAllocations.hpp"
 #include <array>
@@ -276,6 +277,7 @@ public:
     void Resize(std::uint32_t width, std::uint32_t height);
     void SelectDynamicRange(const DisplayBuffer* buffer);
     bool Presentable() const;
+    std::uint64_t ReleaseIdleMemory(Graphics::ProcessMemoryTrim& trim) const { return trim.ReleaseIdle(graphicsContext()); }
     bool DualSrcBlend() const;
     bool PrimitiveListRestart() const;
     bool SamplerFilterMinmax() const;

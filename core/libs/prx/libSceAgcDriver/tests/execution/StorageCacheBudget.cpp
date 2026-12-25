@@ -130,6 +130,82 @@ int RetainedBatch() {
     return 0;
 }
 
+int Idle() {
+    using AgcDriver::Graphics::ReleaseIdleStorageImages;
+    constexpr std::uint64_t Presents = 5;
+#ifdef _WIN32
+    Require(_putenv_s("APS5_TEXTURE_CACHE_MIB", "64") == 0, "cannot set the test cache budget");
+#else
+    Require(setenv("APS5_TEXTURE_CACHE_MIB", "64", 1) == 0, "cannot set the test cache budget");
+#endif
+    const auto device = OpenVulkanTestDevice();
+    if (!device) return VulkanTestSkipped;
+    std::vector<std::uint32_t> storage((SurfaceBytes + MaxSurfaces * Stride + Stride) / 4u, 0u);
+    auto* texels = reinterpret_cast<std::uint32_t*>((reinterpret_cast<std::uintptr_t>(storage.data()) + Stride - 1u) & ~std::uintptr_t{Stride - 1u});
+    const auto base = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(texels));
+    const auto blockBytes = static_cast<std::size_t>(SurfaceBytes + (MaxSurfaces - 1u) * Stride);
+    {
+        GuestAllocations::Mutation mutation;
+        mutation.Add(texels, blockBytes, true, true, true);
+    }
+    const auto release = [&] {
+        device->WaitIdle();
+        AgcDriver::Graphics::ClearCachedTextures(device->Device());
+        GuestAllocations::Mutation mutation;
+        mutation.Remove(texels);
+    };
+    const auto cached = [&](std::uint32_t surface) { return StorageTexture::FindLive(base + surface * Stride, SurfaceBytes) != nullptr; };
+    const auto idle = [&] {
+        std::lock_guard gpu(AgcDriver::GuestMemory::GpuMutex());
+        return ReleaseIdleStorageImages(Presents);
+    };
+    const auto present = [](std::uint64_t count) {
+        for (std::uint64_t index = 0; index < count; ++index) Recorder::CountPresent();
+    };
+    try {
+        std::uint64_t allocated = 0;
+        for (const std::uint32_t surface : {0u, 1u, 2u, 3u}) {
+            const auto image = Store(*device, base, surface);
+            Require(image != nullptr, "surface " + std::to_string(surface) + " has no cached storage image");
+            allocated = image->AllocationBytes();
+        }
+        const auto dirty = [&] {
+            const auto image = Store(*device, base, 4, false);
+            return image != nullptr && image->Dirty();
+        }();
+        Require(dirty, "a store without a flush left no pending results on surface 4");
+        Require(idle() == 0, "images were released before enough presents passed");
+        present(Presents);
+        Require(Store(*device, base, 1) != nullptr, "surface 1 is not cached");
+        present(1);
+        {
+            const auto noted = StorageTexture::FindLive(base + 2u * Stride, SurfaceBytes);
+            Require(noted != nullptr, "surface 2 left the cache before the release");
+            noted->NoteUsed(Recorder::SubmittedBatches());
+        }
+        const auto freed = idle();
+        device->WaitIdle();
+        Require(freed == 2u * allocated, "a release of idle images counted " + std::to_string(freed) + " bytes, not the " + std::to_string(2u * allocated) + " bytes of two images");
+        Require(!cached(0) && !cached(3), "an idle image without pending results survived");
+        Require(cached(1), "a release of idle images took one used " + std::to_string(1) + " present ago");
+        Require(cached(2), "a release of idle images took one a draw noted as used");
+        Require(cached(4), "a release of idle images took one with pending results");
+        StorageTexture::FlushPending(base + 4u * Stride, static_cast<std::size_t>(SurfaceBytes), nullptr, "test");
+        device->WaitIdle();
+        Require(idle() == allocated && !cached(4), "a release did not take the idle image once its results were stored");
+        present(Presents + 1u);
+        Require(Store(*device, base, 0) != nullptr, "a released surface cannot be used again");
+        Require(texels[0] == texels[Stride / 4u], "a released surface lost its texels");
+        Require(idle() == 2u * allocated && !cached(1) && !cached(2) && cached(0), "a later release did not take the images idle by then");
+    } catch (...) {
+        release();
+        throw;
+    }
+    release();
+    std::puts("storage cache idle release tests passed");
+    return 0;
+}
+
 int Stalled(bool enabled) {
     constexpr std::uint64_t Submissions = 16;
     constexpr std::uint64_t Keep = 8;
@@ -242,6 +318,7 @@ int Stalled(bool enabled) {
 int main(int argc, char** argv) {
     try {
         if (argc == 2 && std::string(argv[1]) == "--retained-batch") return RetainedBatch();
+        if (argc == 2 && std::string(argv[1]) == "--idle") return Idle();
         if (argc == 2 && std::string(argv[1]) == "--stalled") return Stalled(true);
         if (argc == 2 && std::string(argv[1]) == "--stalled-unset") return Stalled(false);
         const bool budgetOnly = argc == 2 && std::string(argv[1]) == "--budget-only";

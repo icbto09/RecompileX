@@ -184,6 +184,7 @@ struct StorageTraffic {
     std::map<std::string, std::pair<std::uint64_t, std::uint64_t>> uploadReasons;
     std::map<std::string, std::pair<std::uint64_t, std::uint64_t>> drawnStores;
     std::map<std::string, std::uint64_t> evictions;
+    std::map<std::string, std::pair<std::uint64_t, std::uint64_t>> imagePairs;
     std::uint64_t directWriteBacks = 0;
     std::chrono::steady_clock::time_point lastReport = std::chrono::steady_clock::now();
 };
@@ -239,6 +240,11 @@ void reportStorageTraffic(StorageTraffic& traffic) {
     const auto partialUploadCount = take(partialUploads), partialWriteBackCount = take(partialWriteBacks);
     const auto uploadMiB = take(partialUploadBytes) / 1048576.0, writeBackMiB = take(partialWriteBackBytes) / 1048576.0;
     AgcDriver::ProfilePrint_nid_no_patch( "[storage] uploads by path (count/MiB, 10 s):%s; %llu write-backs GPU-direct, %llu stored nothing; block units: partial uploads %llu/%.1f, partial write-backs %llu/%.1f, %llu widened to every pending unit, units dropped %llu, superseded %llu, handed over at %llu clear-key refreshes and %llu image creations (%llu units superseded), dropped unregistered %llu, kept over a key flip %llu%s, pretest skipped %llu, held for a queued draw read %llu, evicted stale %llu; refreshes proved %llu, %llu of them over pending driver key stores (cumulative); drawn linear targets: stores by reason (count/MiB):%s, pending %zu images / %.1f MiB, oldest %.1f ms\n", line.c_str(), static_cast<unsigned long long>(traffic.directWriteBacks), take(emptyWriteBacks), partialUploadCount, uploadMiB, partialWriteBackCount, writeBackMiB, take(coalescedWriteBacks), take(unitsDropped), take(unitsSuperseded), take(clearHandOvers), take(creationHandOvers), take(handedOverSuperseded), take(unregisteredDropped), take(keyFlipKept), ShadowReport().c_str(), take(pretestSkipped), take(queuedReadHeld), take(staleEvicted), static_cast<unsigned long long>(refreshesProved.load(std::memory_order_relaxed)), static_cast<unsigned long long>(refreshesProvedPendingKeys.load(std::memory_order_relaxed)), drawnLine.c_str(), drawn.images, drawn.bytes / 1048576.0, drawn.oldestMs);
+    std::vector<std::pair<std::string, std::pair<std::uint64_t, std::uint64_t>>> pairs(traffic.imagePairs.begin(), traffic.imagePairs.end());
+    std::ranges::sort(pairs, [](const auto& left, const auto& right) { return left.second.second > right.second.second; });
+    if (pairs.size() > 12) pairs.resize(12);
+    for (const auto& [name, totals] : pairs) AgcDriver::ProfilePrint_nid_no_patch("[storage-pairs] (10 s) %llu write-backs, %.1f MiB: %s\n", static_cast<unsigned long long>(totals.first), totals.second / 1048576.0, name.c_str());
+    traffic.imagePairs.clear();
     traffic.writeBacks.clear();
     traffic.uploadReasons.clear();
     traffic.drawnStores.clear();
@@ -289,6 +295,22 @@ void countStorageWriteBack(std::uint64_t bytes, bool direct, bool drawn = false)
         stores.second += bytes;
     }
     reportStorageTraffic(traffic);
+}
+
+std::string describeSurface(const GuestTextureResource& surface) {
+    char text[128];
+    std::snprintf(text, sizeof(text), "0x%llx %ux%ux%u format %u tile %u mips %u", static_cast<unsigned long long>(surface.baseAddress), surface.width, surface.height, surface.depthOrLastArray, surface.format, static_cast<unsigned>(surface.tileMode), surface.mipCount);
+    return text;
+}
+
+void countImagePair(const GuestTextureResource& stored, const GuestTextureResource* wanted, std::uint64_t bytes) {
+    if (!LookupOutcomes::Profiled()) return;
+    const auto name = describeSurface(stored) + (wanted != nullptr ? " stored for " + describeSurface(*wanted) : std::string(" stored")) + " (" + (flushReason != nullptr ? flushReason : "other") + ")";
+    auto& traffic = Traffic();
+    std::lock_guard lock(traffic.mutex);
+    auto& totals = traffic.imagePairs[name];
+    ++totals.first;
+    totals.second += bytes;
 }
 
 void countStorageEviction(const char* reason) {
@@ -2651,6 +2673,11 @@ bool FillClearColor(VkFormat format, std::uint32_t elementBytes, std::span<const
 // so the comparison with guest memory must not flush them.
 struct RefreshingTag;
 using Refreshing = HostThreadSlot<const StorageTexture*, RefreshingTag>;
+
+const GuestTextureResource* refreshedSurface() {
+    const auto* image = Refreshing::Get();
+    return image != nullptr ? &image->Descriptor() : nullptr;
+}
 
 void FlushHook(std::uint64_t address, std::size_t bytes) {
     StorageTexture::FlushPending(address, bytes);
@@ -9289,6 +9316,7 @@ void StorageTexture::storeLayers(const std::vector<bool>& layers) {
             // The kept blocks alone pass through the retiler (windows of their slices).
             const auto storedBytes = writeBackWindows(segments, keep, firstStored, lastStored, shadowed, imported, saveUnits.empty() ? nullptr : savedBytes.get());
             countStorageWriteBack(storedBytes, true);
+            countImagePair(descriptor, refreshedSurface(), storedBytes);
             if (profile) Profile().storageGpu += timer.lap();
             forgetStored();
             traceKeyStore("block write-back", descriptor, guestBytes);
@@ -9304,6 +9332,7 @@ void StorageTexture::storeLayers(const std::vector<bool>& layers) {
             PublishShadow(stampBegin, static_cast<std::size_t>(stampEnd - stampBegin), PublishScope::PartialUnits, PublishReason::Upload);
             const auto storedBytes = storeDrawnRect(drawn, segments, stores, saveUnits);
             countStorageWriteBack(storedBytes, true, true);
+            countImagePair(descriptor, refreshedSurface(), storedBytes);
             if (profile) Profile().storageGpu += timer.lap();
             forgetStored();
             uploadedKeys = DccKeys::Uncompressed;
@@ -9459,6 +9488,7 @@ void StorageTexture::storeLayers(const std::vector<bool>& layers) {
             if (drawn.drawn) noteStore(recorder->LastWriteNote(firstStored, static_cast<std::size_t>(lastStored - firstStored)));
         }
         countStorageWriteBack(storedBytes, true, drawn.drawn);
+        countImagePair(descriptor, refreshedSurface(), storedBytes);
         if (profile) Profile().storageGpu += timer.lap();
         // The guest bytes now differ from `original`; other caches of the range see the write.
         forgetStored();
@@ -9588,6 +9618,7 @@ void StorageTexture::storeLayers(const std::vector<bool>& layers) {
     std::uint64_t storedBytes = 0;
     for (const auto& [from, to] : stores) storedBytes += to - from;
     countStorageWriteBack(drawn.rect ? storedBytes : guestBytes, false, drawn.drawn);
+    countImagePair(descriptor, refreshedSurface(), drawn.rect ? storedBytes : guestBytes);
     if (profile) Profile().storageGpu += timer.lap();
     if (dump) {
         char name[64];

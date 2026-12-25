@@ -1,0 +1,57 @@
+#include "prx/libSceAgcDriver/Graphics/include/ProcessMemoryTrim.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/BufferPool.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/MemoryBudget.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/ShaderResources.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/Texture.hpp"
+#include <cstdio>
+
+#ifdef __APPLE__
+#include <malloc/malloc.h>
+#endif
+
+namespace AgcDriver::Graphics {
+
+namespace {
+
+constexpr std::uint64_t LowProcessMemory = 2560ull << 20u;
+constexpr auto IdleInterval = std::chrono::seconds(1);
+constexpr auto BufferIdle = std::chrono::seconds(2);
+constexpr auto HeapInterval = std::chrono::seconds(10);
+constexpr auto ReportInterval = std::chrono::seconds(10);
+
+bool memoryLow() {
+    const auto left = ProcessMemoryLeft();
+    return left && *left < LowProcessMemory;
+}
+
+}
+
+std::uint64_t ProcessMemoryTrim::ReleaseIdle(const Context& context, std::chrono::steady_clock::time_point now) {
+    if (now - idleReleased < IdleInterval || !memoryLow()) return 0;
+    idleReleased = now;
+    const auto images = ReleaseIdleStorageImages(StorageTexture::CapIdlePresents);
+    const std::uint64_t buffers = context.bufferPool != nullptr ? context.bufferPool->ReleaseIdle(BufferIdle, now) : 0u;
+    imageBytes += images;
+    bufferBytes += buffers;
+    if (imageBytes + bufferBytes != 0 && now - reported >= ReportInterval) {
+        reported = now;
+        std::fprintf(stderr, "[memory-trim] released %llu MiB of images unused for %llu presents and %llu MiB of unused buffers\n", static_cast<unsigned long long>(imageBytes >> 20u), static_cast<unsigned long long>(StorageTexture::CapIdlePresents), static_cast<unsigned long long>(bufferBytes >> 20u));
+        imageBytes = 0;
+        bufferBytes = 0;
+    }
+    return images + buffers;
+}
+
+std::uint64_t ProcessMemoryTrim::ReleaseHeap(std::chrono::steady_clock::time_point now) {
+    if (now - heapReleased < HeapInterval || !memoryLow()) return 0;
+    heapReleased = now;
+    std::uint64_t released = 0;
+#ifdef __APPLE__
+    const auto started = std::chrono::steady_clock::now();
+    released = malloc_zone_pressure_relief(nullptr, 0);
+    if (released >= std::uint64_t{1} << 20u) std::fprintf(stderr, "[memory-trim] the heap gave back %llu MiB in %.0f ms\n", static_cast<unsigned long long>(released >> 20u), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
+#endif
+    return released;
+}
+
+}

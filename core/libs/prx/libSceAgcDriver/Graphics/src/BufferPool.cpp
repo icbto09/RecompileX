@@ -682,6 +682,34 @@ VkDeviceSize BufferPool::reclaimIdleDevice(std::uint32_t heap, VkDeviceSize byte
     return released;
 }
 
+VkDeviceSize BufferPool::ReleaseIdle(std::chrono::steady_clock::duration idle, std::chrono::steady_clock::time_point now) {
+    std::vector<BufferAllocation> evicted;
+    {
+        std::lock_guard lock(mutex);
+        if (idleReleaseRead && now - *idleReleaseRead < idle) return 0;
+        const bool measured = idleReleaseRead.has_value();
+        const auto cutoff = std::exchange(idleReleaseClock, clock);
+        idleReleaseRead = now;
+        if (!measured) return 0;
+        for (auto* tier : {&smallTier, &largeTier, &deviceTier, &smallDeviceTier}) {
+            for (auto list = tier->free.begin(); list != tier->free.end();) {
+                auto& slots = list->second;
+                while (!slots.empty() && slots.front().lastUse <= cutoff && slots.front().allocation.buffer != VK_NULL_HANDLE && !slots.front().allocation.slab) {
+                    evicted.push_back(slots.front().allocation);
+                    tier->retainedBytes -= slots.front().allocation.allocationBytes;
+                    --tier->slots;
+                    ++tier->evictions;
+                    slots.pop_front();
+                }
+                list = slots.empty() ? tier->free.erase(list) : std::next(list);
+            }
+        }
+    }
+    VkDeviceSize released = 0;
+    for (const auto& allocation : evicted) released += destroy(allocation, true);
+    return released;
+}
+
 std::size_t BufferPool::MaxSlots() {
     // APS5_BUFFER_POOL_SLOTS=<n> bounds the retained allocations; 64 is the capacity the pool had
     // before least-recently-used retention, for A/B runs.

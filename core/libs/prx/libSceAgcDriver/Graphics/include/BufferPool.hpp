@@ -61,6 +61,7 @@ public:
     static VkDeviceSize DeviceBudget(const VkPhysicalDeviceMemoryProperties& memory, const VkPhysicalDeviceMemoryBudgetPropertiesEXT* reported = nullptr, bool integratedGpu = false);
     static VkDeviceSize ReclaimTarget(VkDeviceSize bytes);
     VkDeviceSize ReleaseRetained() { return trim(); }
+    VkDeviceSize ReleaseIdle(std::chrono::steady_clock::duration idle, std::chrono::steady_clock::time_point now);
     ~BufferPool();
     BufferPool(const BufferPool&) = delete;
     BufferPool& operator=(const BufferPool&) = delete;
@@ -231,6 +232,8 @@ private:
     std::uint64_t reclaimBefore = 0;
     std::array<std::uint64_t, VK_MAX_MEMORY_HEAPS> scannedIdleClocks{};
     std::uint64_t scannedStorageIdleClock = 0;
+    std::optional<std::chrono::steady_clock::time_point> idleReleaseRead;
+    std::uint64_t idleReleaseClock = 0;
     AgcDriver::Mutex slabMutex;
     std::unordered_map<std::uint64_t, Slab> slabs;
     std::unordered_map<VkDeviceMemory, std::unique_ptr<SlabBlock>> slabBlocks;

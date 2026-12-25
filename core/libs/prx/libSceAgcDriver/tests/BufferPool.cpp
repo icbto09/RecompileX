@@ -1,5 +1,8 @@
 #include "prx/libSceAgcDriver/Graphics/include/BufferPool.hpp"
+#include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/MemoryAccounting.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/MemoryBudget.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/ProcessMemoryTrim.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ShaderResources.hpp"
 #include "AllocationFailure.hpp"
@@ -14,6 +17,8 @@
 #include <deque>
 #include <initializer_list>
 #include <map>
+#include <mutex>
+#include <optional>
 #include <limits>
 #include <memory>
 #include <new>
@@ -1218,6 +1223,43 @@ void IdleDeviceReclaim() {
     Expect(mock.liveBytes == 0 && mock.liveBuffers.empty(), "idle device reclaim leaked an allocation");
 }
 
+void IdleRelease() {
+    using namespace std::chrono_literals;
+    mock = MockDevice{};
+    {
+        auto context = mockContext();
+        const auto start = std::chrono::steady_clock::now();
+        const auto release = [&](std::chrono::steady_clock::duration at) { return context.bufferPool->ReleaseIdle(2s, start + at); };
+        Buffer active(context, 3 * MiB, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+        { Buffer idle(context, 4 * MiB, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT); }
+        { DeviceBuffer idle(context, 2 * MiB, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT); }
+        Expect(release(0s) == 0 && mock.frees == 0, "the first look at the pool released a buffer without knowing how long it was idle");
+        Expect(release(1s) == 0 && mock.frees == 0, "a buffer was released before the idle time passed");
+        { Buffer working(context, 5 * MiB, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT); }
+        Expect(release(2s) == 6 * MiB && mock.frees == 2, "two idle buffers were not released after the idle time");
+        Expect(mock.liveBytes == 8 * MiB && mock.liveBuffers.contains(active.Handle()), "a release of idle buffers took a used one");
+        for (int round = 2; round < 5; ++round) {
+            { Buffer working(context, 5 * MiB, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT); }
+            Expect(release(std::chrono::seconds(2 * round)) == 0 && mock.liveBytes == 8 * MiB, "a buffer used in every interval was released");
+        }
+        Expect(release(10s) == 5 * MiB && mock.liveBytes == 3 * MiB, "a buffer that is no longer used was not released");
+        const auto attempts = mock.attempts;
+        { Buffer again(context, 4 * MiB, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT); }
+        Expect(mock.attempts == attempts + 1, "a released size cannot be allocated again");
+        AgcDriver::Graphics::ProcessMemoryTrim trim;
+        std::lock_guard gpu(AgcDriver::GuestMemory::GpuMutex());
+        AgcDriver::Graphics::OverrideProcessMemoryLeftForTest(4096ull * MiB);
+        for (int second = 20; second < 30; ++second) Expect(trim.ReleaseIdle(context, start + std::chrono::seconds(second)) == 0, "idle buffers were released with enough memory left");
+        AgcDriver::Graphics::OverrideProcessMemoryLeftForTest(1024ull * MiB);
+        VkDeviceSize trimmed = 0;
+        for (int second = 30; second < 40; ++second) trimmed += trim.ReleaseIdle(context, start + std::chrono::seconds(second));
+        AgcDriver::Graphics::OverrideProcessMemoryLeftForTest(std::nullopt);
+        Expect(trimmed == 4 * MiB && mock.liveBytes == 3 * MiB, "idle buffers were not released with little memory left");
+        Expect(trim.ReleaseIdle(context, start + 60s) == 0, "a process without a limit released idle buffers");
+    }
+    Expect(mock.liveBytes == 0 && mock.liveBuffers.empty(), "an idle release leaked a resource");
+}
+
 void IdleReclaimSkipsHostPlaced() {
     mock = MockDevice{};
     {
@@ -1893,6 +1935,7 @@ int main(int argc, char** argv) {
         HostPlacement();
         HostSlotBeforeCacheRelease();
         RefusedDevicePlacement();
+        IdleRelease();
         IdleReclaimSkipsHostPlaced();
         StagingHeadroom();
         BothHeapsOverBudget();
