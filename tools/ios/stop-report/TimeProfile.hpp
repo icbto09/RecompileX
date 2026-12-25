@@ -14,6 +14,14 @@ struct ThreadUse {
 template <typename Host>
 class TimeProfile {
 public:
+    static constexpr int Levels = 8;
+
+    static bool Same(const uint64_t* left, const uint64_t* right) {
+        for (int index = 0; index < Levels; ++index)
+            if (left[index] != right[index]) return false;
+        return true;
+    }
+
     static void Sample(uint64_t length) {
         constexpr uint64_t Millisecond = 1000000;
         constexpr uint64_t Settle = 200 * Millisecond;
@@ -53,10 +61,10 @@ public:
         uint32_t count = 0;
         int16_t thread = -1;
         bool running = false;
-        uint64_t code[3] = {};
+        uint64_t code[Levels] = {};
 
         bool Is(int owner, bool runs, const uint64_t* wanted) const {
-            return thread == owner && running == runs && code[0] == wanted[0] && code[1] == wanted[1] && code[2] == wanted[2];
+            return thread == owner && running == runs && Same(code, wanted);
         }
     };
 
@@ -74,7 +82,7 @@ public:
 
         void Add(int thread, bool running, const uint64_t* code) {
             uint64_t mixed = static_cast<uint64_t>(thread) * 2 + (running ? 1 : 0);
-            for (int index = 0; index < 3; ++index) mixed = (mixed ^ code[index]) * 0x9e3779b97f4a7c15, mixed ^= mixed >> 29;
+            for (int index = 0; index < Levels; ++index) mixed = (mixed ^ code[index]) * 0x9e3779b97f4a7c15, mixed ^= mixed >> 29;
             for (uint32_t step = 0; step < Places; ++step) {
                 Place& place = places[(mixed + step) % Places];
                 if (place.count != 0 && !place.Is(thread, running, code)) continue;
@@ -83,7 +91,7 @@ public:
                     ++used;
                     place.thread = static_cast<int16_t>(thread);
                     place.running = running;
-                    for (int index = 0; index < 3; ++index) place.code[index] = code[index];
+                    for (int index = 0; index < Levels; ++index) place.code[index] = code[index];
                 }
                 ++place.count;
                 return;
@@ -97,15 +105,15 @@ private:
 
     static constexpr int MostThreads = 256;
     static constexpr int MostChosen = 12;
-    static constexpr int MostFrames = 14;
+    static constexpr int MostFrames = 24;
     static constexpr int MostMerged = 48;
     static constexpr int MostShown = 7;
     static constexpr uint64_t Block = 128;
 
     struct Sum {
         uint32_t count;
-        uint64_t code[3];
-        uint64_t symbol[3];
+        uint64_t code[Levels];
+        uint64_t symbol[Levels];
     };
 
     static inline unsigned int ports[MostThreads];
@@ -143,11 +151,11 @@ private:
         if (count == 0) return;
         ++samples[at];
         if (running) ++runs[at];
-        uint64_t code[3] = {};
+        uint64_t code[Levels] = {};
         int kept = 0;
         if (running) code[kept++] = frames[0] / Block * Block;
         const bool alone = running && !Host::System(frames[0]);
-        const int most = running ? 2 : 3;
+        const int most = running ? 2 : Levels;
         for (int index = 1; index < count && kept < most && !alone; ++index)
             if (!Host::System(frames[index]) && (kept == 0 || code[kept - 1] != frames[index])) code[kept++] = frames[index];
         if (kept == 0) code[0] = frames[0];
@@ -172,12 +180,12 @@ private:
         for (int index = 0; index < found; ++index) {
             const Place& place = table.places[largest[index]];
             Sum sum{place.count, {}, {}};
-            for (int part = 0; part < 3; ++part) {
+            for (int part = 0; part < Levels; ++part) {
                 sum.code[part] = place.code[part];
                 sum.symbol[part] = place.code[part] != 0 ? Host::Symbol(place.code[part]) : 0;
             }
             int same = 0;
-            while (same < merged && !(sums[same].symbol[0] == sum.symbol[0] && sums[same].symbol[1] == sum.symbol[1] && sums[same].symbol[2] == sum.symbol[2])) ++same;
+            while (same < merged && !Same(sums[same].symbol, sum.symbol)) ++same;
             if (same == merged) sums[merged++] = sum;
             else sums[same].count += sum.count;
         }
@@ -199,7 +207,7 @@ private:
             if (share == 0) break;
             line.Text(running ? "   runs percent" : "   waits percent");
             line.Decimal(share);
-            for (int part = 0; part < 3; ++part)
+            for (int part = 0; part < Levels; ++part)
                 if (sums[index].code[part] != 0) Host::WriteCode(line, sums[index].code[part]);
             line.Write();
         }

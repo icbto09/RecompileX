@@ -2858,10 +2858,30 @@ bool materializeMipClear(const Context& context, const ColorTarget& color, std::
     return true;
 }
 
+bool scissorCovers(const State& state, const ColorTarget& color) {
+    return state.scissor.offset.x <= 0 && state.scissor.offset.y <= 0 && state.scissor.extent.width >= color.extent.width && state.scissor.extent.height >= color.extent.height;
+}
+
+std::string describeTargetUse(const State& state, const ColorTarget& color) {
+    std::string use = scissorCovers(state, color) ? "drawn to" : "drawn to in part";
+    for (std::size_t index = 0; index < state.colors.size() && index < state.blends.size(); ++index) {
+        if (state.colors[index].address != color.address) continue;
+        constexpr VkColorComponentFlags All = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+        if (state.blends[index].blendEnable != VK_FALSE) use += ", blended";
+        if ((state.blends[index].colorWriteMask & All) != All) use += ", masked";
+        break;
+    }
+    if (state.depth) use += ", with depth";
+    if (color.dccAddress != 0) use += ", DCC";
+    return use;
+}
+
 template<typename TLookup>
 std::shared_ptr<StorageTexture> refreshResidentTarget(const Context& context, const State& state, const ColorTarget& color, DrawOutcome& outcome, bool profile, const TLookup& lookup) {
     const auto lookupStart = profile ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     const auto walkedBefore = profile ? GuestMemory::ThreadCollectedBytes() : 0;
+    const auto use = profile ? describeTargetUse(state, color) : std::string();
+    const StorageTexture::UseScope named(use.empty() ? nullptr : use.c_str());
     std::shared_ptr<StorageTexture> resident;
     try {
         resident = lookup();
@@ -2884,8 +2904,7 @@ std::shared_ptr<StorageTexture> refreshResidentTarget(const Context& context, co
         }
         outcome.lookupUs += lookupUs;
         outcome.pagesWalked += (GuestMemory::ThreadCollectedBytes() - walkedBefore) / 4096;
-        const bool fullScissor = state.scissor.offset.x <= 0 && state.scissor.offset.y <= 0 && state.scissor.extent.width >= color.extent.width && state.scissor.extent.height >= color.extent.height;
-        ++(fullScissor ? outcome.fullScissorLookups : outcome.partialLookups);
+        ++(scissorCovers(state, color) ? outcome.fullScissorLookups : outcome.partialLookups);
     }
     return resident;
 }

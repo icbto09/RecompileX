@@ -1917,7 +1917,7 @@ void Prepare() {
     constexpr const char* Kernel = "EnterGuestMainStack_nid_no_patch";
     constexpr const char* Runtime = "LibcRunEndFlush_nid_no_patch";
     Line line;
-    line.Text(" version 21");
+    line.Text(" version 22");
     line.Write();
     WatchHeap();
     Redirect(Kernel, "_pthread_create", reinterpret_cast<const void*>(CreateThread));

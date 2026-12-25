@@ -1561,6 +1561,7 @@ void reportHostResidency() {
 #endif
 
 std::shared_ptr<Texture> cachedTexture(const Context& context, std::span<const std::uint32_t> words, const GuestTextureResource& requested, VkComponentMapping components, std::uint64_t guestBytes, bool depthCompare, VkImageViewType multisampleViewType, bool layerRows) {
+    const StorageTexture::UseScope named("read as a texture");
 #ifdef _WIN32
     reportHostResidency();
 #endif
@@ -1903,6 +1904,28 @@ static std::optional<StorageTexture::OverwriteClaim> OverwriteClaimFor(std::span
     auto written = WrittenStorageBytes(resource, mip);
     if (written.bytes.empty() || OverwriteAliased(shaders, binding, element, written.bytes)) return std::nullopt;
     return StorageTexture::OverwriteClaim{resource.baseAddress, resource.width, resource.height, std::move(written.bytes)};
+}
+
+static std::string DescribeStorageUse(std::span<const CompiledShader> shaders, const ShaderRecompiler::DescriptorBinding& binding, std::uint32_t element, const GuestTextureResource& resource, std::uint32_t mip, bool firstLayer, bool written) {
+    if (!LookupOutcomes::Profiled()) return {};
+    const auto* dispatch = OverwriteDispatch();
+    const auto outcome = [&]() -> const char* {
+        if (!written) return "read by";
+        if (dispatch == nullptr) return "stored to by a draw or an indirect dispatch,";
+        if (element >= binding.imageOverwrites.size() || !binding.imageOverwrites[element].proved) return "stored to without a proof by";
+        if (firstLayer || resource.dimension != TextureDimension::k2D || mip != resource.baseLevel || mip >= resource.mipCount) return "stored to in a layer or level by";
+        if (!ShaderRecompiler::ImageOverwriteCovers(binding.imageOverwrites[element], *dispatch, std::max(1u, resource.width >> mip), std::max(1u, resource.height >> mip))) return "stored to in part by";
+        const auto stored = WrittenStorageBytes(resource, mip);
+        if (stored.bytes.empty() || OverwriteAliased(shaders, binding, element, stored.bytes)) return "replaced beside another use of its memory by";
+        return resource.dccAddress != 0 ? "replaced with DCC by" : "replaced by";
+    }();
+    char program[32];
+    std::snprintf(program, sizeof(program), " 0x%llx", static_cast<unsigned long long>(NamedDispatch()));
+    return outcome + std::string(program);
+}
+
+static const char* UseName(const std::string& use) {
+    return use.empty() ? nullptr : use.c_str();
 }
 
 static void claimStoredMultisampleMemory(const Context& context, const GuestTextureResource& resource, std::uint64_t guestBytes, std::uint32_t mip) {
@@ -2492,6 +2515,11 @@ bool StorageImagesCached(const Context& context, std::span<const StorageTexture*
 const ShaderRecompiler::ImageOverwriteDispatch*& OverwriteDispatch() {
     thread_local const ShaderRecompiler::ImageOverwriteDispatch* dispatch = nullptr;
     return dispatch;
+}
+
+std::uint64_t& NamedDispatch() {
+    thread_local std::uint64_t program = 0;
+    return program;
 }
 
 std::shared_ptr<StorageTexture> CachedStorageSurface(const Context& context, const GuestTextureResource& resource) {
@@ -4784,7 +4812,10 @@ ShaderResources::OwnRefreshFallback ShaderResources::refreshOwnObjects(std::span
         if (i >= storageKeys.size() || !StorageImageServesKeys(*image, storageKeys[i])) return OwnRefreshFallback::Keys;
         countOwnRefresh(true);
         const bool written = i < storageWritten.size() && storageWritten[i];
-        const auto claim = written && i < storageMips.size() ? OverwriteClaimFor(shaders, binding, element, DecodeTextureResource(words), storageMips[i], i < storageFirstLayer.size() && storageFirstLayer[i]) : std::nullopt;
+        const bool firstLayer = i < storageFirstLayer.size() && storageFirstLayer[i];
+        const auto claim = written && i < storageMips.size() ? OverwriteClaimFor(shaders, binding, element, DecodeTextureResource(words), storageMips[i], firstLayer) : std::nullopt;
+        const auto use = i < storageMips.size() ? DescribeStorageUse(shaders, binding, element, DecodeTextureResource(words), storageMips[i], firstLayer, written) : std::string();
+        const StorageTexture::UseScope named(UseName(use));
         const StorageTexture::OverwriteScope overwrite(claim ? &*claim : nullptr);
         image->Refresh();
         return OwnRefreshFallback::Count;
@@ -5344,7 +5375,10 @@ bool ShaderResources::revalidateFull(std::span<const CompiledShader> shaders, Pr
                         if (SameAsPreviousStorageElement(binding, element) && StorageDedupeEnabled()) expected = storageTextures[storageIndex - 1];
                         else {
                             const auto decoded = DecodeTextureResource(words);
-                            const auto claim = storageWritten[storageIndex] ? OverwriteClaimFor(shaders, binding, element, decoded, storageMips[storageIndex], storageIndex < storageFirstLayer.size() && storageFirstLayer[storageIndex]) : std::nullopt;
+                            const bool firstLayer = storageIndex < storageFirstLayer.size() && storageFirstLayer[storageIndex];
+                            const auto claim = storageWritten[storageIndex] ? OverwriteClaimFor(shaders, binding, element, decoded, storageMips[storageIndex], firstLayer) : std::nullopt;
+                            const auto use = DescribeStorageUse(shaders, binding, element, decoded, storageMips[storageIndex], firstLayer, storageWritten[storageIndex]);
+                            const StorageTexture::UseScope named(UseName(use));
                             const StorageTexture::OverwriteScope overwrite(claim ? &*claim : nullptr);
                             expected = cachedStorageTexture(context, words, decoded, storageMips[storageIndex], 0, storageWritten[storageIndex]);
                         }
@@ -7021,6 +7055,8 @@ void ShaderResources::resolveImageBinding(const ShaderRecompiler::DescriptorBind
         if (sameAsPrevious && StorageDedupeEnabled()) storageTextures.push_back(storageTextures.back());
         else {
             const auto claim = deferredCompute.program != nullptr && written ? OverwriteClaimFor(std::span<const CompiledShader>(&deferredCompute, 1), binding, element, resource, mip, firstLayer) : std::nullopt;
+            const auto use = DescribeStorageUse(std::span<const CompiledShader>(&deferredCompute, deferredCompute.program != nullptr ? 1u : 0u), binding, element, resource, mip, firstLayer, written);
+            const StorageTexture::UseScope named(UseName(use));
             const StorageTexture::OverwriteScope overwrite(claim ? &*claim : nullptr);
             storageTextures.push_back(cachedStorageTexture(context, words, resource, mip, guestBytes, written));
         }

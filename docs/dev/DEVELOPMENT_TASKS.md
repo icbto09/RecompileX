@@ -100,15 +100,19 @@ reset or discard unique commits or edits to recover repository access.
 
 ## Current tasks — PRAGMATA runtime (P0); Preview 4 suspended
 
-- **P0 — Player build with packed vertex formats and without unit shadows on the Mac.** With the
-  user's approval, run `bash "$HOME/recompilex-build.sh" player` and install the IPA together
-  with tweak version 21.
-- **P0 — PRAGMATA: read the next log.** Compare memory, frame times and `; shadow: off` with the
-  runs of player `246d0798`, and check that images still look right without unit shadows.
+- **P0 — Player build with less memory on the Mac.** With the user's approval, run
+  `bash "$HOME/recompilex-build.sh" player` and install the IPA together with tweak version 22.
+- **P0 — PRAGMATA: read the next log.** Compare memory with the run of player `842b0589`, and
+  check the reloads in `resource plans` (many per second mean the limit is too small), the
+  `[destroy]` line and the uses named in `[storage-pairs]`.
+- **PRAGMATA: skip copies of replaced images.** `APS5_PROVEN_OVERWRITE` drops the old content of
+  shared memory when a dispatch replaces an image, but covers neither draws nor images with DCC,
+  and it does not skip reading the new image in. Decide from the uses in the next log.
 - **P1 — Refusals that time cannot cure.** A pipeline Metal refuses for its size is still tried
   three times with 12-second pauses, at the draw and before every start. MoltenVK returns the
   same result code as for a compiler process that iOS ended, so tell them apart first.
-- **P0 — Heap of about 1.45 GB.** Read the `heap place` lines of tweak version 21 first. Mostly blocks of 1 to 32 KiB that are not touched again. A
+- **P0 — Heap of about 1.45 GB.** The parts outside the recompiler are done.
+  Left: image modes, which each plan stores with spare room, and the copies of shader code. Mostly blocks of 1 to 32 KiB that are not touched again. A
   prepared shader with 3.6 KiB of code keeps 19 KiB in the recompiler, three copies of its
   code among them, and PRAGMATA prepares about 5,300. Count the registry's own copies too.
   The recompiler part changes its sources, so do it together with the next item.

@@ -242,7 +242,7 @@ void reportStorageTraffic(StorageTraffic& traffic) {
     AgcDriver::ProfilePrint_nid_no_patch( "[storage] uploads by path (count/MiB, 10 s):%s; %llu write-backs GPU-direct, %llu stored nothing; block units: partial uploads %llu/%.1f, partial write-backs %llu/%.1f, %llu widened to every pending unit, units dropped %llu, superseded %llu, handed over at %llu clear-key refreshes and %llu image creations (%llu units superseded), dropped unregistered %llu, kept over a key flip %llu%s, pretest skipped %llu, held for a queued draw read %llu, evicted stale %llu; refreshes proved %llu, %llu of them over pending driver key stores (cumulative); drawn linear targets: stores by reason (count/MiB):%s, pending %zu images / %.1f MiB, oldest %.1f ms\n", line.c_str(), static_cast<unsigned long long>(traffic.directWriteBacks), take(emptyWriteBacks), partialUploadCount, uploadMiB, partialWriteBackCount, writeBackMiB, take(coalescedWriteBacks), take(unitsDropped), take(unitsSuperseded), take(clearHandOvers), take(creationHandOvers), take(handedOverSuperseded), take(unregisteredDropped), take(keyFlipKept), ShadowReport().c_str(), take(pretestSkipped), take(queuedReadHeld), take(staleEvicted), static_cast<unsigned long long>(refreshesProved.load(std::memory_order_relaxed)), static_cast<unsigned long long>(refreshesProvedPendingKeys.load(std::memory_order_relaxed)), drawnLine.c_str(), drawn.images, drawn.bytes / 1048576.0, drawn.oldestMs);
     std::vector<std::pair<std::string, std::pair<std::uint64_t, std::uint64_t>>> pairs(traffic.imagePairs.begin(), traffic.imagePairs.end());
     std::ranges::sort(pairs, [](const auto& left, const auto& right) { return left.second.second > right.second.second; });
-    if (pairs.size() > 12) pairs.resize(12);
+    if (pairs.size() > 24) pairs.resize(24);
     for (const auto& [name, totals] : pairs) AgcDriver::ProfilePrint_nid_no_patch("[storage-pairs] (10 s) %llu write-backs, %.1f MiB: %s\n", static_cast<unsigned long long>(totals.first), totals.second / 1048576.0, name.c_str());
     traffic.imagePairs.clear();
     traffic.writeBacks.clear();
@@ -305,7 +305,8 @@ std::string describeSurface(const GuestTextureResource& surface) {
 
 void countImagePair(const GuestTextureResource& stored, const GuestTextureResource* wanted, std::uint64_t bytes) {
     if (!LookupOutcomes::Profiled()) return;
-    const auto name = describeSurface(stored) + (wanted != nullptr ? " stored for " + describeSurface(*wanted) : std::string(" stored")) + " (" + (flushReason != nullptr ? flushReason : "other") + ")";
+    const auto* use = StorageTexture::NamedUse();
+    const auto name = describeSurface(stored) + (wanted != nullptr ? " stored for " + describeSurface(*wanted) : std::string(" stored")) + " (" + (flushReason != nullptr ? flushReason : "other") + (use != nullptr ? std::string("; ") + use : std::string()) + ")";
     auto& traffic = Traffic();
     std::lock_guard lock(traffic.mutex);
     auto& totals = traffic.imagePairs[name];
@@ -7791,6 +7792,11 @@ void StorageTexture::NoteUnmapped(std::uint64_t address, std::size_t bytes) {
     };
     for (auto* texture : pending.textures) mark(texture);
     for (auto* texture : pending.flushing) mark(texture);
+}
+
+const char*& StorageTexture::NamedUse() {
+    thread_local const char* use = nullptr;
+    return use;
 }
 
 const StorageTexture::OverwriteClaim*& StorageTexture::ClaimedOverwrite() {

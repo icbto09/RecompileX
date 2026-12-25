@@ -191,6 +191,36 @@ and samples the game without pause. Its signature check is tested against a sign
 a changed and an unsigned library. Its phone-only code ran on Linux against
 stand-ins for the Apple functions, and has not run on a phone.
 
+**Memory ends the run in the second loading screen (December 25, 2026, 09:39, user log of player `842b0589`).**
+The vertex formats work: the run passed the point where the last two ended and lasted about 162
+seconds, 40 more than before. The log then stops without an error. The last sample shows 8,079 MB
+in use, a peak of 8,205 and 112 MB left, so iOS most likely ended the app at its limit.
+
+- *What grew.* In the last 20 seconds the title's own memory grew from 3.9 to 4.2 GB and the
+  driver's graphics memory from 1.75 to 2.16 GB.
+- *What holds the heap.* 1,470 MB were sampled. Draw cache 230 MB, resource plans with their image
+  modes about 300 MB, copies of shader code about 165 MB, dispatch cache 61 MB, thread stacks
+  52 MB, a table with one entry per page of direct memory 46 MB.
+- *Fix.* On iOS the draw cache keeps 64 instead of 256 MiB, and its entries no longer reserve more
+  than they hold. The player limits the resource plans to 96 MiB and the result memo to 64 MiB,
+  with switches that are not part of the shader cache key. Thread stacks use memory only where
+  they are touched. The page table is gone: the block list has the same information.
+- *Buffers.* On MoltenVK every freed buffer waited for an idle queue, over 100 MB at a time. Only
+  buffers with a device address need that; the others are now freed at once. The `[destroy]` line
+  counts both.
+- *Little memory left.* Below 1.5 GiB images unused for 30 presents are released, below 768 MiB
+  those unused for 8 and all unused buffers. Before, it was 120 presents and 2 seconds.
+- *Expected.* About 450 to 550 MB less at the point where this run ended. Whether that is enough
+  depends on how much more the title loads, which no run has shown yet.
+- *Evidence.* Unit tests for the destruction rules, the trim and the cache limits. 60 threads with
+  a stack each now take 3.8 MB on Linux instead of 60. The recompiler sources are unchanged, so
+  stored shaders stay valid. Not built for iOS yet.
+- *Speed.* Turning unit shadows off gave no clear gain: about 7.5 frames per second. Per frame the
+  driver still copies about 130 MiB out of images and 120 MiB back, because several images share
+  memory. `[storage-pairs]` now also names the draw or dispatch that needs each copy and whether
+  it replaces the whole image. In the last ten seconds the thread that records draws waited 39
+  percent of its time to store images; tweak version 22 keeps eight levels of each wait's stack.
+
 **The second loading screen needs a packed integer vertex format (December 25, 2026, 02:16, two user logs of player `246d0798`).**
 The trimmed mesh works: `[mesh-interface]` lists the components as expected (`1:xyw, 4:xyzw,
 7:xyzw, 10:xyzw, 13:x`), all stored pipelines were built, and the wait before the title fell from

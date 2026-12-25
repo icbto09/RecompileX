@@ -85,15 +85,15 @@ int main() {
     Profile::Sample(3000000000);
     bool passed = Expect("totals", Has(" time over ms 3000 threads 4 cores used percent 191 places not kept 0\n"));
     passed = Expect("busy thread", Has(" time of thread \"game\" percent of a core 90 running percent 100 of samples 280 priority 41\n   runs percent 66 1000\n   runs percent 33 5000 2300\n")) && passed;
-    passed = Expect("waiting thread", Has(" time of thread \"queue 0x0\" percent of a core 1 running percent 25 of samples 280 priority 42\n   runs percent 25 3000\n   waits percent 50 4100 4200 4300\n   waits percent 25 5000\n")) && passed;
+    passed = Expect("waiting thread", Has(" time of thread \"queue 0x0\" percent of a core 1 running percent 25 of samples 280 priority 42\n   runs percent 25 3000\n   waits percent 25 4100 4200 4300 4400\n   waits percent 25 4100 4200 4300\n   waits percent 25 5000\n")) && passed;
     passed = Expect("others left out", !Has("\"profile\"") && !Has("\"idle\"")) && passed;
     static Profile::Table table;
     table.Clear();
     for (std::uint64_t index = 0; index < 5000; ++index) {
-        const std::uint64_t code[3] = {index * 128, 0, 0};
+        const std::uint64_t code[Profile::Levels] = {index * 128};
         table.Add(1, true, code);
     }
-    const std::uint64_t first[3] = {0, 0, 0};
+    const std::uint64_t first[Profile::Levels] = {};
     table.Add(1, true, first);
     std::uint64_t counted = 0;
     for (const auto& place : table.places) counted += place.count;

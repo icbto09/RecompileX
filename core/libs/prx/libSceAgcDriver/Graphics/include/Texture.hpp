@@ -601,6 +601,17 @@ public:
         std::uint32_t height = 0;
         std::vector<std::pair<std::uint64_t, std::uint64_t>> bytes;
     };
+    static const char*& NamedUse();
+    class UseScope {
+    public:
+        explicit UseScope(const char* use) : previous(NamedUse()) { if (use != nullptr) NamedUse() = use; }
+        ~UseScope() { NamedUse() = previous; }
+        UseScope(const UseScope&) = delete;
+        UseScope& operator=(const UseScope&) = delete;
+
+    private:
+        const char* previous;
+    };
     static const OverwriteClaim*& ClaimedOverwrite();
     class OverwriteScope {
     public:

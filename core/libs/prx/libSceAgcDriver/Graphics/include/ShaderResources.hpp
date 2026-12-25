@@ -98,15 +98,23 @@ void LastRecordIndices(std::span<const void* const> logged, std::span<const void
 // to date with guest memory before it is returned.
 std::shared_ptr<StorageTexture> CachedStorageSurface(const Context& context, const GuestTextureResource& resource);
 const ShaderRecompiler::ImageOverwriteDispatch*& OverwriteDispatch();
+std::uint64_t& NamedDispatch();
 class OverwriteDispatchScope {
 public:
-    explicit OverwriteDispatchScope(const ShaderRecompiler::ImageOverwriteDispatch* dispatch) : previous(OverwriteDispatch()) { OverwriteDispatch() = dispatch; }
-    ~OverwriteDispatchScope() { OverwriteDispatch() = previous; }
+    explicit OverwriteDispatchScope(const ShaderRecompiler::ImageOverwriteDispatch* dispatch, std::uint64_t program = 0) : previous(OverwriteDispatch()), previousProgram(NamedDispatch()) {
+        OverwriteDispatch() = dispatch;
+        NamedDispatch() = program;
+    }
+    ~OverwriteDispatchScope() {
+        OverwriteDispatch() = previous;
+        NamedDispatch() = previousProgram;
+    }
     OverwriteDispatchScope(const OverwriteDispatchScope&) = delete;
     OverwriteDispatchScope& operator=(const OverwriteDispatchScope&) = delete;
 
 private:
     const ShaderRecompiler::ImageOverwriteDispatch* previous;
+    std::uint64_t previousProgram;
 };
 std::shared_ptr<StorageTexture> CachedStorageLayers(const Context& context, const GuestTextureResource& resource, std::uint32_t firstLayer, std::uint32_t layerCount);
 // Whether `image` is still the storage cache's image of its surface (what CachedStorageSurface
