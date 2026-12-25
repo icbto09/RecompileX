@@ -77,8 +77,8 @@ fi
 [ -n "$built" ] || { echo "MoltenVK was built, but no device library was found under $work/MoltenVK/Package" >&2; exit 1; }
 [ "$(lipo -archs "$built")" = arm64 ] || { echo "$built is not an arm64 library: $(lipo -archs "$built")" >&2; exit 1; }
 vtool -show-build "$built" | grep -Eq 'platform (IOS|2)$' || { echo "$built is not an iOS device library" >&2; exit 1; }
-for name in VK_EXT_mesh_shader vkCmdDrawMeshTasksEXT; do
-    LC_ALL=C grep -aq "$name" "$built" || { echo "$built has no $name" >&2; exit 1; }
+for name in VK_EXT_mesh_shader vkCmdDrawMeshTasksEXT "gl_LocalInvocationIndex + (gl_LocalInvocationIndex & "; do
+    LC_ALL=C grep -aqF "$name" "$built" || { echo "$built has no $name" >&2; exit 1; }
 done
 cp "$built" "$library.new"
 mv "$library.new" "$library"

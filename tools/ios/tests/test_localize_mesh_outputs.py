@@ -54,6 +54,9 @@ class LocalizeMeshOutputsTests(unittest.TestCase):
     def test_the_library_build_uses_it_and_rebuilds_when_it_changes(self):
         script = (ROOT / "tools/ios/build-moltenvk.sh").read_text(encoding="utf-8")
         self.assertIn('cat "$0" "$mesh_outputs"', script)
+        marker = 'gl_LocalInvocationIndex + (gl_LocalInvocationIndex & '
+        self.assertIn(f'"{marker}"; do', script)
+        self.assertIn(f'"{marker}"', localize_mesh_outputs.SCANNER)
         self.assertLess(script.index('python3 "$mesh_outputs" "$work/SPIRV-Cross"'), script.index("./fetchDependencies"))
         self.assertGreater(script.index('python3 "$mesh_outputs" "$work/SPIRV-Cross"'), script.index("cross-fixes.patch\"\n"))
 
