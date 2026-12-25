@@ -229,6 +229,10 @@ struct Context {
     TextureDetiler* detiler = nullptr;
     GpuColorTransfer* colorTransfer = nullptr;
     mutable std::shared_ptr<BufferPool> bufferPool;
+    void DetachBufferPool() const {
+        if (bufferPool != nullptr) devicePool = bufferPool;
+        bufferPool.reset();
+    }
     TextureCache* textureCache = nullptr;
     VkPipelineCache pipelineCache = VK_NULL_HANDLE;
     bool depthClamp = false;
@@ -258,6 +262,7 @@ struct Context {
     VkDeviceSize (*cacheReclaim)(VkDeviceSize bytes, bool newImage) = nullptr;
     static constexpr std::chrono::milliseconds FruitlessReclaimPause{100};
     std::shared_ptr<std::atomic<std::chrono::steady_clock::rep>> reclaimPausedUntil = std::make_shared<std::atomic<std::chrono::steady_clock::rep>>(0);
+    mutable std::weak_ptr<BufferPool> devicePool;
     RenderCache* renderCache = nullptr;
     DrawQueue* drawQueue = nullptr;
     GraphicsPipelineCache* graphicsPipelines = nullptr;

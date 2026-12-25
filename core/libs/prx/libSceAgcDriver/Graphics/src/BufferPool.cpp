@@ -1221,7 +1221,9 @@ std::uint64_t ImageMemoryReleasedBytes() noexcept {
 }
 
 std::shared_ptr<BufferPool> GetBufferPool(const Context& context) {
-    if (!context.bufferPool) context.bufferPool = std::make_shared<BufferPool>(context);
+    if (context.bufferPool) return context.bufferPool;
+    if (auto shared = context.devicePool.lock()) return shared;
+    context.bufferPool = std::make_shared<BufferPool>(context);
     return context.bufferPool;
 }
 

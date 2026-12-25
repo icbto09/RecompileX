@@ -1,5 +1,6 @@
 #include "prx/libSceAgcDriver/Graphics/include/ProcessMemoryTrim.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/BufferPool.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/DepthSurface.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/MemoryBudget.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ShaderResources.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Texture.hpp"
@@ -38,9 +39,10 @@ std::uint64_t idlePresents(std::uint64_t left) {
 std::uint64_t ProcessMemoryTrim::ReleaseIdle(const Context& context, std::chrono::steady_clock::time_point now) {
     if (now - idleReleased < IdleInterval || !memoryLow()) return 0;
     idleReleased = now;
+    ReportDepthSurfaceMemory();
     const auto left = ProcessMemoryLeft().value_or(LowProcessMemory);
     const auto presents = idlePresents(left);
-    const auto images = ReleaseIdleStorageImages(presents);
+    const auto images = ReleaseIdleStorageImages(presents) + ReleaseIdleDepthPlaneCopies(presents);
     std::uint64_t buffers = 0;
     if (context.bufferPool != nullptr) buffers = left < CriticalProcessMemory ? context.bufferPool->ReleaseRetained() : context.bufferPool->ReleaseIdle(BufferIdle, now);
     imageBytes += images;

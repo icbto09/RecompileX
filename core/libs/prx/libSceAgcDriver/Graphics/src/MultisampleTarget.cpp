@@ -251,7 +251,7 @@ std::shared_ptr<Buffer> stageGuestSamples(const Context& context, const Multisam
 class MultisampleTarget : public std::enable_shared_from_this<MultisampleTarget> {
 public:
     MultisampleTarget(const Context& context, const ColorTarget& target, bool guestSamples = false, std::optional<VkClearColorValue> initialClear = std::nullopt, std::shared_ptr<Buffer> preparedUpload = {}, std::vector<std::byte> initialBaseline = {}, bool hasRegisterClear = true) : context(context), target(target), cmask(target.cmaskAddress, target.cmaskBytes), colorFill(target), guestColorBaseline(std::move(initialBaseline)) {
-        this->context.bufferPool.reset();
+        this->context.DetachBufferPool();
         if (target.dccAddress != 0) metadataValid = std::make_shared<std::atomic<bool>>(true);
         const auto initial = initialClear ? *initialClear : initialDccClear(target, hasRegisterClear);
         if (target.dccAddress != 0) cleared = initial;

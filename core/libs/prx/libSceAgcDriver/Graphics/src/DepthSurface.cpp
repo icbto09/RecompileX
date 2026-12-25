@@ -135,7 +135,7 @@ struct RectPush {
 class DepthToStoragePass {
 public:
     explicit DepthToStoragePass(const Context& context) : context(context) {
-        this->context.bufferPool.reset();
+        this->context.DetachBufferPool();
         try {
             pushSet = context.Function<PFN_vkCmdPushDescriptorSetKHR>("vkCmdPushDescriptorSetKHR");
             const std::array<VkDescriptorSetLayoutBinding, 2> bindings{{{0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}, {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}}};
@@ -1030,7 +1030,7 @@ float quantizeDepth(VkFormat format, VkFormat hostFormat, float depth) {
 class DepthSurface {
 public:
     DepthSurface(const Context& context, const DepthTarget& target, DepthSamplingState sampling = {}) : context(context), target(target), hostFormat(HostDepthFormat(context, target.format)), sampling(std::move(sampling)) {
-        this->context.bufferPool.reset();
+        this->context.DetachBufferPool();
         samplingObservations.resize(this->sampling.initial.size());
         VkFormatProperties properties{};
         context.formatProperties(context.physical, hostFormat, &properties);
@@ -1660,6 +1660,24 @@ public:
 
     bool CoveredBy(std::span<const std::pair<std::uint64_t, std::uint64_t>> written, std::span<const WrittenStorageExtent> extents) const {
         return PlaneCoveredBy(false, written, extents) || PlaneCoveredBy(true, written, extents);
+    }
+
+    struct Holdings {
+        VkDeviceSize images = 0;
+        VkDeviceSize mirrors = 0;
+        VkDeviceSize staging = 0;
+    };
+
+    Holdings Held() const {
+        Holdings held;
+        if (owned != nullptr) held.images += owned->memoryBytes;
+        if (depthUpload != nullptr) held.images += depthUpload->memoryBytes;
+        for (const auto* plane : {&depthPlane, &stencilPlane, &mirrorPlane, &stencilMirror}) {
+            if (plane->storage != nullptr) held.mirrors += plane->storage->BudgetBytes();
+            for (const auto* buffer : {plane->staging.get(), plane->conversion.get()}) held.staging += buffer != nullptr ? buffer->Size() : 0u;
+        }
+        if (stencilCopy.staging != nullptr) held.staging += stencilCopy.staging->Size();
+        return held;
     }
 
     bool StencilWrittenInMemory() const {
@@ -6426,6 +6444,40 @@ void RetireCoveredDepthSurfaces(VkDevice device, std::span<const std::pair<std::
         std::erase_if(depthGuards(), [&](const auto& range) { return range.active == surface->active; });
         anyDepthGuard().store(!depthGuards().empty(), std::memory_order_release);
     }
+}
+
+void ReportDepthSurfaceMemory() {
+    if (!MemoryAccounting::Enabled()) return;
+    static std::chrono::steady_clock::time_point reported{};
+    const auto now = std::chrono::steady_clock::now();
+    if (now - reported < std::chrono::seconds(15)) return;
+    reported = now;
+    std::lock_guard gpu(GuestMemory::GpuMutex());
+    std::lock_guard lock(surfacesMutex());
+    DepthSurface::Holdings total;
+    std::size_t retired = 0;
+    for (const auto& surface : surfaces()) {
+        const auto held = surface->Held();
+        total.images += held.images;
+        total.mirrors += held.mirrors;
+        total.staging += held.staging;
+        retired += surface->retired ? 1u : 0u;
+    }
+    const auto copies = DepthPlaneCopyBytes();
+    std::fprintf(stderr, "[depth-memory] %zu surfaces (%zu retired): images %llu MiB, mirrors %llu MiB, staging %llu MiB; %zu plane copies %llu MiB\n", surfaces().size(), retired, static_cast<unsigned long long>(total.images >> 20u), static_cast<unsigned long long>(total.mirrors >> 20u), static_cast<unsigned long long>(total.staging >> 20u), DepthPlaneCopyCount(), static_cast<unsigned long long>(copies >> 20u));
+}
+
+std::uint64_t ReleaseIdleDepthPlaneCopies(std::uint64_t idlePresents) {
+    std::lock_guard gpu(GuestMemory::GpuMutex());
+    std::lock_guard lock(surfacesMutex());
+    const auto present = Recorder::Presents();
+    std::uint64_t released = 0;
+    std::erase_if(planeCopies(), [&](const auto& entry) {
+        if (entry.second->lastPresent + idlePresents >= present) return false;
+        released += entry.second->HeldBytes();
+        return true;
+    });
+    return released;
 }
 
 bool DirectDepthCopy(const Context& context, VkFormat depthFormat, VkImageAspectFlagBits aspect, VkFormat colorFormat) {

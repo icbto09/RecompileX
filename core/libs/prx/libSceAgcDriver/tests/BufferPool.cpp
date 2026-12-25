@@ -1472,6 +1472,31 @@ void ImageMemoryReclaim() {
     reclaimImageContext = nullptr;
 }
 
+void DetachedContextsShareThePool() {
+    mock = MockDevice{};
+    {
+        auto context = mockContext();
+        auto pool = GetBufferPool(context);
+        auto first = context;
+        auto second = context;
+        first.DetachBufferPool();
+        second.DetachBufferPool();
+        Expect(GetBufferPool(first) == pool && GetBufferPool(second) == pool, "a detached context made a pool of its own although its device's pool lives");
+        Expect(first.bufferPool == nullptr, "a detached context keeps its device's pool alive");
+        { DeviceBuffer staging(first, 2 * MiB, VK_BUFFER_USAGE_TRANSFER_SRC_BIT); }
+        const auto allocations = mock.allocations;
+        { DeviceBuffer staging(second, 2 * MiB, VK_BUFFER_USAGE_TRANSFER_SRC_BIT); }
+        Expect(mock.allocations == allocations, "a buffer one detached context released was not reused by another");
+        first.DetachBufferPool();
+        Expect(GetBufferPool(first) == pool, "detaching a detached context lost its device's pool");
+        pool.reset();
+        context.bufferPool.reset();
+        Expect(first.devicePool.expired(), "a detached context holds its device's pool");
+        Expect(GetBufferPool(first) != nullptr && GetBufferPool(first) == first.bufferPool, "a detached context has no pool once its device's pool is gone");
+    }
+    Expect(mock.liveBytes == 0 && mock.liveBuffers.empty(), "a shared pool leaked an allocation");
+}
+
 void RenderTargetMemoryReuse() {
     mock = MockDevice{};
     auto context = mockContext();
@@ -1936,6 +1961,7 @@ int main(int argc, char** argv) {
         ImageCacheReclaim();
         ImageMemoryReuse();
         ImageMemoryReclaim();
+        DetachedContextsShareThePool();
         RenderTargetMemoryReuse();
         ImageMemoryOverBudget();
         HostPlacement();
