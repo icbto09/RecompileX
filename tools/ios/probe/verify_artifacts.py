@@ -10,6 +10,9 @@ import sys
 import zipfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from set_linked_sdk import PLAYER_SDK
+
 SELF_TEST_FIXTURE = "RecompileX-Plaintext-CNT-self-test.cnt"
 SELF_TEST_MANIFEST = SELF_TEST_FIXTURE + ".selftest-manifest"
 SELF_TEST_FIXTURE_SHA256 = "978485529ae58b6c9753a46b371b0b9e8e653efaf8c9b1d4b894548c9e5c70ba"
@@ -229,8 +232,9 @@ def verify_player_update(path, expected_sdk):
                        "/System/Library/Frameworks/QuartzCore.framework/QuartzCore"):
         if dependency not in metadata["dependencies"]:
             raise ValueError(f"player update executable is missing the linked framework dependency {dependency}")
-    if normalize_version(metadata["sdk"]) != expected_sdk:
-        raise ValueError(f"player update executable was linked with SDK {metadata['sdk']}")
+    player_sdk = min(expected_sdk, normalize_version(PLAYER_SDK))
+    if normalize_version(metadata["sdk"]) != player_sdk:
+        raise ValueError(f"player update executable was linked with SDK {metadata['sdk']}, expected {'.'.join(map(str, player_sdk))}")
     if normalize_version(metadata["minimumOS"]) != (18, 0):
         raise ValueError(f"player update minimum iOS version is {metadata['minimumOS']}, expected 18.0")
     try:

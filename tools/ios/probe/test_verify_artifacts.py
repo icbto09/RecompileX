@@ -35,8 +35,8 @@ def command(command_type, body):
     return struct.pack("<II", command_type, size) + body + bytes(size - 8 - len(body))
 
 
-def build_version():
-    return command(0x32, struct.pack("<IIII", 2, 18 << 16, (26 << 16) | (5 << 8), 0))
+def build_version(major=26, minor=5):
+    return command(0x32, struct.pack("<IIII", 2, 18 << 16, (major << 16) | (minor << 8), 0))
 
 
 def rpath(path):
@@ -257,6 +257,24 @@ class RxProbeArtifactVerificationTests(unittest.TestCase):
             self.assertEqual(manifest["bundle"]["playerUpdate"]["sha256"], verify_artifacts.digest(player))
             self.assertEqual(manifest["bundle"]["playerUpdate"]["codeSignatureState"], "absent")
             self.assertEqual(manifest["bundle"]["files"]["PlayerUpdate.zip"]["sha256"], manifest["bundle"]["playerUpdate"]["archiveSHA256"])
+
+    def test_expects_the_player_update_at_its_own_sdk(self):
+        frameworks = [dylib_command(0x0C, f"/System/Library/Frameworks/{name}.framework/{name}") for name in ("UIKit", "Foundation", "QuartzCore")]
+        with tempfile.TemporaryDirectory() as directory:
+            update = Path(directory) / "PlayerUpdate.zip"
+            for version, accepted in (((26, 5), True), ((27, 3), False)):
+                with self.subTest(version=version):
+                    with zipfile.ZipFile(update, "w") as archive:
+                        for name, data, mode in (("RxPlayer", make_macho(2, [build_version(*version), *frameworks]), 0o100755),
+                                                 ("RecompileXLibrary.json", b'{"format":1}\n', 0o100644)):
+                            info = zipfile.ZipInfo(name)
+                            info.external_attr = mode << 16
+                            archive.writestr(info, data)
+                    if accepted:
+                        self.assertEqual(verify_artifacts.verify_player_update(update, (27, 3))["sdk"], "26.5.0")
+                    else:
+                        with self.assertRaisesRegex(ValueError, "linked with SDK 27.3.0, expected 26.5"):
+                            verify_artifacts.verify_player_update(update, (27, 3))
 
     def test_rejects_signed_or_unexpected_player_update(self):
         cases = (({"image": signature_image("ad-hoc-signed")}, "player update executable is signed"),

@@ -137,10 +137,16 @@ reset or discard unique commits or edits to recover repository access.
 - **Convert the remaining stored guest functions.** `libSceNpCommon` has the same
   fault, listed in [the debt fragment](debt/changes/fix-json2-stored-callbacks.md).
   PRAGMATA does not import it.
-- **Player regression in `c6b2ea39`: reverted, cause unknown.** Find why that
-  player closes at launch before changing the settings rows or adding a
-  terminate handler again. Do not convert or update with an RxProbe built from
-  that revision.
+- **Player closes at launch when linked with SDK 27: phone test pending.** The
+  player is now packaged with SDK 26.5 in its build version command
+  (`tools/ios/set_linked_sdk.py`). If the user's test opens, the regression in
+  `c6b2ea39` has the same cause and its settings rows are cleared.
+- **Adopt the scene life cycle in the player.** Then remove
+  `set_linked_sdk.py`. The game's SDL window is created without a scene, and
+  LiveContainer stops attaching windows by itself once the application delegate
+  answers `application:configurationForConnectingSceneSession:options:`, so the
+  player must attach every window. Test full screen, folded and unfolded, the
+  display modes and the menu on the phone.
 - **Separate — duplicate SDL Objective-C classes.** Both `libSceAgcDriver` and
   `libSceAudioOut` link `SDL2-static`. Not related to the transfer; no change
   without evidence of a fault.

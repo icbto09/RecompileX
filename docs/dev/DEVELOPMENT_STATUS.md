@@ -81,14 +81,36 @@ the arena on Apple. They need different fixes, so none was made.
 **Player regression and revert.** `c6b2ea39` added a stop report and a memory log
 setting to the player. The user's build of it (RxProbe IPA of that revision,
 player `1f257e6f...55ff`) closes when opened in LiveContainer, with two different
-base IPAs and without a crash log or `player.log`. The IPA with the previous
-player (`36f5f9f9...5d45`) opens. The cause is not known. A comparison of both
-executables found no difference in load commands, segment layout or
+base IPAs and without a crash log or `player.log`. The IPA used before opens.
+This entry first named its player as `36f5f9f9...5d45`; that was wrong, see
+"Players linked with SDK 27" below. A comparison of `1f257e6f` and `36f5f9f9`
+found no difference in load commands, segment layout or
 dependencies, valid fixups, selectors and strings, and no changed launch code
 apart from the second settings row, whose machine code matches its source. The
 update step replaces only the player and its marker. The change is reverted; an
 RxProbe built from `c6b2ea39` must not be used for **7. Convert Game** or
 **8. Update RecompileX**, because both install that player.
+
+**Players linked with SDK 27 close at launch (December 24, 2026, user report).**
+The player built on the Mac mini at `59d9ef08` also closes when opened, with no
+log. The crash report of December 24, 00:24, names the player that works by its
+UUID: `70ada313...`, from the Preview 3 build, linked with SDK 26.5. Every player
+that closed was linked with SDK 27.3 (`1f257e6f`, `6db9489e`). `36f5f9f9` has the
+same SDK and there is no evidence that it ever opened.
+
+Apple requires apps linked with the iOS 27 SDK to adopt the scene life cycle, or
+they fail to launch. The player has no `UIApplicationSceneManifest`. LiveContainer
+reports the guest's own SDK version to the system libraries (Spoof SDK Version).
+RxProbe has the same SDK 27.3 stamp, does adopt scenes, and opens on the same
+phone. This fits all the evidence, but no crash report confirms it.
+
+`tools/ios/set_linked_sdk.py` now writes 26.5 into the player's build version
+command when it is packaged, both in `package-player.sh` and in RxProbe's
+`PlayerUpdate.zip`, and `verify_artifacts.py` expects that version. This keeps
+the system behaviour of the player already confirmed on the phone. The user was
+given the `59d9ef08` player with only this change (two bytes) to test. Do not use
+an RxProbe built from an earlier revision for **8. Update RecompileX**: its
+player carries SDK 27.3.
 
 The report is now a separate tweak, `tools/ios/stop-report`, that works with the
 player already on the phone. Its host test reproduces the stop with stand-in

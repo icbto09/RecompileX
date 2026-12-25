@@ -28,6 +28,7 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/Payload"
 cp -R "$app" "$work/Payload/"
+python3 "$script_dir/set_linked_sdk.py" "$work/Payload/RxPlayer.app/RxPlayer"
 frameworks="$work/Payload/RxPlayer.app/Frameworks"
 mkdir -p "$frameworks"
 cp "$build"/core/libs/libs/*.prx "$frameworks/"
