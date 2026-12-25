@@ -9,6 +9,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/PipelineJournal.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/DepthSurface.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/PipelineSpecialization.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/MeshInterfaceTrim.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/RefusedPipeline.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/SampleOrder.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
@@ -586,8 +587,19 @@ std::pair<float, float> HostDepthBounds(const Context& context, const State& sta
     return {minBound, maxBound};
 }
 
-std::vector<std::uint32_t> QuantizeFragmentDepth16(const CompiledShader& shader) {
-    const auto words = shader.program->spirv.Words();
+std::optional<TrimmedMeshInterface> FitMeshInterface(const Context& context, std::span<const CompiledShader> shaders) {
+    if (shaders.size() != 2u || shaders[0].stage != ShaderRecompiler::ShaderStage::Mesh || shaders[1].stage != ShaderRecompiler::ShaderStage::Fragment) return std::nullopt;
+    if (shaders[0].program == nullptr || shaders[1].program == nullptr || !shaders[0].program->meshBarycentrics) return std::nullopt;
+    const auto limit = MeshOutputByteLimit(context.meshLimits.maxMeshOutputMemorySize);
+    const auto mesh = shaders[0].program->spirv.Words();
+    const auto bytes = MeshOutputBytes(mesh);
+    if (bytes <= limit) return std::nullopt;
+    auto trimmed = TrimMeshInterface(mesh, shaders[1].program->spirv.Words());
+    std::fprintf(stderr, "[mesh-interface] %llu bytes of mesh outputs, the device takes %llu; %s\n", static_cast<unsigned long long>(bytes), static_cast<unsigned long long>(limit), trimmed ? ("the pixel shader reads " + trimmed->kept + ", " + std::to_string(MeshOutputBytes(trimmed->mesh)) + " bytes are left").c_str() : "the pixel shader reads all of them");
+    return trimmed;
+}
+
+std::vector<std::uint32_t> QuantizeFragmentDepth16(const CompiledShader& shader, std::span<const std::uint32_t> words) {
     Require(words.size() >= 5 && words[0] == spv::MagicNumber && words[3] != 0, "invalid fragment SPIR-V header");
     std::uint32_t glslStd450Id = 0;
     std::uint32_t entryPointId = 0;
@@ -1080,11 +1092,13 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
         const bool quantizeDepth16 = QuantizesDepth16(context, state);
         const bool maskAfterEarlyTests = SampleMaskAfterEarlyTests(context, state, shaders);
         Require(!quantizeDepth16 || !maskAfterEarlyTests, "a sample mask applied in the pixel shader, from a pixel program with early depth or stencil tests that writes memory, is not implemented on a 16-bit depth target with stencil that the device stores in another depth format");
+        const auto fitted = FitMeshInterface(context, shaders);
         for (std::uint32_t i = 0; i < shaders.size(); ++i) {
             const auto& shader = *shaders[i].program;
             const bool fragment = shaders[i].stage == ShaderRecompiler::ShaderStage::Fragment;
-            const auto patched = forwardsLayer && shaders[i].stage == ShaderRecompiler::ShaderStage::Vertex ? ShaderRecompiler::RelocateVertexLayerOutput(shader.spirv.Words()) : quantizeDepth16 && fragment ? QuantizeFragmentDepth16(shaders[i]) : maskAfterEarlyTests && fragment && !DeclaresEarlyFragmentTests(shader) ? WithEarlyFragmentTests(shader.spirv.Words()) : std::vector<std::uint32_t>{};
-            const auto words = patched.empty() ? shader.spirv.Words() : std::span<const std::uint32_t>(patched);
+            const auto source = fitted ? std::span<const std::uint32_t>(fragment ? fitted->fragment : fitted->mesh) : shader.spirv.Words();
+            const auto patched = forwardsLayer && shaders[i].stage == ShaderRecompiler::ShaderStage::Vertex ? ShaderRecompiler::RelocateVertexLayerOutput(source) : quantizeDepth16 && fragment ? QuantizeFragmentDepth16(shaders[i], source) : maskAfterEarlyTests && fragment && !DeclaresEarlyFragmentTests(shader) ? WithEarlyFragmentTests(source) : std::vector<std::uint32_t>{};
+            const auto words = patched.empty() ? source : std::span<const std::uint32_t>(patched);
             _modules[i] = CreateShaderModule(context, words.data(), words.size() * sizeof(std::uint32_t), "vkCreateShaderModule graphics");
             const auto stage = VulkanStage(shaders[i].stage);
             stages[i].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
