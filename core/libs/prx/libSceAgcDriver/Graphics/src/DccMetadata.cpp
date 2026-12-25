@@ -971,6 +971,7 @@ public:
         auto& kept = same != waits.end() ? *same : waits.size() < MostWriters ? waits.emplace_back(wait) : others;
         ++kept.count;
         kept.ms += ms;
+        ReportCode(wait.writer.program);
         const auto now = std::chrono::steady_clock::now();
         if (now - reported < std::chrono::seconds(10)) return;
         reported = now;
@@ -991,9 +992,30 @@ public:
 private:
     static constexpr std::size_t MostWriters = 64;
     static constexpr std::size_t MostReported = 8;
+    static constexpr std::size_t MostPrograms = 16;
+
+    void ReportCode(std::uint64_t program) {
+        constexpr std::size_t MostWords = 128;
+        constexpr std::uint32_t EndProgram = 0xbf810000u;
+        if (program == 0 || programs.size() >= MostPrograms || !programs.insert(program).second) return;
+        std::string report;
+        char text[64];
+        std::snprintf(text, sizeof(text), "[keywaits] code of writer 0x%llx:", static_cast<unsigned long long>(program));
+        report = text;
+        for (std::size_t index = 0; index < MostWords; ++index) {
+            std::uint32_t word = 0;
+            if (GuestMemory::CopyMapped(program + index * sizeof(word), std::as_writable_bytes(std::span(&word, 1))) != GuestMemory::Compare::Equal) break;
+            std::snprintf(text, sizeof(text), " %08x", word);
+            report += text;
+            if (word == EndProgram) break;
+        }
+        AgcDriver::ProfilePrint_nid_no_patch("%s\n", report.c_str());
+    }
+
     AgcDriver::Mutex mutex;
     std::vector<KeyWriterWait> waits;
     KeyWriterWait others{};
+    std::set<std::uint64_t> programs;
     std::chrono::steady_clock::time_point reported = std::chrono::steady_clock::now();
 };
 
