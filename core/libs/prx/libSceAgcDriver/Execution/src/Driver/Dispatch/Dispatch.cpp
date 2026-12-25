@@ -6,6 +6,7 @@
 #include "prx/libSceAgcDriver/Execution/include/Driver/Memory/DrawWriteRanges.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Diagnostics.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Memory/BufferCopy.hpp"
+#include "prx/libSceAgcDriver/Execution/include/Driver/Memory/CapturedRun.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Memory/DwordPatternFill.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Shaders/ShaderRegistry.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Synchronization/DeferredLabels.hpp"
@@ -171,10 +172,14 @@ bool Driver::capturedCurrent(std::span<const ShaderRecompiler::MemoryRegion> cap
     }
     std::vector<VouchedRegions> vouched;
     if (linking != nullptr && vouchedValidation() && !validateLegacy()) linking->VouchRegions(captured, vouched);
-    for (std::size_t index = 0, range = 0; index < captured.size(); ++index) {
+    for (std::size_t index = 0, range = 0, open = 0; index < captured.size(); ++index) {
         while (range < vouched.size() && index >= vouched[range].end) ++range;
         if ((range < vouched.size() && index >= vouched[range].begin) || registered(captured[index])) continue;
-        if (GuestMemory::CompareMapped(captured[index].guestAddress, captured[index].bytes) != GuestMemory::Compare::Equal) return false;
+        const auto limit = range < vouched.size() ? vouched[range].begin : captured.size();
+        for (open = std::max(open, index + 1u); open < limit && !registered(captured[open]);) ++open;
+        const auto run = CompareCapturedRun(captured, index, std::min(open, limit));
+        if (run.outcome != GuestMemory::Compare::Equal) return false;
+        index = run.last;
     }
     return true;
 }
