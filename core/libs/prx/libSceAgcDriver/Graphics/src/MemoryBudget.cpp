@@ -5,6 +5,13 @@
 #include <limits>
 #include <optional>
 
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#if TARGET_OS_IPHONE
+#include <os/proc.h>
+#endif
+#endif
+
 namespace AgcDriver::Graphics {
 
 DeviceLocalBudgetCap ParseDeviceLocalBudgetCap(const char* text) {
@@ -47,6 +54,29 @@ void CapDeviceLocalBudget(const VkPhysicalDeviceMemoryProperties& memory, VkPhys
     }
 }
 
+std::optional<std::uint64_t> ProcessMemoryLeft() {
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    if (const std::uint64_t left = os_proc_available_memory(); left != 0) return left;
+#endif
+    return std::nullopt;
+}
+
+bool ProcessMemoryLimited() {
+    static const bool limited = ProcessMemoryLeft().has_value();
+    return limited;
+}
+
+void LimitBudgetToProcess(const VkPhysicalDeviceMemoryProperties& memory, VkPhysicalDeviceMemoryBudgetPropertiesEXT& reported, std::optional<std::uint64_t> left) {
+    if (!left) return;
+    constexpr std::uint64_t Reserve = 384ull << 20u;
+    for (std::uint32_t heap = 0; heap < std::min<std::uint32_t>(memory.memoryHeapCount, VK_MAX_MEMORY_HEAPS); ++heap) {
+        if ((memory.memoryHeaps[heap].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) == 0 || reported.heapBudget[heap] == 0) continue;
+        const auto reachable = reported.heapUsage[heap] + *left;
+        const auto allowed = reachable > Reserve ? reachable - Reserve : 1u;
+        reported.heapBudget[heap] = std::min<VkDeviceSize>(reported.heapBudget[heap], allowed);
+    }
+}
+
 VkPhysicalDeviceMemoryProperties CappedDeviceLocalHeaps(const VkPhysicalDeviceMemoryProperties& memory, std::uint64_t cap) {
     auto capped = memory;
     if (cap == 0) return capped;
@@ -73,6 +103,7 @@ VkPhysicalDeviceMemoryBudgetPropertiesEXT ReadMemoryBudget(PFN_vkGetPhysicalDevi
     VkPhysicalDeviceMemoryProperties2 properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2, &reported};
     query(physical, &properties);
     CapDeviceLocalBudget(memory, reported, cap);
+    LimitBudgetToProcess(memory, reported, ProcessMemoryLeft());
     return reported;
 }
 

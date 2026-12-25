@@ -260,6 +260,40 @@ void readBudget() {
     std::puts("device-local budget read tests passed");
 }
 
+void processLimit() {
+    VkPhysicalDeviceMemoryProperties phone{};
+    phone.memoryHeapCount = 1;
+    phone.memoryHeaps[0] = {12 * GiB, VK_MEMORY_HEAP_DEVICE_LOCAL_BIT};
+    phone.memoryTypeCount = 1;
+    phone.memoryTypes[0] = {VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | Coherent, 0};
+    const auto limited = [&](std::uint64_t usage, std::optional<std::uint64_t> left) {
+        VkPhysicalDeviceMemoryBudgetPropertiesEXT reported{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
+        reported.heapBudget[0] = 8 * GiB;
+        reported.heapUsage[0] = usage;
+        LimitBudgetToProcess(phone, reported, left);
+        Require(reported.heapUsage[0] == usage, "limiting the budget to the process changed the usage");
+        return reported;
+    };
+    Require(limited(5 * GiB, std::nullopt).heapBudget[0] == 8 * GiB, "a process without a memory limit got another budget");
+    Require(limited(1 * GiB, 7 * GiB).heapBudget[0] == 8 * GiB - 384 * MiB, "a process that may still use most of the heap got the wrong budget");
+    Require(limited(1 * GiB, 20 * GiB).heapBudget[0] == 8 * GiB, "the process limit raised the driver's budget");
+    Require(limited(5 * GiB, 1 * GiB).heapBudget[0] == 6 * GiB - 384 * MiB, "the budget is not the usage and what the process may still allocate, less the reserve");
+    Require(limited(5 * GiB, 100 * MiB).heapBudget[0] < 5 * GiB, "a process near its limit is not over its budget");
+    Require(limited(0, 100 * MiB).heapBudget[0] == 1u, "a process near its limit without device memory reads as a heap without a budget");
+    const auto roomy = limited(5 * GiB, 3 * GiB);
+    const auto tight = limited(5 * GiB, 500 * MiB);
+    Require(StorageTextureBudget(phone, &roomy, 0, 2 * GiB, true) > 2 * GiB, "with memory left the storage image cache must shrink");
+    Require(StorageTextureBudget(phone, &tight, 0, 2 * GiB, true) < 2 * GiB, "near the process limit the storage image cache does not shrink");
+    Require(SampledTextureBudget(phone, &tight, 2 * GiB, 0, true) < SampledTextureBudget(phone, &roomy, 2 * GiB, 0, true), "near the process limit the sampled texture cache does not shrink");
+    VkPhysicalDeviceMemoryBudgetPropertiesEXT silent{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
+    LimitBudgetToProcess(phone, silent, 100 * MiB);
+    Require(silent.heapBudget[0] == 0, "a heap without a reported budget got one");
+#ifndef __APPLE__
+    Require(!ProcessMemoryLeft() && !ProcessMemoryLimited(), "this system reports a memory limit of the process");
+#endif
+    std::puts("process memory limit tests passed");
+}
+
 void sameWall() {
     const auto large = DiscreteCard(24 * GiB);
     const auto small = DiscreteCard(8 * GiB);
@@ -418,6 +452,7 @@ int main(int argc, char** argv) {
             heapCap();
             heapCapTie();
             readBudget();
+            processLimit();
             sameWall();
             bounds();
             unifiedMemory();
