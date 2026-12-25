@@ -191,6 +191,31 @@ and samples the game without pause. Its signature check is tested against a sign
 a changed and an unsigned library. Its phone-only code ran on Linux against
 stand-ins for the Apple functions, and has not run on a phone.
 
+**Metal takes meshes of up to 32,768 bytes (December 25, 2026, 01:37 and 01:44, two user logs of player `bf18f43a`).**
+Both runs ended at the same draw. Memory was not the cause: 6.0 to 6.5 GB were in use and
+about 2 GB were left. Metal refused the mesh pipeline of the new scene with `Total mesh size
+(35328) exceeds the maximum mesh size allowed (32768)`. The driver tried three times, 12 seconds
+apart, then the title stopped. In the second run the stored pipeline was refused before the
+title too, which added 24.9 seconds to the start.
+
+- *Cause.* The program is a real mesh shader with up to 128 vertices and 128 primitives per
+  group, so its groups cannot be made smaller. For barycentrics the driver copies the position
+  and four parameters of each corner into every primitive, 16 bytes each. The title's fourth
+  parameter holds one number and three constants. The pixel shader never reads the depth of a
+  corner position.
+- *Fix.* When the outputs of such a pair exceed the reported limit, pipeline creation now keeps
+  only the components the pixel shader reads (`Graphics/src/MeshInterfaceTrim.cpp`). It rewrites
+  both SPIR-V modules at that point. Stored shaders and their keys do not change, and the
+  pipeline journal goes through the same code, so the wait before the title should end as well.
+- *Evidence.* The title's own mesh, paired with a pixel shader of the same layout that reads one
+  component of the fourth parameter, drops from 35,840 to 31,232 bytes in the driver's estimate,
+  which counts a little more than Metal. `spirv-val` accepts all 26 trimmed modules. Translated
+  to C++, trimmed meshes write the same values as the full ones, and six trimmed pixel shaders
+  return the same results for 20,000 random inputs each.
+- *Open.* The log does not contain the title's pixel shader. The `[mesh-interface]` line of the
+  next run lists what it reads. The drawing test needs a GPU: llvmpipe crashes on these meshes
+  with and without the change.
+
 **The scene after the large pixel shader needs a larger mesh (December 24, 2026, 23:06, user log of player `cfeb4764`).**
 The release of idle memory works on the phone. 45 seconds into the run the app used 5,469 MB
 instead of 6,604 MB, and 2.1 GB were left when the run ended. The driver released 854 MiB of
@@ -209,7 +234,7 @@ the device allows 32760`.
   four values per vertex needs 41,616 bytes of shared memory without the MoltenVK change, and
   Metal reported 41,624 for it.
 - *Open.* Apple's 2022 talk on mesh shaders names 16 KB as the largest mesh. The phone accepted
-  30 KiB, but 36 KiB have not been tried.
+  30 KiB. It refused 36 KiB in the next runs, see above.
 - *Heap.* The breakdown shows 900 to 1,035 MB of heap, mostly in blocks of 1 to 32 KiB, and half
   of it compressed because nothing touches it. This is most of the unexplained memory.
 - *Copies.* `[storage-pairs]` shows the title placing several 1920x1080 images in the memory of
