@@ -3,6 +3,7 @@
 #include "HalfMath.hpp"
 #include "WaveGroups.hpp"
 #include "Inventory.hpp"
+#include "HeapPlaces.hpp"
 #include "MemoryMap.hpp"
 #include "MixerWatch.hpp"
 #include "ShaderCompile.hpp"
@@ -1378,7 +1379,10 @@ struct TimeHost {
         return true;
     }
 
-    static uint64_t Symbol(uint64_t address) {
+    static uint64_t Symbol(uint64_t address) { return KnownSymbol<0>(address); }
+
+    template <int Owner>
+    static uint64_t KnownSymbol(uint64_t address) {
         struct Known {
             uint64_t address;
             uint64_t symbol;
@@ -1503,6 +1507,35 @@ void OfferCertificates() {
 
 void* WatchTime(void*);
 
+struct HeapHost {
+    using Line = ::Line;
+
+    static int Stack(uint64_t* frames, int limit) {
+        constexpr uint64_t LargestStack = uint64_t{1} << 24;
+        uint64_t frame = reinterpret_cast<uint64_t>(__builtin_frame_address(0));
+        const uint64_t end = reinterpret_cast<uint64_t>(pthread_get_stackaddr_np(pthread_self()));
+        int count = 0;
+        while (count < limit && frame != 0 && (frame & 15) == 0) {
+            uint64_t next = 0;
+            uint64_t caller = 0;
+            if (frame + 16 <= end && end - frame <= LargestStack) {
+                next = reinterpret_cast<const uint64_t*>(frame)[0];
+                caller = reinterpret_cast<const uint64_t*>(frame)[1];
+            } else if (!Read(frame, next) || !Read(frame + 8, caller)) {
+                break;
+            }
+            if (caller == 0) break;
+            frames[count++] = caller & AddressMask;
+            if (next <= frame) break;
+            frame = next;
+        }
+        return count;
+    }
+    static bool System(uint64_t address) { return TimeHost::System(address); }
+    static uint64_t Symbol(uint64_t address) { return TimeHost::KnownSymbol<1>(address); }
+    static void WriteCode(Line& line, uint64_t address) { TimeHost::WriteCode(line, address); }
+};
+
 void* Watch(void*) {
     Line line;
     line.Text(" waiting for the game,");
@@ -1567,6 +1600,7 @@ void* Watch(void*) {
         }
         if (seconds >= nextMap) {
             stop_report::MemoryMap<MapHost>::Write();
+            stop_report::HeapPlaces<HeapHost>::Write();
             nextMap = seconds + 30;
         }
         usleep(1000000);
@@ -1845,6 +1879,22 @@ void Redirect(const char* librarySymbol, const char* import, const void* replace
     line.Write();
 }
 
+void WatchHeap() {
+    using Places = stop_report::HeapPlaces<HeapHost>;
+    const auto slot = reinterpret_cast<uint64_t>(Find("malloc_logger"));
+    const auto release = reinterpret_cast<void (*)(void*)>(Find("free"));
+    uint64_t before = 0;
+    const bool ready = slot != 0 && release != nullptr && Read(slot, before) && before == 0 && WritePointer(slot, reinterpret_cast<uint64_t>(Places::Note));
+    if (ready) release(malloc(Places::Interval * 4));
+    const bool works = Places::Seen() != 0;
+    Line line;
+    line.Text(works ? " watching the heap" : " not watching the heap, logger");
+    if (!works) line.Hex(slot);
+    if (!works) line.Hex(before);
+    if (works && Places::Returned() == 0) line.Text(", but not what is given back");
+    line.Write();
+}
+
 void RedirectExits() {
     int changed = 0;
     int libraries = 0;
@@ -1867,8 +1917,9 @@ void Prepare() {
     constexpr const char* Kernel = "EnterGuestMainStack_nid_no_patch";
     constexpr const char* Runtime = "LibcRunEndFlush_nid_no_patch";
     Line line;
-    line.Text(" version 20");
+    line.Text(" version 21");
     line.Write();
+    WatchHeap();
     Redirect(Kernel, "_pthread_create", reinterpret_cast<const void*>(CreateThread));
     Redirect(Kernel, "_pthread_attr_setstacksize", reinterpret_cast<const void*>(LargerStack));
     Redirect(Kernel, "__Exit", reinterpret_cast<const void*>(ReportedExit));
