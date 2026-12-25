@@ -100,21 +100,23 @@ reset or discard unique commits or edits to recover repository access.
 
 ## Current tasks — PRAGMATA runtime (P0); Preview 4 suspended
 
-- **P0 — Player build with mesh shaders on the Mac.** With the user's approval, run
-  `bash "$HOME/recompilex-build.sh" player` and install the IPA. It carries the video
-  and json2 callbacks, the 16 GiB host limit, native f16, the root certificates, several
-  sound streams, the kept shader cache, mesh shaders and the memory budget.
-- **P0 — PRAGMATA: pass the first mesh scene.** Expect new limits: a mesh group's shared
-  memory and outputs must fit in 32 KiB together, and the driver keeps the program's
-  whole LDS size. If Metal refuses a pipeline for that, put the LDS in a buffer, as
-  `DeviceMemoryLdsBytes` does for compute.
+- **P0 — Player build with the mesh memory fix on the Mac.** With the user's approval, run
+  `bash "$HOME/recompilex-build.sh" player` and install the IPA. MoltenVK is rebuilt once.
+- **P0 — PRAGMATA: pass the first mesh scene.** Mesh outputs no longer use shared memory.
+  The title's LDS and the staging of vertex values must still fit in 32 KiB together. If
+  Metal refuses a pipeline for that, the `[pipeline]` line names the sizes: put the LDS in
+  a buffer, as `DeviceMemoryLdsBytes` does for compute.
+- **With the next change to the recompiler's sources:** report a larger
+  `maxMeshOutputMemorySize` in the MoltenVK build. It is still 32,760 bytes, which is no
+  longer a real limit, and barycentric emulation on the mesh path throws above it. The
+  limit is part of the shader cache key, so changing it alone discards the user's cache.
 - **P0 — PRAGMATA: speed.** Lighter compute programs brought the GPU to about 80 ms per
-  frame, so waits are the limit now. Build the player again and check that the `key` phase
-  of the asynchronous queue fell from 8 to 9 ms per dispatch. Then use the `[keywaits]`
-  lines, which hold the writer's code, to make its DCC keys known, so drawing does not
-  wait for the GPU. Next are the four costliest programs and the copies between images and
-  guest memory (about 330 MB per frame). The game draws its output at 3840x2160 although
-  the library reports a 1080p screen.
+  frame on a cool phone and 140 ms on a hot one. The driver now knows the DCC keys that the
+  fill program of `MatchTableValueFill` stores: check that its `[keywaits]` time is gone.
+  Next are the four costliest programs (15 to 22 ms together before the phone gets hot),
+  the copies between images and guest memory (about 330 MB, 12 to 21 ms per frame) and the
+  draws (11 to 27 ms). The game draws its output at 3840x2160 although the library reports
+  a 1080p screen.
 - **P0 — PRAGMATA: memory.** `APS5_TRACE_MEMORY_BUDGET` in version 17 lists what the
   driver holds. Check whether the new budget keeps the app below its limit.
 - **P0 — Large shaders in the player, for every title.** Until now only the tweak
@@ -137,10 +139,6 @@ reset or discard unique commits or edits to recover repository access.
 - **Convert the remaining stored guest functions.** `libSceNpCommon` has the same
   fault, listed in [the debt fragment](debt/changes/fix-json2-stored-callbacks.md).
   PRAGMATA does not import it.
-- **Player closes at launch when linked with SDK 27: phone test pending.** The
-  player is now packaged with SDK 26.5 in its build version command
-  (`tools/ios/set_linked_sdk.py`). If the user's test opens, the regression in
-  `c6b2ea39` has the same cause and its settings rows are cleared.
 - **Adopt the scene life cycle in the player.** Then remove
   `set_linked_sdk.py`. The game's SDL window is created without a scene, and
   LiveContainer stops attaching windows by itself once the application delegate

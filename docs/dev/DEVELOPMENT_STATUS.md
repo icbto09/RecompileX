@@ -107,8 +107,9 @@ phone. This fits all the evidence, but no crash report confirms it.
 `tools/ios/set_linked_sdk.py` now writes 26.5 into the player's build version
 command when it is packaged, both in `package-player.sh` and in RxProbe's
 `PlayerUpdate.zip`, and `verify_artifacts.py` expects that version. This keeps
-the system behaviour of the player already confirmed on the phone. The user was
-given the `59d9ef08` player with only this change (two bytes) to test. Do not use
+the system behaviour of the player already confirmed on the phone. The user ran
+the `59d9ef08` player with only this change (two bytes) and it opens, so the SDK
+version was the cause. Do not use
 an RxProbe built from an earlier revision for **8. Update RecompileX**: its
 player carries SDK 27.3.
 
@@ -189,6 +190,35 @@ page, reads every code page before the game starts, logs exits from every librar
 and samples the game without pause. Its signature check is tested against a signed,
 a changed and an unsigned library. Its phone-only code ran on Linux against
 stand-ins for the Apple functions, and has not run on a phone.
+
+**First mesh draw refused for its shared memory (December 24, 2026, 19:50, user log of player `59d9ef08`).**
+The new player ran for about 220 seconds with MoltenVK 1.4.3 and mesh shaders. Metal
+refused the first mesh pipeline, which ended the run in the scene that needs it:
+`Threadgroup memory size (41624) exceeds the maximum threadgroup memory allowed (32768)`.
+
+- *Cause.* SPIRV-Cross keeps a copy of every output of a mesh group in shared memory
+  until the group ends. The recompiler's programs do not need it: each thread writes only
+  the vertices and primitives of its own lanes.
+- *Fix.* [`localize_mesh_outputs.py`](../../tools/ios/localize_mesh_outputs.py) changes
+  SPIRV-Cross for the MoltenVK build. When every output index is provably the thread's own,
+  the outputs stay in the thread's memory. Otherwise the translation is unchanged. A group
+  of 128 vertices and 128 triangles with eight parameters needs 16 bytes instead of 20,624.
+- *Evidence.* 16 generated mesh programs (wave32 and wave64, triangles, lines, points,
+  layers, viewports, clip and cull distances, the values of the three vertices) were
+  translated both ways, compiled as host programs with one host thread per invocation, and
+  wrote the same vertices, primitives and indices. A program with an unprovable index
+  translates as before. No Metal compiler or Apple GPU has seen the result.
+- *Not covered.* The title's own shared memory (LDS) and the staging for vertex values still
+  have to fit in 32 KiB together. A refused pipeline now logs its shaders and group sizes.
+- *Speed.* The heavy scene ran at 6 to 10 frames per second. One small program, which fills
+  DCC keys with a value it reads through pointers, caused 39 to 85 ms of waiting per frame,
+  almost all of the waits for unknown keys. The driver now recognises it as a fill. The
+  same programs took twice as long at the end of the run as at the start (one rose from
+  5 to 11 ms), so the phone throttled after rebuilding all shaders.
+- *Memory.* 7,552 MB in use, 639 MB left. About 1.8 GB are storage images.
+
+The shader recompiler's sources and the reported device limits are unchanged, so the
+shaders this run stored (about 3 GB) stay valid for the next player.
 
 **One lane per invocation more than halves PRAGMATA's GPU time (December 24, 2026, user log of version 18).**
 The user ran version 18 of the tweak with the libraries of Release 3. The phone passed the
