@@ -100,15 +100,16 @@ reset or discard unique commits or edits to recover repository access.
 
 ## Current tasks — PRAGMATA runtime (P0); Preview 4 suspended
 
-- **P0 — PRAGMATA: about 2 to 3 frames per second, limited by the GPU.** The phone
-  computes 16-bit floats exactly. Run version 15 of the stop-report tweak, which offers
-  them to the driver, and compare the `[gputime]` lines with 258 to 282 ms per frame.
-  Then find out what the untimed GPU work is.
-- **P0 — PRAGMATA: no sound.** Read the `mixer` and `[audioout2]` lines of the version
-  15 run. Then run the panner jobs in `libSceAcm` and after them the reverb jobs.
+- **P0 — PRAGMATA: about 6 to 8 frames per second, limited by the GPU.** Compare the
+  game's Performance mode, which has no ray tracing on the console. Then find the
+  shader that takes about 25 ms per frame, and reduce the copies between images and
+  guest memory (about 260 MB per frame).
+- **P0 — PRAGMATA: confirm sound.** Run version 16 of the stop-report tweak. If the game
+  calls the panner of `libSceAcm` later, its log lines describe the jobs, which the
+  library does not run yet.
 - **P0 — Full player build with the fixes that the tweak proved.** It carries the video
-  callbacks, the json2 callbacks, the 16 GiB host limit, native f16 and the root
-  certificates. It needs the
+  callbacks, the json2 callbacks, the 16 GiB host limit, native f16, the root
+  certificates and several sound streams. It needs the
   user's approval and the Mac. Inspect the scripts for a local one-command build first.
 - **P0 — Large shaders in the player, for every title.** Until now only the tweak
   handles them. When Apple's compiler ends, compile for size (MoltenVK has no option for
@@ -120,10 +121,9 @@ reset or discard unique commits or edits to recover repository access.
 - **Later hurdles for PRAGMATA:** memory (5.6 GB used, about 8.2 GB allowed), no mesh
   shaders, no multisampled storage images, and `v_permlanex16_b32` beyond the host
   subgroup. If area 0 runs out again, take space from areas 1 and 2.
-- **Keep the shader cache across app updates.** The player does not set
-  `ANYPS5_SHADER_CACHE_DIR`, so the cache lies in the app's folder and an update
-  deletes it. Set it to a folder in the app's data, with a size limit: PRAGMATA's
-  start alone writes about 3.4 GB.
+- **Keep the shader cache across app updates.** The player now sets
+  `ANYPS5_SHADER_CACHE_DIR` to its caches folder and moves an existing cache there. Not
+  built yet. A size limit is missing: PRAGMATA's start alone writes about 3.4 GB.
 - **Build the video player library for the phone.** `libSceAvPlayer` and
   `libSceAvPlayer.native` stored the game's memory, file, event and log functions and
   called them at guest addresses, which closes the app on iOS at the first video. The

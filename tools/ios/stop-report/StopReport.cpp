@@ -1,3 +1,4 @@
+#include "AudioStreams.hpp"
 #include "HalfMath.hpp"
 #include "Inventory.hpp"
 #include "MixerWatch.hpp"
@@ -1155,27 +1156,6 @@ struct ShaderHost {
     static const char* Home() { return getenv("HOME"); }
 };
 
-struct HalfHost {
-    using Line = ::Line;
-
-    static void* Find(const char* name) { return ::Find(name); }
-    static void* Lookup(void* library, const char* name) { return dlsym(library, name); }
-    static bool RedirectLookup(const void* replacement) {
-        int changed = 0;
-        for (uint32_t index = 0; index < _dyld_image_count(); ++index) {
-            const char* const path = _dyld_get_image_name(index);
-            const auto* const header = static_cast<const uint8_t*>(static_cast<const void*>(_dyld_get_image_header(index)));
-            if (path == nullptr || header == nullptr || !stop_report::Same(FileName(path), "libSceAgcDriver.prx", 64)) continue;
-            changed += stop_report::RebindImport(header, "_dlsym", reinterpret_cast<uint64_t>(replacement), WritePointer);
-        }
-        Line line;
-        line.Text(" driver lookups redirected");
-        line.Decimal(static_cast<uint64_t>(changed));
-        line.Write();
-        return changed > 0;
-    }
-};
-
 template <typename Visit>
 void EachLoadedLibrary(const char* start, Visit&& visit) {
     constexpr int AlreadyLoaded = 0x11;
@@ -1188,6 +1168,45 @@ void EachLoadedLibrary(const char* start, Visit&& visit) {
         if (void* const library = dlopen(path, AlreadyLoaded); library != nullptr) visit(library);
     }
 }
+
+int RedirectIn(const char* library, const char* import, const void* replacement) {
+    int changed = 0;
+    for (uint32_t index = 0; index < _dyld_image_count(); ++index) {
+        const char* const path = _dyld_get_image_name(index);
+        const auto* const header = static_cast<const uint8_t*>(static_cast<const void*>(_dyld_get_image_header(index)));
+        if (path == nullptr || header == nullptr || !stop_report::Same(FileName(path), library, 64)) continue;
+        changed += stop_report::RebindImport(header, import, reinterpret_cast<uint64_t>(replacement), WritePointer);
+    }
+    Line line;
+    line.Text(" ");
+    line.Text(library);
+    line.Text(" ");
+    line.Text(import);
+    line.Text(" redirected");
+    line.Decimal(static_cast<uint64_t>(changed));
+    line.Write();
+    return changed;
+}
+
+struct StreamHost {
+    using Line = ::Line;
+
+    static void* Find(const char* name) { return ::Find(name); }
+    static const void* DriverName() {
+        const void* found = nullptr;
+        EachLoadedLibrary("libSceAudioOut.prx", [&](void* library) { found = dlsym(library, "SDL_GetCurrentAudioDriver"); });
+        return found;
+    }
+    static bool RedirectOpen(const void* replacement) { return RedirectIn("libSceAudioOut.prx", "_AudioQueueNewOutput", replacement) > 0; }
+};
+
+struct HalfHost {
+    using Line = ::Line;
+
+    static void* Find(const char* name) { return ::Find(name); }
+    static void* Lookup(void* library, const char* name) { return dlsym(library, name); }
+    static bool RedirectLookup(const void* replacement) { return RedirectIn("libSceAgcDriver.prx", "_dlsym", replacement) > 0; }
+};
 
 struct MixerHost {
     using Line = ::Line;
@@ -1268,6 +1287,10 @@ void* Watch(void*) {
 #ifdef STOP_REPORT_CERTIFICATES
     OfferCertificates();
 #endif
+    if (!stop_report::AudioStreams<StreamHost>::Install()) {
+        line.Text(" audio streams not watched");
+        line.Write();
+    }
     stop_report::HalfMath<HalfHost>::Offer();
     stop_report::ShaderCompile<ShaderHost>::MakeKept();
 #ifdef STOP_REPORT_TRIALS
@@ -1546,7 +1569,7 @@ void Prepare() {
     constexpr const char* Kernel = "EnterGuestMainStack_nid_no_patch";
     constexpr const char* Runtime = "LibcRunEndFlush_nid_no_patch";
     Line line;
-    line.Text(" version 15");
+    line.Text(" version 16");
     line.Write();
     Redirect(Kernel, "_pthread_create", reinterpret_cast<const void*>(CreateThread));
     Redirect(Kernel, "_pthread_attr_setstacksize", reinterpret_cast<const void*>(LargerStack));

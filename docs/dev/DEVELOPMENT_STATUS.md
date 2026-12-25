@@ -168,6 +168,29 @@ and samples the game without pause. Its signature check is tested against a sign
 a changed and an unsigned library. Its phone-only code ran on Linux against
 stand-ins for the Apple functions, and has not run on a phone.
 
+**Native 16-bit floats make PRAGMATA three times as fast; the cause of the silence (December 24, 2026, user report and log).**
+With version 15 of the tweak the driver used the phone's 16-bit floats.
+
+- *Speed.* The GPU needed 81 to 96 ms per frame in the logos and the opening video,
+  instead of 258 to 282 ms. The user reports 6 to 8 frames per second. No shader failed
+  to compile. In the last windows a sampled frame of about 90 ms divides into about
+  40 ms of compute, 25 ms of drawing, 10 ms of copies between images and guest memory
+  and smaller parts.
+- *No sound: a second stream cannot open.* The game creates two `sceAudioOut2` contexts.
+  The first has one port of two channels and gets the phone's output. The second has the
+  main port with twelve channels, and SDL refuses it: `Audio device already open`. SDL
+  marks CoreAudio on iOS as a driver with one default output and allows one stream on
+  such a driver. The trace shows that the main mix does carry sound for about six
+  seconds. SDL is now patched for iOS, where each stream has an audio queue of its own.
+- *Correction.* The earlier entry names the mixer jobs of `libSceAcm` as the likely cause.
+  The game did not call them in this run.
+- The run ended when the user quit. It did not reach the secure connection, so the
+  certificate list is still untested.
+
+Version 16 of the tweak removes the limit in the installed library. It is tested on the
+host and against the code of that library, not on the phone. The player now keeps its
+shader cache in the app's caches folder, so an app update no longer deletes it.
+
 **PRAGMATA runs for almost six minutes; no sound; ninth stop (December 24, 2026, user report and log).**
 With version 14 of the tweak the game went past the settings screen and stopped after about
 340 seconds.

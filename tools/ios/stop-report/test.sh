@@ -9,6 +9,8 @@ cxx=${CXX:-clang++-18}
 "$work/host" "$work/libstopreport.so"
 "$cxx" -std=c++20 -O1 -Wall -Wextra -Werror -I "$source_dir/../../../3rdparty/Vulkan-Headers/include" -o "$work/half" "$source_dir/HalfMathTest.cpp"
 "$work/half"
+"$cxx" -std=c++20 -O1 -Wall -Wextra -Werror -o "$work/streams" "$source_dir/AudioStreamsTest.cpp"
+"$work/streams"
 "$cxx" -std=c++20 -O1 -Wall -Wextra -Werror -o "$work/video" "$source_dir/VideoPlayerTest.cpp"
 "$work/video"
 "$cxx" -std=c++20 -O1 -Wall -Wextra -Werror -o "$work/mixer" "$source_dir/MixerWatchTest.cpp"
