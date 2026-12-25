@@ -109,10 +109,7 @@ private:
         void* handler;
         uint64_t started;
         const char* kind;
-        void* target;
-        void* selector;
         void* descriptor;
-        int tries;
     };
     struct Replacement {
         LibraryRequest* request;
@@ -592,21 +589,17 @@ private:
         line.Decimal(Send<uint64_t>(descriptor, "rasterSampleCount"));
     }
 
-    static bool StateDone(const StateRequest& request, void* state, void* error) {
-        constexpr int MostTries = 3;
+    static void StateDone(const StateRequest& request, void* state, void* error) {
         const uint64_t elapsed = Host::Now() - request.started;
         const bool watched = __atomic_load_n(&nextPipelines, __ATOMIC_ACQUIRE) > 0 && __atomic_fetch_sub(&nextPipelines, 1, __ATOMIC_ACQ_REL) > 0;
-        if (state != nullptr && elapsed < SlowNanoseconds && !watched) return false;
+        if (state != nullptr && elapsed < SlowNanoseconds && !watched) return;
         void* const pool = runtime.pushPool();
         const char* const text = state == nullptr ? ErrorText(error) : "";
-        const bool again = state == nullptr && request.descriptor != nullptr && request.tries < MostTries && Contains(text, "XPC_ERROR");
         Line line;
         line.Text(" ");
         line.Text(request.kind);
         line.Text(state != nullptr ? " pipeline made, ms" : " pipeline failed, ms");
         line.Decimal(elapsed / 1000000);
-        line.Text(" try");
-        line.Decimal(static_cast<uint64_t>(request.tries));
         if (request.descriptor != nullptr) WriteFormats(line, request.descriptor);
         line.Text(" libraries compiled");
         line.Decimal(__atomic_load_n(&compiled, __ATOMIC_RELAXED));
@@ -614,25 +607,14 @@ private:
         line.Write();
         if (state == nullptr) {
             WriteError(text);
-            for (unsigned int index = 0; !again && index < RecentSources; ++index)
+            for (unsigned int index = 0; index < RecentSources; ++index)
                 if (void* const source = __atomic_exchange_n(&recent[index], nullptr, __ATOMIC_ACQ_REL); source != nullptr) WriteSource(1000000 + index, source);
         }
         runtime.popPool(pool);
-        return again;
     }
 
     static void RenderDone(StateRequest* request, void* state, void* error) {
-        if (StateDone(*request, state, error)) {
-            auto* const next = static_cast<StateRequest*>(Host::Allocate(sizeof(StateRequest)));
-            if (next != nullptr) {
-                Host::Sleep(2000000);
-                *next = *request;
-                ++next->tries;
-                next->started = Host::Now();
-                createRender(next->target, next->selector, next->descriptor, next);
-                return;
-            }
-        }
+        StateDone(*request, state, error);
         const auto* const handler = static_cast<const Block*>(request->handler);
         reinterpret_cast<void (*)(const void*, void*, void*)>(reinterpret_cast<uintptr_t>(handler->invoke))(handler, state, error);
         runtime.releaseBlock(handler);
@@ -646,22 +628,22 @@ private:
         runtime.releaseBlock(handler);
     }
 
-    static StateRequest* WatchState(void* handler, const void* invoke, const char* kind, void* target, void* selector, void* descriptor) {
+    static StateRequest* WatchState(void* handler, const void* invoke, const char* kind, void* descriptor) {
         static constexpr BlockSize Size{0, sizeof(StateRequest)};
         auto* const request = handler != nullptr && __atomic_load_n(&tryingThread, __ATOMIC_ACQUIRE) != Host::Thread() ? static_cast<StateRequest*>(Host::Allocate(sizeof(StateRequest))) : nullptr;
-        if (request != nullptr) *request = {MakeBlock(invoke, Size), runtime.copyBlock(handler), Host::Now(), kind, target, selector, descriptor, 1};
+        if (request != nullptr) *request = {MakeBlock(invoke, Size), runtime.copyBlock(handler), Host::Now(), kind, descriptor};
         return request;
     }
 
     static void CreateRenderState(void* target, void* selector, void* descriptor, void* handler) {
         void* const kept = Send<void*>(descriptor, "copy");
-        StateRequest* const request = WatchState(handler, reinterpret_cast<const void*>(RenderDone), "render", target, selector, kept);
+        StateRequest* const request = WatchState(handler, reinterpret_cast<const void*>(RenderDone), "render", kept);
         if (request == nullptr) Send<void>(kept, "release");
         createRender(target, selector, descriptor, request != nullptr ? request : handler);
     }
 
     static void CreateComputeState(void* target, void* selector, void* descriptor, uint64_t options, void* handler) {
-        StateRequest* const request = WatchState(handler, reinterpret_cast<const void*>(ComputeDone), "compute", target, selector, nullptr);
+        StateRequest* const request = WatchState(handler, reinterpret_cast<const void*>(ComputeDone), "compute", nullptr);
         createCompute(target, selector, descriptor, options, request != nullptr ? request : handler);
     }
 };

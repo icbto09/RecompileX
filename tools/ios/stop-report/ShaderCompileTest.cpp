@@ -266,12 +266,12 @@ int main() {
     compute(&device, nullptr, &device, 0, &three);
     passed = Expect("quiet pipelines", results == std::vector<std::string>{"made", "computed"} && output.empty() && blocks == 0) && passed;
     render(&device, nullptr, &unusable, &two);
-    passed = Expect("failed pipeline", results.back() == "error no state" && Has(" render pipeline failed, ms 0 try 1 color formats") && Has(" shader error no state\n") && Has(" deflate\n") && blocks == 0) && passed;
-    renderCrashes = 2;
+    passed = Expect("failed pipeline", results.back() == "error no state" && Has(" render pipeline failed, ms 0 color formats") && Has(" shader error no state\n") && Has(" deflate\n") && blocks == 0) && passed;
+    renderCrashes = 1;
     output.clear();
     sleeps = 0;
     render(&device, nullptr, &device, &two);
-    passed = Expect("pipeline tried again", results.back() == "made" && sleeps == 2 && Has(" try 2 ") && !Has(" shader source") && blocks == 0) && passed;
+    passed = Expect("a lost compiler is left to the player", results.back() == "error XPC_ERROR" && sleeps == 0 && Has(" render pipeline failed, ms 0 color formats") && blocks == 0) && passed;
     const auto trials = Trials({{"crash", 3}, {"wide", 3}, {"part", 2}, {"small", 3}, {"smaller", 11}, {"later", 12}});
     output.clear();
     sleeps = 0;
@@ -293,7 +293,7 @@ int main() {
         pipelines == std::vector<std::string>{"later/115"} && blocks == 0) && passed;
     output.clear();
     render(&device, nullptr, &device, &two);
-    passed = Expect("next pipeline reported", Has(" render pipeline made, ms 0 try 1 color formats 7 7 7 7 depth format 7 samples 7 libraries compiled") && blocks == 0) && passed;
+    passed = Expect("next pipeline reported", Has(" render pipeline made, ms 0 color formats 7 7 7 7 depth format 7 samples 7 libraries compiled") && blocks == 0) && passed;
     crashes = 1;
     passed = Expect("others still retried", CompileOnce("other") == "made;" && Has("compiled after all") && Has("shader error XPC_ERROR")) && passed;
     files.clear();
