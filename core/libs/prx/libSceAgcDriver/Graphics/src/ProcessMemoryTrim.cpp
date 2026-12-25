@@ -14,6 +14,10 @@ namespace AgcDriver::Graphics {
 namespace {
 
 constexpr std::uint64_t LowProcessMemory = 2560ull << 20u;
+constexpr std::uint64_t ShortProcessMemory = 1536ull << 20u;
+constexpr std::uint64_t CriticalProcessMemory = 768ull << 20u;
+constexpr std::uint64_t ShortIdlePresents = 30;
+constexpr std::uint64_t CriticalIdlePresents = 8;
 constexpr auto IdleInterval = std::chrono::seconds(1);
 constexpr auto BufferIdle = std::chrono::seconds(2);
 constexpr auto HeapInterval = std::chrono::seconds(10);
@@ -24,18 +28,26 @@ bool memoryLow() {
     return left && *left < LowProcessMemory;
 }
 
+std::uint64_t idlePresents(std::uint64_t left) {
+    if (left < CriticalProcessMemory) return CriticalIdlePresents;
+    return left < ShortProcessMemory ? ShortIdlePresents : StorageTexture::CapIdlePresents;
+}
+
 }
 
 std::uint64_t ProcessMemoryTrim::ReleaseIdle(const Context& context, std::chrono::steady_clock::time_point now) {
     if (now - idleReleased < IdleInterval || !memoryLow()) return 0;
     idleReleased = now;
-    const auto images = ReleaseIdleStorageImages(StorageTexture::CapIdlePresents);
-    const std::uint64_t buffers = context.bufferPool != nullptr ? context.bufferPool->ReleaseIdle(BufferIdle, now) : 0u;
+    const auto left = ProcessMemoryLeft().value_or(LowProcessMemory);
+    const auto presents = idlePresents(left);
+    const auto images = ReleaseIdleStorageImages(presents);
+    std::uint64_t buffers = 0;
+    if (context.bufferPool != nullptr) buffers = left < CriticalProcessMemory ? context.bufferPool->ReleaseRetained() : context.bufferPool->ReleaseIdle(BufferIdle, now);
     imageBytes += images;
     bufferBytes += buffers;
     if (imageBytes + bufferBytes != 0 && now - reported >= ReportInterval) {
         reported = now;
-        std::fprintf(stderr, "[memory-trim] released %llu MiB of images unused for %llu presents and %llu MiB of unused buffers\n", static_cast<unsigned long long>(imageBytes >> 20u), static_cast<unsigned long long>(StorageTexture::CapIdlePresents), static_cast<unsigned long long>(bufferBytes >> 20u));
+        std::fprintf(stderr, "[memory-trim] released %llu MiB of images unused for %llu presents and %llu MiB of unused buffers\n", static_cast<unsigned long long>(imageBytes >> 20u), static_cast<unsigned long long>(presents), static_cast<unsigned long long>(bufferBytes >> 20u));
         imageBytes = 0;
         bufferBytes = 0;
     }

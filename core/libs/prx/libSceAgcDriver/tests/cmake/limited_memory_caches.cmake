@@ -1,0 +1,5 @@
+add_test(NAME agc_driver_limited_memory_cache_defaults COMMAND agc_driver_dispatch_cache_defaults_tests --limited)
+set_tests_properties(agc_driver_limited_memory_cache_defaults PROPERTIES ENVIRONMENT "ANYPS5_NO_SHADER_CACHE=1" SKIP_RETURN_CODE 77)
+if(WIN32)
+    set_tests_properties(agc_driver_limited_memory_cache_defaults PROPERTIES ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:libc>")
+endif()

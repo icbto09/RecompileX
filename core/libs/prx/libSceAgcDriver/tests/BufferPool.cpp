@@ -1255,6 +1255,12 @@ void IdleRelease() {
         for (int second = 30; second < 40; ++second) trimmed += trim.ReleaseIdle(context, start + std::chrono::seconds(second));
         AgcDriver::Graphics::OverrideProcessMemoryLeftForTest(std::nullopt);
         Expect(trimmed == 4 * MiB && mock.liveBytes == 3 * MiB, "idle buffers were not released with little memory left");
+        { Buffer working(context, 5 * MiB, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT); }
+        AgcDriver::Graphics::OverrideProcessMemoryLeftForTest(1024ull * MiB);
+        Expect(trim.ReleaseIdle(context, start + 40s) == 0 && mock.liveBytes == 8 * MiB, "a buffer used a moment ago was released although memory was only low");
+        AgcDriver::Graphics::OverrideProcessMemoryLeftForTest(512ull * MiB);
+        Expect(trim.ReleaseIdle(context, start + 41s) == 5 * MiB && mock.liveBytes == 3 * MiB && mock.liveBuffers.contains(active.Handle()), "unused buffers were kept although memory was almost gone, or a used one was released");
+        AgcDriver::Graphics::OverrideProcessMemoryLeftForTest(std::nullopt);
         Expect(trim.ReleaseIdle(context, start + 60s) == 0, "a process without a limit released idle buffers");
     }
     Expect(mock.liveBytes == 0 && mock.liveBuffers.empty(), "an idle release leaked a resource");

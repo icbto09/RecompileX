@@ -76,7 +76,8 @@ std::uint64_t Driver::DrawCacheBytes() {
     static const std::uint64_t bytes = [] {
         const char* text = std::getenv("APS5_DRAW_CACHE_BYTES");
         const auto parsed = text != nullptr ? std::strtoull(text, nullptr, 10) : 0ull;
-        return parsed != 0 ? static_cast<std::uint64_t>(parsed) : std::uint64_t{256} << 20u;
+        if (parsed != 0) return static_cast<std::uint64_t>(parsed);
+        return std::uint64_t{Graphics::ProcessMemoryLimited() ? 64u : 256u} << 20u;
     }();
     return bytes;
 }

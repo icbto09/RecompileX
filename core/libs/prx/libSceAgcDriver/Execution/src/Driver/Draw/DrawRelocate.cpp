@@ -161,6 +161,9 @@ void Driver::tagVariantRuns(DispatchVariant& variant, std::span<const ShaderReco
         }
     }
     variant.relocatableWords = relocatable;
+    std::size_t words = variant.words.size();
+    for (const auto& region : regions) words += region.bytes.size() / sizeof(std::uint32_t);
+    variant.words.reserve(words);
     for (std::size_t index = 0; index < regions.size(); ++index) {
         const auto& region = regions[index];
         const auto count = region.bytes.size() / sizeof(std::uint32_t);
@@ -178,6 +181,9 @@ void Driver::tagVariantRuns(DispatchVariant& variant, std::span<const ShaderReco
             variant.runBases.push_back(origin);
         });
     }
+    variant.runs.shrink_to_fit();
+    variant.runBases.shrink_to_fit();
+    variant.shared.shrink_to_fit();
 }
 
 namespace {
