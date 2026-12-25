@@ -127,6 +127,7 @@ std::string_view PipelineLibraryPathName(PipelineLibraryPath path) {
         "function-lds-buffer",
         "mesh-window",
         "interlock-epilog",
+        "packed-vertex-input",
         "geometry-stage",
         "empty-identity",
     };

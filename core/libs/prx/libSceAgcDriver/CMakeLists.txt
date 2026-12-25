@@ -532,6 +532,7 @@ set(agcDriverSources
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/PipelineJournal.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/RefusedPipeline.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/MeshInterfaceTrim.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/VertexFormatUnpack.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/ProcessMemoryTrim.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/RuntimeSwitches.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/Resources.cpp

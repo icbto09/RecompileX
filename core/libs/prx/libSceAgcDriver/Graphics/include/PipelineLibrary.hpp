@@ -43,6 +43,7 @@ enum class PipelineLibraryPath : std::uint32_t {
     FunctionLdsBuffer,
     MeshWindow,
     InterlockEpilog,
+    PackedVertexInput,
     GeometryStage,
     EmptyIdentity,
     Count,

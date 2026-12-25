@@ -890,6 +890,7 @@ PipelineLibraryPath libraryRefusal(const Context& context, const State& state, s
 PipelineLibraryPath libraryKeys(PipelineLibraryKeys& keys, const Context& context, const State& state, const VertexInputLayout& input, const PipelineSetLayouts& resources, std::span<const CompiledShader> shaders, bool narrow) {
     using Stage = ShaderRecompiler::ShaderStage;
     if (const auto refusal = libraryRefusal(context, state, shaders); refusal != PipelineLibraryPath::Library) return refusal;
+    if (!PackedVertexInputs(context, input).empty()) return PipelineLibraryPath::PackedVertexInput;
     keys = {};
     constexpr auto heapSets = ((1u << (ShaderRecompiler::BindlessImageAbi::HeapDescriptorSet + 1u)) - 1u) & ~3u;
     const auto heapStages = BindlessHeapStages(shaders);
@@ -1093,10 +1094,16 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
         const bool maskAfterEarlyTests = SampleMaskAfterEarlyTests(context, state, shaders);
         Require(!quantizeDepth16 || !maskAfterEarlyTests, "a sample mask applied in the pixel shader, from a pixel program with early depth or stencil tests that writes memory, is not implemented on a 16-bit depth target with stencil that the device stores in another depth format");
         const auto fitted = FitMeshInterface(context, shaders);
+        const auto packedInputs = PackedVertexInputs(context, vertexInput);
+        auto vertexAttributes = vertexInput.attributes;
+        for (auto& attribute : vertexAttributes) {
+            if (std::ranges::any_of(packedInputs, [&](const PackedVertexInput& input) { return input.location == attribute.location; })) attribute.format = VK_FORMAT_R32_UINT;
+        }
         for (std::uint32_t i = 0; i < shaders.size(); ++i) {
             const auto& shader = *shaders[i].program;
             const bool fragment = shaders[i].stage == ShaderRecompiler::ShaderStage::Fragment;
-            const auto source = fitted ? std::span<const std::uint32_t>(fragment ? fitted->fragment : fitted->mesh) : shader.spirv.Words();
+            const auto unpacked = !packedInputs.empty() && VulkanStage(shaders[i].stage) == VK_SHADER_STAGE_VERTEX_BIT ? UnpackVertexInputs(shader.spirv.Words(), packedInputs) : std::vector<std::uint32_t>{};
+            const auto source = !unpacked.empty() ? std::span<const std::uint32_t>(unpacked) : fitted ? std::span<const std::uint32_t>(fragment ? fitted->fragment : fitted->mesh) : shader.spirv.Words();
             const auto patched = forwardsLayer && shaders[i].stage == ShaderRecompiler::ShaderStage::Vertex ? ShaderRecompiler::RelocateVertexLayerOutput(source) : quantizeDepth16 && fragment ? QuantizeFragmentDepth16(shaders[i], source) : maskAfterEarlyTests && fragment && !DeclaresEarlyFragmentTests(shader) ? WithEarlyFragmentTests(source) : std::vector<std::uint32_t>{};
             const auto words = patched.empty() ? source : std::span<const std::uint32_t>(patched);
             _modules[i] = CreateShaderModule(context, words.data(), words.size() * sizeof(std::uint32_t), "vkCreateShaderModule graphics");
@@ -1209,8 +1216,8 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
         VkPipelineVertexInputStateCreateInfo input{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
         input.vertexBindingDescriptionCount = static_cast<std::uint32_t>(vertexInput.bindings.size());
         input.pVertexBindingDescriptions = vertexInput.bindings.data();
-        input.vertexAttributeDescriptionCount = static_cast<std::uint32_t>(vertexInput.attributes.size());
-        input.pVertexAttributeDescriptions = vertexInput.attributes.data();
+        input.vertexAttributeDescriptionCount = static_cast<std::uint32_t>(vertexAttributes.size());
+        input.pVertexAttributeDescriptions = vertexAttributes.data();
         VkPipelineInputAssemblyStateCreateInfo assembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
         const bool patches = BarycentricPatches(state, shaders);
         assembly.topology = patches ? VK_PRIMITIVE_TOPOLOGY_PATCH_LIST : state.topology;

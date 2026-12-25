@@ -2,6 +2,7 @@
 #define CORE_LIBS_PRX_LIBSCEAGCDRIVER_GRAPHICS_INCLUDE_VERTEXINPUT_HPP
 
 #include "prx/libSceAgcDriver/Graphics/include/Shaders.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/VertexFormatUnpack.hpp"
 #include <algorithm>
 #include <atomic>
 #include <list>
@@ -9,6 +10,7 @@
 #include <unordered_map>
 #include <cstring>
 #include <cstdio>
+#include <cstdlib>
 #include <limits>
 #include <optional>
 #include <span>
@@ -195,6 +197,23 @@ private:
     std::array<std::atomic<std::uint8_t>, VK_FORMAT_ASTC_12x12_SRGB_BLOCK + 1> known{};
 };
 
+inline bool SupportsVertexFormat(const Context& context, VkFormat format) {
+    return context.vertexFormats != nullptr ? context.vertexFormats->Supported(context, format) : QueryVertexBufferFormat(context, format);
+}
+
+inline bool UnpacksVertexFormat(const Context& context, VkFormat format) {
+    static const bool always = std::getenv("APS5_UNPACK_VERTEX_FORMATS") != nullptr;
+    return PackedVertexFormat(format) && (always || !SupportsVertexFormat(context, format)) && SupportsVertexFormat(context, VK_FORMAT_R32_UINT);
+}
+
+inline std::vector<PackedVertexInput> PackedVertexInputs(const Context& context, const VertexInputLayout& layout) {
+    std::vector<PackedVertexInput> packed;
+    for (const auto& attribute : layout.attributes) {
+        if (UnpacksVertexFormat(context, attribute.format)) packed.push_back({attribute.location, attribute.format});
+    }
+    return packed;
+}
+
 inline VertexInputLayout BuildVertexInputLayout(const Context& context, std::span<const ShaderRecompiler::VertexAttribute> attributes) {
     Require(attributes.size() <= context.limits.maxVertexInputBindings && attributes.size() <= context.limits.maxVertexInputAttributes, "vertex input count exceeds device limits");
     VertexInputLayout result;
@@ -215,14 +234,11 @@ inline VertexInputLayout BuildVertexInputLayout(const Context& context, std::spa
         Require(NullVertexDescriptor(attribute) || zero || (address != 0 && address % format.alignment == 0 && stride % format.alignment == 0), "unaligned vertex buffer");
         Require(zero || stride <= context.limits.maxVertexInputBindingStride, "vertex stride exceeds device limits");
         Require(context.formatProperties != nullptr, "missing vertex format property query");
-        const auto supported = [&](VkFormat candidate) {
-            return context.vertexFormats != nullptr ? context.vertexFormats->Supported(context, candidate) : QueryVertexBufferFormat(context, candidate);
-        };
         auto host = format.format;
-        auto hostSupported = supported(host);
+        auto hostSupported = SupportsVertexFormat(context, host) || UnpacksVertexFormat(context, host);
         for (auto components = 1u; !zero && !hostSupported && components <= 4u; ++components) {
             host = DecodeVertexFormat(attribute, components).format;
-            hostSupported = supported(host);
+            hostSupported = SupportsVertexFormat(context, host);
         }
         if (!hostSupported) Require(false, "device does not support vertex format " + std::to_string(format.format));
         const auto binding = static_cast<std::uint32_t>(result.bindings.size());
