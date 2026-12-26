@@ -7160,7 +7160,11 @@ void VulkanDevice::recordDispatch(RecordedDispatch& record) {
     }
     static const bool reportingDispatch = LibcRunReportEnabled_nid_no_patch();
     if (reportingDispatch) recorder.NoteGuestWork(commands);
-    recorder.NoteDispatch({record.programAddress != 0 ? record.programAddress : record.shader->program->variantId, record.x, record.y, record.z, argumentImport != nullptr, record.shader->program->spirv.size()});
+    const auto pacedProgram = record.programAddress != 0 ? record.programAddress : record.shader->program->variantId;
+    const bool divisible = !split && argumentImport == nullptr && record.shader->program->groupMultiplier == 1u && record.shader->program->workgroupMemoryDwords == 0u && record.shader->program->scratchPoolSlotDwords == 0u && record.x <= groupLimit[0] && record.y <= groupLimit[1] && record.z <= groupLimit[2];
+    Graphics::GpuWork work{pacedProgram, record.x, record.y, record.z, argumentImport != nullptr, record.shader->program->spirv.size(), 1u, divisible};
+    const auto dispatchParts = work.parts = recorder.DispatchParts(work);
+    recorder.NoteDispatch(work);
     const auto gpuTiming = recorder.BeginGpuTiming(record.programAddress != 0 ? record.programAddress : record.shader->program->variantId);
     AgcDriver::FaultToken faultToken = 0;
     if (state->checkpointMarker != nullptr || state->bufferMarker != nullptr) {
@@ -7246,7 +7250,15 @@ void VulkanDevice::recordDispatch(RecordedDispatch& record) {
         context.Resolved(&Graphics::DeviceFunctions::cmdDispatchIndirect, "vkCmdDispatchIndirect")(commands, indirectBuffer, indirectOffset);
     } else {
         const auto hostX = static_cast<std::uint64_t>(record.x) * groupMultiplier;
-        if (hostX <= limit[0] && record.y <= limit[1] && record.z <= limit[2]) {
+        if (dispatchParts > 1u) {
+            const auto dispatchBase = context.Function<PFN_vkCmdDispatchBase>("vkCmdDispatchBase");
+            bool first = true;
+            for (const auto& part : Graphics::SplitDispatch(record.x, record.y, record.z, dispatchParts)) {
+                if (!first) Graphics::RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+                first = false;
+                dispatchBase(commands, part.base[0], part.base[1], part.base[2], part.count[0], part.count[1], part.count[2]);
+            }
+        } else if (hostX <= limit[0] && record.y <= limit[1] && record.z <= limit[2]) {
             context.Resolved(&Graphics::DeviceFunctions::cmdDispatch, "vkCmdDispatch")(commands, static_cast<std::uint32_t>(hostX), record.y, record.z);
         } else {
             char counted[128] = "";
@@ -7557,6 +7569,7 @@ VulkanDevice::IndirectOutcome VulkanDevice::dispatch(const ShaderRecompiler::Rec
         }
     }
     state->recorder->BoundKeptBytes();
+    state->recorder->SeparateSlowDispatch({programAddress != 0 ? programAddress : shader.variantId, x, y, z, arguments != 0});
     ShaderRecompiler::RuntimeAbi::RequireVersion(shader.runtimeAbiVersion);
     PerformanceTimer timing("Vulkan.Dispatch");
     if (recipeOut != nullptr) *recipeOut = nullptr;
@@ -7903,6 +7916,7 @@ VulkanDevice::IndirectOutcome VulkanDevice::recordCompletedDispatch(const Shader
 
 RecipeOutcome VulkanDevice::DispatchRecipe(const ShaderRecompiler::RecompileResult& shader, std::uint32_t x, std::uint32_t y, std::uint32_t z, std::uint64_t arguments, std::uint64_t programAddress, const std::shared_ptr<RecipeHit>& hit, IndirectOutcome& outcome, const std::shared_ptr<PreparedDispatch>& verify, bool refreshByWords, const std::array<std::uint32_t, 3>& threadGroup) {
     state->recorder->BoundKeptBytes();
+    state->recorder->SeparateSlowDispatch({programAddress != 0 ? programAddress : shader.variantId, x, y, z, arguments != 0});
     ShaderRecompiler::RuntimeAbi::RequireVersion(shader.runtimeAbiVersion);
     PerformanceTimer timing("Vulkan.DispatchRecipe");
     outcome = {0, 0};

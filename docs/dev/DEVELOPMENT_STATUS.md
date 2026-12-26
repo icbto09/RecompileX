@@ -191,6 +191,27 @@ and samples the game without pause. Its signature check is tested against a sign
 a changed and an unsigned library. Its phone-only code ran on Linux against
 stand-ins for the Apple functions, and has not run on a phone.
 
+**One slow program, named (December 25, 2026, 22:33, user log of player `bbb1f9b2`).** The run took
+about 250 seconds and ended with a GPU hang again. The process used 4.2 to 4.5 GB, and the phone had
+about 1 GB left.
+
+- *Finding.* `[slow-gpu]` names one program that takes 1.21 to 1.27 seconds alone in a batch, in every
+  frame of that stage: a dispatch of 576 groups. Its code culls objects with a work list. All 576 waves
+  take work from shared counters, and waves without work spin on them until no wave is busy.
+- *Hypothesis.* On the phone's GPU the spinning waves take the time of the working ones. That would
+  explain the time and hangs that come at random. The log does not prove it, and it does not name the
+  batch that hung, because this path did not print it.
+- *Change.* A slow direct dispatch is timed in 1, 8, 32, 16 and 4 parts, one frame each. The parts run
+  one after the other with a memory barrier between them. The fastest way stays if it saves at least a
+  fifth. `APS5_NO_SLOW_DISPATCH_PARTS` turns it off. The waves of this program count themselves as busy
+  only after they took work, so no part waits for a later one.
+- *Also.* A slow program now starts a batch of its own, so its time is its own. The log names programs
+  from about 62 ms and the guest code of up to five. Every wait that finds the device lost prints the
+  running batch.
+- *Evidence.* `agc_gpu_pace_tests` covers the rules. `agc_driver_dispatch_parts_tests` runs one dispatch
+  with every part count on a software device and counts each thread once. It has not run on a phone. The
+  shader recompiler is unchanged, so the stored shaders and the compiled game stay valid.
+
 **A GPU hang instead of a memory limit (December 25, 2026, 22:00, user log of player `a42d3924`).**
 The run took about 197 seconds and reached the same stage as the run before, sooner.
 

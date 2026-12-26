@@ -258,6 +258,8 @@ public:
     static std::size_t KeptBytesLimit();
     void BoundKeptBytes();
     void NoteDispatch(const GpuWork& work);
+    void SeparateSlowDispatch(const GpuWork& work);
+    std::uint32_t DispatchParts(const GpuWork& work) const;
     void NoteDraw();
     std::size_t InFlightKeptBytes() const { return inFlightKeptBytes; }
     enum class SnapshotUse : std::uint8_t { Storage, Vertex, Index16, Index32, Index16Restart, Index32Restart, PaddedVertex };

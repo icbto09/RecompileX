@@ -1,0 +1,130 @@
+#include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/GpuPace.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
+#include "prx/libc/include/GuestAllocations.hpp"
+#include "Recompiler.hpp"
+#include "TestEnvironment.hpp"
+#include "VulkanTestDevice.hpp"
+#include <algorithm>
+#include <array>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <iostream>
+#include <new>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace {
+
+using AgcDriver::Graphics::GpuPace;
+using AgcDriver::Graphics::Recorder;
+using AgcDriver::Graphics::Require;
+using ShaderRecompiler::ShaderStage;
+
+constexpr std::uint32_t Threads = 64;
+constexpr std::uint32_t RowGroups = 48;
+constexpr std::uint32_t Groups = RowGroups * 12u;
+constexpr std::size_t BlockBytes = 262144;
+constexpr int MostDispatches = 200;
+
+alignas(256) constexpr std::array<std::uint32_t, 10> CountCode{0x930bb009u, 0x800b080bu, 0x8f0c880bu, 0x34020082u, 0x4a02020cu, 0x800b810bu, 0x7e04020bu, 0xe0c81000u, 0x80010201u, 0xbf810000u};
+
+std::uint64_t Program() {
+    return reinterpret_cast<std::uintptr_t>(CountCode.data());
+}
+
+void Run(AgcDriver::VulkanDevice& device, const std::uint32_t* counters, std::uint32_t x, std::uint32_t y) {
+    const auto address = reinterpret_cast<std::uintptr_t>(counters);
+    std::vector<std::uint32_t> userData(8, 0u);
+    userData[4] = static_cast<std::uint32_t>(address);
+    userData[5] = static_cast<std::uint32_t>((address >> 32u) & 0xffffu);
+    userData[6] = Groups * Threads * 4u;
+    userData[7] = 0x31016facu;
+    const std::span<const std::uint32_t> code(CountCode);
+    const std::array<ShaderRecompiler::MemoryRegion, 1> memory{{{Program(), std::as_bytes(code)}}};
+    const ShaderRecompiler::ShaderComputeStageInfo compute{{Threads, 1, 1}, 0, {true, true, true}, false, 1};
+    ShaderRecompiler::RecompileRequest request{
+        {ShaderStage::Compute, Program(), code, 0, {}},
+        {64, 0, userData, compute, std::nullopt, std::nullopt, memory},
+        device.Target(),
+        {0, 0, 0, 128}
+    };
+    request.useCache = false;
+    static const auto result = ShaderRecompiler::Recompile(request);
+    device.Dispatch(result, x, y, 1, {}, Program());
+}
+
+void RequireCounts(const std::uint32_t* counters, std::uint32_t x, std::uint32_t y, std::uint32_t runs, const std::string& what) {
+    for (std::uint32_t group = 0; group < Groups; ++group) {
+        const bool ran = group % RowGroups < x && group / RowGroups < y;
+        for (std::uint32_t thread = 0; thread < Threads; ++thread) {
+            const auto count = counters[group * Threads + thread];
+            const auto expected = ran ? (group + 1u) * runs : 0u;
+            Require(count == expected, "dispatch parts: thread " + std::to_string(thread) + " of group " + std::to_string(group) + " counted " + std::to_string(count) + " " + what + ", expected " + std::to_string(expected));
+        }
+    }
+}
+
+std::set<std::uint32_t> RunWithEveryPartCount(AgcDriver::VulkanDevice& device, std::uint32_t* counters) {
+    std::set<std::uint32_t> seen;
+    for (int run = 0; run < MostDispatches && seen.size() < GpuPace::PartCounts.size(); ++run) {
+        const std::uint32_t x = run % 2 == 0 ? RowGroups : 9u;
+        const std::uint32_t y = 12u;
+        const auto parts = Recorder::Active() != nullptr ? Recorder::Active()->DispatchParts({Program(), x, y, 1u}) : 1u;
+        std::memset(counters, 0, BlockBytes);
+        Run(device, counters, x, y);
+        device.WaitIdle();
+        RequireCounts(counters, x, y, 1u, "in " + std::to_string(parts) + " parts");
+        seen.insert(parts);
+    }
+    return seen;
+}
+
+void RunTogether(AgcDriver::VulkanDevice& device, std::uint32_t* counters) {
+    constexpr std::uint32_t Runs = 6;
+    std::memset(counters, 0, BlockBytes);
+    for (std::uint32_t run = 0; run < Runs; ++run) Run(device, counters, RowGroups, 12u);
+    device.WaitIdle();
+    RequireCounts(counters, RowGroups, 12u, Runs, "over " + std::to_string(Runs) + " dispatches in a row");
+}
+
+}
+
+int main() {
+    try {
+        setenv("APS5_SLOW_BATCH_MS", "1", 1);
+        const auto device = OpenVulkanTestDevice();
+        if (!device) return VulkanTestSkipped;
+        auto* counters = static_cast<std::uint32_t*>(::operator new(BlockBytes, std::align_val_t{BlockBytes}));
+        std::memset(counters, 0, BlockBytes);
+        auto* mutation = GuestAllocations::GuestAllocationsBegin_nid_postfix();
+        GuestAllocations::GuestAllocationsAdd_nid_postfix(mutation, counters, BlockBytes, true, true, true);
+        GuestAllocations::GuestAllocationsEnd_nid_postfix(mutation);
+        bool failed = false;
+        std::size_t tried = 0;
+        try {
+            tried = RunWithEveryPartCount(*device, counters).size();
+            RunTogether(*device, counters);
+        } catch (const std::exception& error) {
+            std::cerr << error.what() << '\n';
+            failed = true;
+        }
+        mutation = GuestAllocations::GuestAllocationsBegin_nid_postfix();
+        GuestAllocations::GuestAllocationsRemove_nid_postfix(mutation, counters);
+        GuestAllocations::GuestAllocationsEnd_nid_postfix(mutation);
+        ::operator delete(counters, std::align_val_t{BlockBytes});
+        if (failed) return 1;
+        if (tried < GpuPace::PartCounts.size()) {
+            std::printf("skipped, the device ran the dispatch too fast to time it: %zu of %zu part counts were tried\n", tried, GpuPace::PartCounts.size());
+            return VulkanTestSkipped;
+        }
+        std::puts("dispatch parts tests passed");
+        return 0;
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

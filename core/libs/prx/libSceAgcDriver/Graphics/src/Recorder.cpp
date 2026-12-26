@@ -4205,10 +4205,19 @@ void reportGuestCode(const GpuWork& work) {
 void Recorder::NoteDispatch(const GpuWork& work) {
     if (pace == nullptr || open == nullptr) return;
     open->work.push_back(work);
-    if (!pace->Alone(work.program)) return;
+    if (!pace->Alone(work)) return;
     open->endsAlone = true;
     static const bool profile = std::getenv("APS5_PROFILE_DRAW") != nullptr;
     if (profile && pace->TakeReport(work.program)) reportGuestCode(work);
+}
+
+void Recorder::SeparateSlowDispatch(const GpuWork& work) {
+    if (pace == nullptr || open == nullptr || (open->work.empty() && open->draws == 0) || !GuestMemory::GpuMutex().HeldByThisThread()) return;
+    if (pace->Alone(work)) Submit();
+}
+
+std::uint32_t Recorder::DispatchParts(const GpuWork& work) const {
+    return pace != nullptr ? pace->Parts(work) : 1u;
 }
 
 void Recorder::NoteDraw() {
@@ -6015,6 +6024,7 @@ bool Recorder::syncThroughUnlocked(std::uint64_t address, std::uint64_t end, int
         Check(result, "vkWaitSemaphoresKHR recorder");
         return true;
     }
+    if (result == VK_ERROR_DEVICE_LOST && pace != nullptr) pace->ReportLost(GpuPace::Clock::now());
     Check(result, "vkWaitSemaphoresKHR recorder");
     if (validationFailure != nullptr) DrainValidationFailure();
     // The completions up to the target, under the mutex again; the fences are signaled, so the
@@ -6189,6 +6199,7 @@ void Recorder::finish(std::unique_ptr<Batch> batch, bool wait, int source, bool 
             Check(idle, "vkDeviceWaitIdle after recorder fence failure");
         }
         if (result != VK_SUCCESS) {
+            if (pace != nullptr) pace->ReportLost(GpuPace::Clock::now());
             release(*batch);
             Check(result, failedWait);
         }
