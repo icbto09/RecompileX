@@ -261,6 +261,8 @@ public:
     void SeparateSlowDispatch(const GpuWork& work);
     std::uint32_t DispatchParts(const GpuWork& work) const;
     void NoteDraw(const GpuDraw& draw);
+    bool PacesGpu() const { return pace != nullptr; }
+    static void NoteEndedLoop(std::uint64_t code);
     std::size_t InFlightKeptBytes() const { return inFlightKeptBytes; }
     enum class SnapshotUse : std::uint8_t { Storage, Vertex, Index16, Index32, Index16Restart, Index32Restart, PaddedVertex };
     static constexpr std::size_t DrawSnapshotBudget = std::size_t{1024} << 20u;

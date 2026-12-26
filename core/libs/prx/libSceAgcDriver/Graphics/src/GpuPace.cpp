@@ -1,4 +1,5 @@
 #include "prx/libSceAgcDriver/Graphics/include/GpuPace.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/SpirvLoops.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -60,7 +61,7 @@ bool inOneRow(const GpuWork& work) {
 }
 
 const char* waitingText(Waiting waiting) {
-    return waiting == Waiting::Chain ? "each group waits for the one before it" : "its groups wait on a shared work list";
+    return waiting == Waiting::Chain ? "each group waits for the one before it" : waiting == Waiting::Links ? "its loops follow links in memory" : "its groups wait on a shared work list";
 }
 
 double milliseconds(GpuPace::Clock::duration duration) {
@@ -70,28 +71,12 @@ double milliseconds(GpuPace::Clock::duration duration) {
 }
 
 Waiting FindWaiting(std::span<const std::uint32_t> spirv) {
-    constexpr std::size_t HeaderWords = 5;
-    std::vector<std::uint32_t> merges;
-    std::unordered_set<std::uint32_t> sharedTypes;
-    std::unordered_set<std::uint32_t> sharedPointers;
-    bool chain = false;
-    for (std::size_t cursor = HeaderWords; cursor < spirv.size() && (spirv[cursor] >> 16u) != 0u; cursor += spirv[cursor] >> 16u) {
-        const auto opcode = spirv[cursor] & 0xffffu;
-        const auto length = spirv[cursor] >> 16u;
-        if (cursor + length > spirv.size()) break;
-        const auto words = spirv.subspan(cursor, length);
-        if (opcode == spv::OpTypePointer && length > 2u && words[2] == spv::StorageClassWorkgroup) sharedTypes.insert(words[1]);
-        else if ((opcode == spv::OpVariable || opcode == spv::OpAccessChain || opcode == spv::OpInBoundsAccessChain) && length > 2u && sharedTypes.contains(words[1])) sharedPointers.insert(words[2]);
-        else if (opcode == spv::OpLoopMerge && length > 1u) merges.push_back(words[1]);
-        else if (opcode == spv::OpLabel && length > 1u) {
-            if (const auto merged = std::find(merges.begin(), merges.end(), words[1]); merged != merges.end()) merges.erase(merged, merges.end());
-        } else if (opcode == spv::OpFunctionEnd) merges.clear();
-        else if (merges.empty()) continue;
-        else if (opcode == spv::OpLoad && length > 4u && (words[4] & spv::MemoryAccessVolatileMask) != 0u) chain = true;
-        else if (opcode == spv::OpAtomicStore && length > 1u && !sharedPointers.contains(words[1])) return Waiting::WorkList;
-        else if (opcode >= spv::OpAtomicLoad && opcode <= spv::OpAtomicXor && opcode != spv::OpAtomicStore && length > 3u && !sharedPointers.contains(words[3])) return Waiting::WorkList;
-    }
-    return chain ? Waiting::Chain : Waiting::None;
+    const SpirvLoops analysis(spirv);
+    const auto& loops = analysis.EntryLoops();
+    if (std::any_of(loops.begin(), loops.end(), [&](const SpirvLoop& loop) { return analysis.InLoop(loop).atomics; })) return Waiting::WorkList;
+    if (std::any_of(loops.begin(), loops.end(), [&](const SpirvLoop& loop) { return analysis.WaitsForOthers(loop); })) return Waiting::Chain;
+    if (std::any_of(loops.begin(), loops.end(), [&](const SpirvLoop& loop) { return analysis.FollowsMemory(loop); })) return Waiting::Links;
+    return Waiting::None;
 }
 
 std::vector<DispatchPart> SplitDispatch(std::uint32_t x, std::uint32_t y, std::uint32_t z, std::uint32_t parts) {
@@ -262,7 +247,7 @@ std::uint32_t GpuPace::Parts(const GpuWork& work) const {
     if (work.waiting == Waiting::None && alone.load(std::memory_order_acquire) == 0) return 1;
     std::lock_guard lock(mutex);
     const auto tuning = tunings.find(tuningKey(work));
-    if (tuning == tunings.end()) return work.waiting == Waiting::WorkList && inOneRow(work) && work.x >= WorkListGroups ? PartCounts[1] : 1;
+    if (tuning == tunings.end()) return (work.waiting == Waiting::WorkList || work.waiting == Waiting::Links) && inOneRow(work) && work.x >= WorkListGroups ? PartCounts[1] : 1;
     return PartCounts[tuning->second.Current()];
 }
 
@@ -310,7 +295,7 @@ std::string GpuPace::Finished(Clock::time_point now, const ReadArguments& read) 
 std::string GpuPace::Trail() const {
     std::lock_guard lock(mutex);
     std::string text;
-    for (std::size_t at = 0; at < trail.size();) {
+    for (std::size_t at = trail.size() - std::min(trail.size(), ListedTrail); at < trail.size();) {
         const auto& work = trail[at];
         std::size_t repeats = 1;
         const auto same = [&](const GpuWork& other) { return other.program == work.program && other.x == work.x && other.y == work.y && other.z == work.z && other.indirect == work.indirect; };
@@ -338,6 +323,100 @@ std::vector<GpuWork> GpuPace::Suspects() const {
     return suspects;
 }
 
+std::vector<GpuWork> GpuPace::lastWorks(std::uint64_t code) const {
+    const auto found = code == 0 ? trail.rbegin() : std::find_if(trail.rbegin(), trail.rend(), [&](const GpuWork& work) { return work.code == code; });
+    const auto count = std::min<std::size_t>(static_cast<std::size_t>(trail.rend() - found), DescribedTrail);
+    return {found.base() - static_cast<std::ptrdiff_t>(count), found.base()};
+}
+
+std::string GpuPace::Describe(std::span<const GpuWork> works, const ReadArguments& read) const {
+    constexpr std::size_t ConstantBytes = 256;
+    constexpr std::size_t LineWords = 48;
+    std::string text;
+    std::map<std::uint64_t, std::size_t> regions;
+    const auto add = [&](std::uint64_t address, std::size_t bytes) {
+        auto& known = regions[address];
+        known = std::max(known, bytes);
+    };
+    for (const auto& work : works) {
+        char line[160];
+        std::snprintf(line, sizeof(line), "[slow-gpu] inputs of 0x%llx%s", static_cast<unsigned long long>(work.program), work.indirect ? " indirect" : "");
+        text += line + (work.indirect ? argumentText(work.arguments, 3, read) : " " + std::to_string(work.x) + "x" + std::to_string(work.y) + "x" + std::to_string(work.z));
+        const auto inputs = work.inputs != nullptr ? std::span<const std::uint32_t>(*work.inputs) : std::span<const std::uint32_t>{};
+        for (std::size_t at = 0; at + 1u < inputs.size() && at + 2u + inputs[at + 1u] <= inputs.size(); at += 2u + inputs[at + 1u]) {
+            const auto words = inputs.subspan(at + 2u, inputs[at + 1u]);
+            text += inputs[at] == GpuInput::Buffers ? " buffers" : " constants";
+            for (const auto word : words) {
+                std::snprintf(line, sizeof(line), " %x", word);
+                text += line;
+            }
+            if (inputs[at] == GpuInput::Buffers) {
+                for (std::size_t index = 0; index + GpuInput::DescriptorWords <= words.size(); index += GpuInput::DescriptorWords) {
+                    const auto stride = (words[index + 1u] >> 16u) & 0x3fffu;
+                    add(words[index] | static_cast<std::uint64_t>(words[index + 1u] & 0xffffu) << 32u, static_cast<std::size_t>(words[index + 2u]) * std::max(stride, 1u));
+                }
+            } else if (words.size() > 1u && words[1] != 0u && words[1] < 0x10000u) add((words[0] & ~std::uint64_t{3}) | static_cast<std::uint64_t>(words[1]) << 32u, ConstantBytes);
+        }
+        text += "\n";
+    }
+    std::size_t total = 0;
+    std::vector<std::uint32_t> words;
+    for (const auto& [address, bytes] : regions) {
+        char line[120];
+        const auto size = bytes / sizeof(std::uint32_t);
+        words.assign(size, 0u);
+        const bool kept = size != 0 && address % sizeof(std::uint32_t) == 0 && bytes <= MostRegionBytes && total + bytes <= MostDescribedBytes && read && read(address, words);
+        std::snprintf(line, sizeof(line), "[slow-gpu] region 0x%llx+0x%zx%s\n", static_cast<unsigned long long>(address), bytes, kept ? "" : " left out");
+        text += line;
+        if (!kept) continue;
+        total += bytes;
+        for (std::size_t at = 0; at < words.size(); at += LineWords) {
+            const auto row = std::span(words).subspan(at, std::min(LineWords, words.size() - at));
+            if (std::all_of(row.begin(), row.end(), [](std::uint32_t word) { return word == 0u; })) continue;
+            std::snprintf(line, sizeof(line), "[slow-gpu] shader part of region 0x%llx %zx ", static_cast<unsigned long long>(address), at * sizeof(std::uint32_t));
+            text += line;
+            for (const auto word : row) {
+                std::snprintf(line, sizeof(line), "%08x", word);
+                text += line;
+            }
+            text += "\n";
+        }
+    }
+    return text;
+}
+
+void GpuPace::LoopEnded(std::uint64_t code, const ReadArguments& read) {
+    std::vector<GpuWork> works;
+    std::string text;
+    {
+        std::lock_guard lock(mutex);
+        const auto holds = [&](const Entry& entry) { return std::any_of(entry.work.begin(), entry.work.end(), [&](const GpuWork& work) { return work.code == code; }); };
+        const Entry* batch = nullptr;
+        for (const auto& group : finished) {
+            for (const auto& entry : group.batches) {
+                if (holds(entry)) batch = &entry;
+            }
+        }
+        if (batch == nullptr) {
+            const auto found = std::find_if(entries.begin(), entries.end(), holds);
+            if (found == entries.end()) return;
+            batch = &*found;
+        }
+        ++endedLoops;
+        for (const auto& work : batch->work) programs[work.program].fast = 0;
+        alone.store(programs.size() + tunings.size(), std::memory_order_release);
+        const auto ended = std::find_if(batch->work.begin(), batch->work.end(), [&](const GpuWork& work) { return work.code == code; });
+        const bool rare = endedLoops <= 16 || (endedLoops & (endedLoops - 1u)) == 0;
+        if (rare) text = "[slow-gpu] program " + describe(*ended) + " left a loop that did not end, time " + std::to_string(endedLoops) + "; batch " + std::to_string(batch->serial) + " with " + std::to_string(batch->work.size()) + " dispatches" + lastOf(batch->work, MostListed, read) + "\n";
+        if (described < MostDescribed) {
+            ++described;
+            works = lastWorks(code);
+        }
+    }
+    if (!works.empty()) text += Describe(works, read);
+    if (!text.empty()) std::fprintf(stderr, "%s", text.c_str());
+}
+
 void GpuPace::ReportLost(Clock::time_point now, const ReadArguments& read, const std::function<void(const GpuWork&)>& reportCode) {
     const std::unique_lock once(lostMutex, std::chrono::seconds(2));
     if (!once.owns_lock() || std::exchange(lost, true)) return;
@@ -346,6 +425,12 @@ void GpuPace::ReportLost(Clock::time_point now, const ReadArguments& read, const
     std::fprintf(stderr, "[slow-gpu] last dispatches in order: %s\n", Trail().c_str());
     std::fflush(stderr);
     if (!reportCode) return;
+    std::vector<GpuWork> works;
+    {
+        std::lock_guard lock(mutex);
+        works = lastWorks(0);
+    }
+    std::fprintf(stderr, "%s", Describe(works, read).c_str());
     for (const auto& work : Suspects()) reportCode(work);
     std::fflush(stderr);
 }

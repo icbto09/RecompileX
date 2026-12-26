@@ -10,6 +10,7 @@
 #include <deque>
 #include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <span>
@@ -20,7 +21,7 @@
 
 namespace AgcDriver::Graphics {
 
-enum class Waiting : std::uint8_t { None, WorkList, Chain };
+enum class Waiting : std::uint8_t { None, Links, WorkList, Chain };
 
 struct GpuWork {
     std::uint64_t program = 0;
@@ -34,6 +35,14 @@ struct GpuWork {
     Waiting waiting = Waiting::None;
     std::uint64_t variant = 0;
     std::uint64_t arguments = 0;
+    std::uint64_t code = 0;
+    std::shared_ptr<const std::vector<std::uint32_t>> inputs;
+};
+
+struct GpuInput {
+    static constexpr std::uint32_t Buffers = 0;
+    static constexpr std::uint32_t Constants = 1;
+    static constexpr std::size_t DescriptorWords = 4;
 };
 
 struct GpuDraw {
@@ -65,7 +74,12 @@ public:
     static constexpr std::uint32_t WorkListGroups = 64;
     static constexpr std::uint32_t MostChainParts = 4096;
     static constexpr std::size_t KeptGroups = 4;
-    static constexpr std::size_t KeptTrail = 96;
+    static constexpr std::size_t KeptTrail = 256;
+    static constexpr std::size_t ListedTrail = 96;
+    static constexpr std::size_t DescribedTrail = 40;
+    static constexpr std::size_t MostDescribed = 2;
+    static constexpr std::size_t MostRegionBytes = std::size_t{256} << 10u;
+    static constexpr std::size_t MostDescribedBytes = std::size_t{3} << 20u;
     static constexpr std::size_t KeptRecent = 40;
     static constexpr std::size_t MostSuspects = 48;
     static constexpr std::array<std::uint32_t, 5> PartCounts{1, 8, 32, 16, 4};
@@ -87,6 +101,8 @@ public:
     std::string Finished(Clock::time_point now, const ReadArguments& read = {}) const;
     std::string Trail() const;
     std::vector<GpuWork> Suspects() const;
+    void LoopEnded(std::uint64_t code, const ReadArguments& read = {});
+    std::string Describe(std::span<const GpuWork> works, const ReadArguments& read) const;
     void ReportLost(Clock::time_point now, const ReadArguments& read = {}, const std::function<void(const GpuWork&)>& reportCode = {});
 
 private:
@@ -119,6 +135,7 @@ private:
     };
 
     static std::array<std::uint64_t, 4> tuningKey(const GpuWork& work) { return {work.program, work.x, work.y, work.z}; }
+    std::vector<GpuWork> lastWorks(std::uint64_t code) const;
     void tune(const GpuWork& work, Clock::duration duration);
     void settle(std::deque<Entry>::const_iterator begin, std::deque<Entry>::const_iterator end, Clock::duration duration, Clock::time_point at);
 
@@ -135,6 +152,8 @@ private:
     std::atomic<std::size_t> alone{0};
     std::recursive_timed_mutex lostMutex;
     bool lost = false;
+    std::size_t described = 0;
+    std::uint64_t endedLoops = 0;
     Clock::time_point completedAt{};
 };
 

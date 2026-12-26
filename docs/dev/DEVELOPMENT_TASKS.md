@@ -100,15 +100,17 @@ reset or discard unique commits or edits to recover repository access.
 
 ## Current tasks — PRAGMATA runtime (P0); Preview 4 suspended
 
-- **P0 — Player build that counts in lane order on the Mac.** With the user's approval, run
+- **P0 — Player build with the loop limit on the Mac.** With the user's approval, run
   `bash "$HOME/recompilex-build.sh" player` and install the IPA together with tweak version 23.
-- **P0 — PRAGMATA: a sound ray tracing tree.** The program with 490 groups and the variant `262` in the
-  03:32 log must end within milliseconds. `count in lane order` lines name the changed programs. If the
-  tree is still wrong, take the programs after `last dispatches in order`, run them on a software device
-  over known triangles and look at the parent links. Reads of data that another group wrote in the same
-  dispatch are the next suspect, because Metal does not order them. Watch for missing or black parts and
-  for stutter. `APS5_ORDERED_SHARED_ATOMICS=0` turns the lane order off, `APS5_NO_SLOW_DISPATCH_PARTS=1`
-  the parts, `APS5_SLOW_BATCH_MS=0` the separation too, `APS5_DIRECT_MEMORY_FOLDER=` (empty) the file and
+- **P0 — PRAGMATA: what leaves old parts in the small ray tracing tree.** If the log has
+  `left a loop that did not end`, take the `region` lines after it. The counters in the tree's nodes show
+  which leaves the box step missed, the sorted keys show the right tree, and the inputs show the counts
+  each step got. If the message stops once the programs run alone, the order of the steps inside one
+  command buffer is at fault. If it stays, look at the thread limit that the GPU copies into the
+  shader data, at staged copies (`APS5_NO_ATOMIC_STAGING=1`, `APS5_NO_WRITTEN_SHADOW=1`) and at
+  constants that the title changes after the capture. `APS5_LOOP_LIMIT=0` turns the limit off,
+  `APS5_ORDERED_SHARED_ATOMICS=0` the lane order, `APS5_NO_SLOW_DISPATCH_PARTS=1` the parts,
+  `APS5_SLOW_BATCH_MS=0` the separation too, `APS5_DIRECT_MEMORY_FOLDER=` (empty) the file and
   `APS5_UNUSED_MEMORY_FROM_MIB=0` the empty memory.
 - **Coherent loads as atomic loads on Apple devices.** `APS5_COHERENT_ATOMIC_LOADS` is part of the
   shader cache key, so turning it on discards the stored shaders. Do it together with the next change

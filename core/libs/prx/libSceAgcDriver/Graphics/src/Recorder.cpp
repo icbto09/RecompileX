@@ -4274,6 +4274,10 @@ void Recorder::NoteDraw(const GpuDraw& draw) {
     drawn.push_back(draw);
 }
 
+void Recorder::NoteEndedLoop(std::uint64_t code) {
+    if (const auto* recorder = Active(); recorder != nullptr && recorder->pace != nullptr) recorder->pace->LoopEnded(code, readArguments);
+}
+
 void Recorder::BoundKeptBytes() {
     if (!GuestMemory::GpuMutex().HeldByThisThread()) return;
     if (validationFailure != nullptr) DrainValidationFailure();

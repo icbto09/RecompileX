@@ -191,6 +191,28 @@ and samples the game without pause. Its signature check is tested against a sign
 a changed and an unsigned library. Its phone-only code ran on Linux against
 stand-ins for the Apple functions, and has not run on a phone.
 
+**The large tree is built, a small one loops (December 26, 2026, 04:12, user log of player
+`4169a774`).** The run took about 185 seconds. The process used 4.0 to 5.2 GB.
+
+- *Finding.* The 490 groups that stopped the last run now finish. The next stop is a batch of 18
+  dispatches that builds a second, smaller tree over 1,008 instances. The same job finished once about
+  15 seconds before, when each program still ran alone in its first command buffer.
+- *Checked offline.* Every step of the job was run with the programs from the log over known instances:
+  counting, prefix sum, eight sort passes, tree, boxes and twelve rotations. The translated modules are
+  right in the form the phone runs, with 32 lanes per subgroup, two lanes per invocation or two
+  subgroups per wave, and with the groups in any order. The fault is therefore not in the translation.
+- *What makes it loop.* Of 23 injected faults only those that leave parts of an older tree in place make
+  the tree endless: a tree step or a box step that runs too few threads, or one that reads the parents or
+  children of the build before. A single missing thread is enough. Lost or repeated rotations, wrong
+  counters and wrong bounds do no harm.
+- *Change.* A compute program leaves a loop that loads its next place from memory after 65,536 rounds
+  (`APS5_LOOP_LIMIT`). The picture can miss parts then, but the device stays. The log names the program
+  and holds the inputs and the memory of the dispatches before it, which shows what step left old data.
+  All programs of such a batch get command buffers of their own from then on.
+- *Change.* The second sort is recognised as a chain. Its loads go through an address in a function of
+  its own, which the search did not follow, and the driver's own bookkeeping looked like a work list.
+- *Not known.* Why old data is left on the phone. The software device does not show it.
+
 **The sort runs, the tree after it does not end (December 26, 2026, 03:32, user log of player
 `cfd83a0a`).** The run took about 188 seconds and got past the sort. The process used 4.0 to 5.2 GB.
 

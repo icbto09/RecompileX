@@ -4,7 +4,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
-#include <initializer_list>
+#include <memory>
 #include <span>
 #include <spirv/unified1/spirv.hpp>
 #include <string>
@@ -153,7 +153,7 @@ void TrailKeepsTheLastDispatches() {
     for (int repeat = 0; repeat < 5; ++repeat) work.push_back({7, 2, 1, 1});
     pace.Submitted(1, work, 0, start);
     const auto trail = pace.Trail();
-    Expect(static_cast<std::size_t>(std::count(trail.begin(), trail.end(), ',')) == GpuPace::KeptTrail - 5, "the trail has the wrong length: " + trail);
+    Expect(static_cast<std::size_t>(std::count(trail.begin(), trail.end(), ',')) == GpuPace::ListedTrail - 5, "the trail has the wrong length: " + trail);
     Expect(trail.ends_with("0x12c 1x1x1, 0x7 2x1x1 (5 times)"), "the end of the trail is wrong: " + trail);
     const auto suspects = pace.Suspects();
     Expect(suspects.size() == GpuPace::MostSuspects, "the suspects of an unfinished batch are " + std::to_string(suspects.size()));
@@ -169,7 +169,20 @@ void ProgramsRunOnceOnTheirOwn() {
     Expect(!gpu.pace.Untried(1) && !gpu.pace.Untried(2) && !gpu.pace.Untried(3), "programs that ran are still untried");
 }
 
-std::vector<std::uint32_t> module(std::initializer_list<std::vector<std::uint32_t>> instructions) {
+std::vector<std::uint32_t> loopModule(std::uint32_t storage, std::vector<std::vector<std::uint32_t>> before, std::vector<std::vector<std::uint32_t>> inside, std::vector<std::vector<std::uint32_t>> after, bool exitWaits = true, bool links = false) {
+    std::vector<std::vector<std::uint32_t>> instructions{
+        {spv::OpEntryPoint, spv::ExecutionModelGLCompute, 50, 0x6e69616d, 0}, {spv::OpTypeVoid, 1}, {spv::OpTypeInt, 2, 32, 0}, {spv::OpTypeBool, 3}, {spv::OpTypePointer, 4, storage, 2},
+        {spv::OpTypeFunction, 5, 1}, {spv::OpConstant, 2, 6, 0}, {spv::OpVariable, 4, 7, storage}, {spv::OpFunction, 1, 50, 0, 5}, {spv::OpLabel, 10}
+    };
+    const auto add = [&](const std::vector<std::vector<std::uint32_t>>& more) { instructions.insert(instructions.end(), more.begin(), more.end()); };
+    add(before);
+    add({{spv::OpBranch, 11}, {spv::OpLabel, 11}});
+    if (links) add({{spv::OpPhi, 2, 22, 6, 10, 20, 13}});
+    add({{spv::OpLoopMerge, 14, 13, 0}, {spv::OpBranch, 12}, {spv::OpLabel, 12}});
+    add(inside);
+    add({{spv::OpIEqual, 3, 30, exitWaits ? 20u : 6u, 6}, {spv::OpBranchConditional, 30, 14, 13}, {spv::OpLabel, 13}, {spv::OpBranch, 11}, {spv::OpLabel, 14}});
+    add(after);
+    add({{spv::OpReturn}, {spv::OpFunctionEnd}});
     std::vector<std::uint32_t> words{spv::MagicNumber, 0x10300u, 0u, 100u, 0u};
     for (const auto& instruction : instructions) {
         words.push_back(static_cast<std::uint32_t>(instruction.size() << 16u) | instruction[0]);
@@ -179,19 +192,53 @@ std::vector<std::uint32_t> module(std::initializer_list<std::vector<std::uint32_
 }
 
 void WaitingLoopsAreFound() {
-    const std::vector<std::uint32_t> header{spv::OpLabel, 10}, loop{spv::OpLoopMerge, 20, 30, 0}, merge{spv::OpLabel, 20}, end{spv::OpFunctionEnd};
-    const std::vector<std::uint32_t> atomic{spv::OpAtomicIAdd, 1, 2, 3, 4, 5, 6}, coherent{spv::OpLoad, 1, 2, 3, spv::MemoryAccessVolatileMask}, plain{spv::OpLoad, 1, 2, 3};
-    Expect(FindWaiting(module({header, loop, atomic, merge, end})) == Waiting::WorkList, "an atomic in a loop was not found");
-    Expect(FindWaiting(module({header, atomic, loop, merge, atomic, coherent, end})) == Waiting::None, "an atomic outside of the loop counts");
-    Expect(FindWaiting(module({header, loop, end, header, atomic, end})) == Waiting::None, "a loop of another function counts");
+    const std::vector<std::uint32_t> atomic{spv::OpAtomicIAdd, 2, 21, 7, 6, 6, 6}, coherent{spv::OpLoad, 2, 20, 7, spv::MemoryAccessVolatileMask}, atomicLoad{spv::OpAtomicLoad, 2, 20, 7, 6, 6}, plain{spv::OpLoad, 2, 20, 7}, store{spv::OpStore, 7, 6};
+    const auto buffer = static_cast<std::uint32_t>(spv::StorageClassStorageBuffer);
+    const auto address = static_cast<std::uint32_t>(spv::StorageClassPhysicalStorageBuffer);
+    const auto shared = static_cast<std::uint32_t>(spv::StorageClassWorkgroup);
+    Expect(FindWaiting(loopModule(buffer, {}, {atomic, plain}, {})) == Waiting::WorkList, "an atomic in a loop was not found");
+    Expect(FindWaiting(loopModule(buffer, {atomic}, {plain}, {atomic})) == Waiting::None, "an atomic outside of the loop counts");
     Expect(FindWaiting({}) == Waiting::None, "an empty module waits");
-    const std::vector<std::uint32_t> inner{spv::OpLoopMerge, 21, 31, 0}, innerMerge{spv::OpLabel, 21};
-    Expect(FindWaiting(module({header, loop, inner, innerMerge, atomic, merge, end})) == Waiting::WorkList, "an atomic after an inner loop was not found");
-    Expect(FindWaiting(module({header, atomic, loop, coherent, merge, end})) == Waiting::Chain, "a coherent load in a loop was not found");
-    Expect(FindWaiting(module({header, loop, plain, merge, end})) == Waiting::None, "an ordinary load in a loop counts");
-    Expect(FindWaiting(module({header, loop, coherent, atomic, merge, end})) == Waiting::WorkList, "a work list that also loads coherently is a chain");
-    const std::vector<std::uint32_t> sharedType{spv::OpTypePointer, 40, spv::StorageClassWorkgroup, 7}, shared{spv::OpAccessChain, 40, 41, 42, 43}, sharedAtomic{spv::OpAtomicIAdd, 1, 2, 41, 4, 5, 6}, sharedStore{spv::OpAtomicStore, 41, 4, 5, 6};
-    Expect(FindWaiting(module({sharedType, header, loop, shared, sharedAtomic, sharedStore, merge, end})) == Waiting::None, "an atomic in the memory of its own group counts");
+    Expect(FindWaiting(loopModule(buffer, {atomic}, {coherent}, {})) == Waiting::Chain, "a coherent load that ends a loop was not found");
+    Expect(FindWaiting(loopModule(address, {}, {atomicLoad}, {})) == Waiting::Chain, "an atomic load through an address that ends a loop was not found");
+    Expect(FindWaiting(loopModule(buffer, {}, {coherent}, {}, false)) == Waiting::None, "a loop whose end does not depend on its coherent load waits");
+    Expect(FindWaiting(loopModule(buffer, {}, {coherent, store}, {})) == Waiting::None, "a loop that stores counts as a wait");
+    Expect(FindWaiting(loopModule(buffer, {}, {plain}, {})) == Waiting::None, "an ordinary load in a loop counts");
+    Expect(FindWaiting(loopModule(buffer, {}, {coherent, atomic}, {})) == Waiting::WorkList, "a work list that also loads coherently is a chain");
+    Expect(FindWaiting(loopModule(shared, {}, {atomic, atomicLoad}, {})) == Waiting::None, "an atomic in the memory of its own group counts");
+    const std::vector<std::uint32_t> element{spv::OpAccessChain, 4, 23, 7, 6, 22}, next{spv::OpLoad, 2, 20, 23};
+    Expect(FindWaiting(loopModule(buffer, {}, {element, next}, {}, true, true)) == Waiting::Links, "a loop that loads its next place was not found");
+    Expect(FindWaiting(loopModule(buffer, {}, {plain}, {}, true, true)) == Waiting::None, "a loop that loads from one place follows links");
+    auto cut = loopModule(buffer, {}, {coherent}, {});
+    cut.pop_back();
+    cut.back() = 0x00020000u | spv::OpReturn;
+    Expect(FindWaiting(cut) == Waiting::None, "a module that is cut off waits");
+}
+
+void EndedLoopIsDescribed() {
+    Gpu gpu(Slow);
+    const auto inputs = std::make_shared<const std::vector<std::uint32_t>>(std::vector<std::uint32_t>{GpuInput::Buffers, 4u, 0x1000u, 0x00040000u, 3u, 0x16204u, GpuInput::Constants, 2u, 0x2001u, 0x1u});
+    GpuWork ended{5, 2, 1, 1};
+    ended.code = 77;
+    ended.inputs = inputs;
+    gpu.pace.Submitted(1, {{4, 1, 1, 1}, ended}, 0, gpu.now);
+    gpu.pace.Completed(1, gpu.now += std::chrono::milliseconds(1));
+    Expect(!gpu.pace.Alone({4}) && !gpu.pace.Alone(ended), "a fast batch keeps its programs alone");
+    std::vector<std::uint64_t> asked;
+    const auto read = [&](std::uint64_t address, std::span<std::uint32_t> words) {
+        asked.push_back(address);
+        std::fill(words.begin(), words.end(), 0xabcd1234u);
+        return address == 0x1000u;
+    };
+    gpu.pace.LoopEnded(76, read);
+    Expect(!gpu.pace.Alone(ended) && asked.empty(), "a loop of an unknown program changed the batches");
+    gpu.pace.LoopEnded(77, read);
+    Expect(gpu.pace.Alone({4}) && gpu.pace.Alone(ended), "the programs of a batch with an endless loop still share batches");
+    Expect(asked == std::vector<std::uint64_t>{0x1000u, 0x100002000u}, "the memory of the program was not read");
+    const auto text = gpu.pace.Describe(std::span(&ended, 1), read);
+    Expect(text.find("inputs of 0x5 2x1x1 buffers 1000 40000 3 16204 constants 2001 1\n") != std::string::npos, "the inputs are missing: " + text);
+    Expect(text.find("region 0x1000+0xc\n") != std::string::npos && text.find(" abcd1234abcd1234abcd1234\n") != std::string::npos, "the memory is missing: " + text);
+    Expect(text.find("region 0x100002000+0x100 left out\n") != std::string::npos, "memory that cannot be read is not named: " + text);
 }
 
 void WaitingProgramStartsInParts() {
@@ -202,6 +249,7 @@ void WaitingProgramStartsInParts() {
         return described;
     };
     Expect(gpu.pace.Parts(work(576, 1, Waiting::WorkList)) == 8, "a program with a work list starts whole");
+    Expect(gpu.pace.Parts(work(576, 1, Waiting::Links)) == 8, "a program that follows links starts whole");
     Expect(gpu.pace.Parts(work(576, 1, Waiting::None)) == 1 && gpu.pace.Parts(work(32, 1, Waiting::WorkList)) == 1 && gpu.pace.Parts(work(120, 68, Waiting::WorkList)) == 1, "a dispatch that does not wait on a work list starts in parts");
     std::vector<std::uint32_t> tried;
     for (int frame = 0; frame < 5; ++frame) {
@@ -394,6 +442,7 @@ int main() {
     TrailKeepsTheLastDispatches();
     ProgramsRunOnceOnTheirOwn();
     WaitingLoopsAreFound();
+    EndedLoopIsDescribed();
     WaitingProgramStartsInParts();
     ChainedGroupsNeverRunTogether();
     CodeIsReportedOnce();

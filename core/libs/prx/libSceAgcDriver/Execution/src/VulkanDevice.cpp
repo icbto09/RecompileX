@@ -86,6 +86,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/GuestBufferMemory.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/LoopLimit.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/SharedAtomicOrder.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ShaderResources.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Texture.hpp"
@@ -6476,6 +6477,18 @@ struct DispatchTimer {
 
 }
 
+std::shared_ptr<const std::vector<std::uint32_t>> dispatchInputs(const ShaderRecompiler::RecompileResult& program) {
+    using Role = ShaderRecompiler::DescriptorRole;
+    auto inputs = std::make_shared<std::vector<std::uint32_t>>();
+    for (const auto& binding : program.bindings) {
+        const bool buffers = binding.role == Role::GuestBuffers;
+        if (!buffers && binding.role != Role::FlattenedSrt && binding.role != Role::ShaderData) continue;
+        inputs->insert(inputs->end(), {buffers ? Graphics::GpuInput::Buffers : Graphics::GpuInput::Constants, static_cast<std::uint32_t>(binding.guestDescriptor.size())});
+        inputs->insert(inputs->end(), binding.guestDescriptor.begin(), binding.guestDescriptor.end());
+    }
+    return inputs;
+}
+
 struct RecordedDispatch {
     const Graphics::Context* context;
     const Graphics::CompiledShader* shader;
@@ -7166,7 +7179,8 @@ void VulkanDevice::recordDispatch(RecordedDispatch& record) {
     if (reportingDispatch) recorder.NoteGuestWork(commands);
     const auto pacedProgram = record.programAddress != 0 ? record.programAddress : record.shader->program->variantId;
     const bool divisible = !split && argumentImport == nullptr && record.shader->program->groupMultiplier == 1u && record.shader->program->workgroupMemoryDwords == 0u && record.shader->program->scratchPoolSlotDwords == 0u && record.x <= groupLimit[0] && record.y <= groupLimit[1] && record.z <= groupLimit[2];
-    Graphics::GpuWork work{pacedProgram, record.x, record.y, record.z, argumentImport != nullptr, record.shader->program->spirv.size(), 1u, divisible, record.objects->waiting, record.shader->program->variantId, argumentImport != nullptr ? record.arguments : 0u};
+    Graphics::GpuWork work{pacedProgram, record.x, record.y, record.z, argumentImport != nullptr, record.shader->program->spirv.size(), 1u, divisible, record.objects->waiting, record.shader->program->variantId, argumentImport != nullptr ? record.arguments : 0u, record.shader->program->spirv.ContentHash().low};
+    if (recorder.PacesGpu()) work.inputs = dispatchInputs(*record.shader->program);
     const auto dispatchParts = work.parts = recorder.DispatchParts(work);
     recorder.NoteDispatch(work);
     const auto gpuTiming = recorder.BeginGpuTiming(record.programAddress != 0 ? record.programAddress : record.shader->program->variantId);
@@ -7414,7 +7428,10 @@ std::shared_ptr<ComputePipelineObjects> VulkanDevice::createComputePipeline(cons
     const bool orders = Graphics::OrdersSharedAtomics() && (state->subgroup.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT) != 0 && (state->subgroup.supportedOperations & OrderedFeatures) == OrderedFeatures;
     const auto ordered = orders ? Graphics::OrderSharedAtomics(words) : std::nullopt;
     if (ordered && profile) AgcDriver::ProfilePrint_nid_no_patch("[dispatch] %zu shared memory counters of program 0x%llx count in lane order\n", ordered->atomics, static_cast<unsigned long long>(programAddress));
-    const auto moduleWords = ordered ? std::span<const std::uint32_t>(ordered->words) : words;
+    const auto orderedWords = ordered ? std::span<const std::uint32_t>(ordered->words) : words;
+    const auto limited = Graphics::LimitLoops(orderedWords, Graphics::LoopLimit(), shader.spirv.ContentHash().low);
+    if (limited && profile) AgcDriver::ProfilePrint_nid_no_patch("[dispatch] %zu loops of program 0x%llx that follow memory end after %u rounds\n", limited->loops, static_cast<unsigned long long>(programAddress), Graphics::LoopLimit());
+    const auto moduleWords = limited ? std::span<const std::uint32_t>(limited->words) : orderedWords;
     objects->module = Graphics::CreateShaderModule(state->DeviceFunction<PFN_vkCreateShaderModule>("vkCreateShaderModule"), state->device, state->graphicsPipelineLibrary, moduleWords.data(), moduleWords.size_bytes(), "vkCreateShaderModule");
     objects->resourcesLayout = setLayout;
     if (Graphics::GpuPace::SlowBatch().count() > 0) objects->waiting = Graphics::FindWaiting(words);
