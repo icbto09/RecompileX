@@ -191,6 +191,26 @@ and samples the game without pause. Its signature check is tested against a sign
 a changed and an unsigned library. Its phone-only code ran on Linux against
 stand-ins for the Apple functions, and has not run on a phone.
 
+**The hang is a sort whose groups wait for each other (December 26, 2026, 02:48, user log of player
+`5b69cf5d`).** The run took about 145 seconds and ended at the end of the second loading screen, as
+before. The process used 4.5 GB.
+
+- *Finding.* The new report names the work: a dispatch of 33 groups. Its first run took 489 ms, its
+  second hung the GPU after 505 ms. The program is one pass of a radix sort. Each group takes a number
+  and waits in a loop until the group before it has stored its counts.
+- *Cause.* The loop reads the counts with a coherent load, which the recompiler translates as a
+  `Volatile` load. On the phone's GPU such a load may keep returning an old value, and the GPU does not
+  promise that the group before gets time to run while others wait. The shader debt list already names
+  the first part for another GPU. Which of the two it was is not known.
+- *Change.* The driver looks for a coherent load in a loop of the translated shader. Such a dispatch
+  over one row runs one group after the other with a memory barrier between them, so no group has to
+  wait. An indirect one reads its size on the CPU first, to be divided the same way. Atomics in the
+  memory of their own group no longer count as a shared work list.
+- *Evidence.* The sort shader from the log, run on a software device outside the repository, sorts
+  correctly whole and with 1, 2, 33 and 120 groups one after the other. `agc_driver_dispatch_parts_tests`
+  covers a chain of 200 groups, direct and indirect. It has not run on a phone. The shader recompiler is
+  unchanged, so the stored shaders and the compiled game stay valid.
+
 **The slow program is solved, a hang remains (December 26, 2026, 01:40, user log of player
 `20b610d3`).** The run took about 135 seconds and reached the level load faster than before. It ended
 with a GPU hang. The process used 4.6 GB, and the phone had about 1 GB left.

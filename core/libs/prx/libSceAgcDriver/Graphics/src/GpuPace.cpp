@@ -55,8 +55,12 @@ bool tuningEnabled() {
     return enabled;
 }
 
-bool startsInParts(const GpuWork& work) {
-    return tuningEnabled() && work.waits && work.y == 1 && work.z == 1 && work.x >= GpuPace::WaitingGroups;
+bool inOneRow(const GpuWork& work) {
+    return work.y == 1 && work.z == 1;
+}
+
+const char* waitingText(Waiting waiting) {
+    return waiting == Waiting::Chain ? "each group waits for the one before it" : "its groups wait on a shared work list";
 }
 
 double milliseconds(GpuPace::Clock::duration duration) {
@@ -65,20 +69,29 @@ double milliseconds(GpuPace::Clock::duration duration) {
 
 }
 
-bool WaitsForOtherInvocations(std::span<const std::uint32_t> spirv) {
+Waiting FindWaiting(std::span<const std::uint32_t> spirv) {
     constexpr std::size_t HeaderWords = 5;
     std::vector<std::uint32_t> merges;
+    std::unordered_set<std::uint32_t> sharedTypes;
+    std::unordered_set<std::uint32_t> sharedPointers;
+    bool chain = false;
     for (std::size_t cursor = HeaderWords; cursor < spirv.size() && (spirv[cursor] >> 16u) != 0u; cursor += spirv[cursor] >> 16u) {
         const auto opcode = spirv[cursor] & 0xffffu;
         const auto length = spirv[cursor] >> 16u;
         if (cursor + length > spirv.size()) break;
-        if (opcode == spv::OpLoopMerge && length > 1u) merges.push_back(spirv[cursor + 1u]);
+        const auto words = spirv.subspan(cursor, length);
+        if (opcode == spv::OpTypePointer && length > 2u && words[2] == spv::StorageClassWorkgroup) sharedTypes.insert(words[1]);
+        else if ((opcode == spv::OpVariable || opcode == spv::OpAccessChain || opcode == spv::OpInBoundsAccessChain) && length > 2u && sharedTypes.contains(words[1])) sharedPointers.insert(words[2]);
+        else if (opcode == spv::OpLoopMerge && length > 1u) merges.push_back(words[1]);
         else if (opcode == spv::OpLabel && length > 1u) {
-            if (const auto merged = std::find(merges.begin(), merges.end(), spirv[cursor + 1u]); merged != merges.end()) merges.erase(merged, merges.end());
+            if (const auto merged = std::find(merges.begin(), merges.end(), words[1]); merged != merges.end()) merges.erase(merged, merges.end());
         } else if (opcode == spv::OpFunctionEnd) merges.clear();
-        else if (!merges.empty() && opcode >= spv::OpAtomicLoad && opcode <= spv::OpAtomicXor) return true;
+        else if (merges.empty()) continue;
+        else if (opcode == spv::OpLoad && length > 4u && (words[4] & spv::MemoryAccessVolatileMask) != 0u) chain = true;
+        else if (opcode == spv::OpAtomicStore && length > 1u && !sharedPointers.contains(words[1])) return Waiting::WorkList;
+        else if (opcode >= spv::OpAtomicLoad && opcode <= spv::OpAtomicXor && opcode != spv::OpAtomicStore && length > 3u && !sharedPointers.contains(words[3])) return Waiting::WorkList;
     }
-    return false;
+    return chain ? Waiting::Chain : Waiting::None;
 }
 
 std::vector<DispatchPart> SplitDispatch(std::uint32_t x, std::uint32_t y, std::uint32_t z, std::uint32_t parts) {
@@ -151,7 +164,9 @@ void GpuPace::settle(std::deque<Entry>::const_iterator begin, std::deque<Entry>:
     }
     const bool single = ran.size() == 1 && draws == 0;
     if (single || duration < slowBatch / MeasuredShare) {
-        for (const auto& [address, seen] : ran) tried.insert(address);
+        for (const auto& [address, seen] : ran) {
+            if (tried.insert(address).second && seen.first->waiting != Waiting::None) std::fprintf(stderr, "[slow-gpu] program %s: %s\n", describe(*seen.first).c_str(), waitingText(seen.first->waiting));
+        }
     }
     if (single && ran.begin()->second.second == 1) tune(*ran.begin()->second.first, duration);
     for (const auto& [address, seen] : ran) {
@@ -172,7 +187,7 @@ void GpuPace::settle(std::deque<Entry>::const_iterator begin, std::deque<Entry>:
 }
 
 void GpuPace::tune(const GpuWork& work, Clock::duration duration) {
-    if (work.indirect || !work.divisible || !tuningEnabled()) return;
+    if (work.indirect || !work.divisible || work.waiting == Waiting::Chain || !tuningEnabled()) return;
     auto found = tunings.find(tuningKey(work));
     if (found == tunings.end()) {
         if (duration < slowBatch / MeasuredShare || std::max({work.x, work.y, work.z}) < PartCounts[1]) return;
@@ -235,10 +250,12 @@ bool GpuPace::Untried(std::uint64_t program) const {
 }
 
 std::uint32_t GpuPace::Parts(const GpuWork& work) const {
-    if (work.indirect || !work.divisible || (!work.waits && alone.load(std::memory_order_acquire) == 0)) return 1;
+    if (work.indirect || !work.divisible || !tuningEnabled()) return 1;
+    if (work.waiting == Waiting::Chain) return inOneRow(work) ? std::clamp(work.x, 1u, MostChainParts) : 1;
+    if (work.waiting == Waiting::None && alone.load(std::memory_order_acquire) == 0) return 1;
     std::lock_guard lock(mutex);
     const auto tuning = tunings.find(tuningKey(work));
-    if (tuning == tunings.end()) return startsInParts(work) ? PartCounts[1] : 1;
+    if (tuning == tunings.end()) return work.waiting == Waiting::WorkList && inOneRow(work) && work.x >= WorkListGroups ? PartCounts[1] : 1;
     return PartCounts[tuning->second.Current()];
 }
 

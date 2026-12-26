@@ -20,6 +20,8 @@
 
 namespace AgcDriver::Graphics {
 
+enum class Waiting : std::uint8_t { None, WorkList, Chain };
+
 struct GpuWork {
     std::uint64_t program = 0;
     std::uint32_t x = 0;
@@ -29,7 +31,7 @@ struct GpuWork {
     std::size_t words = 0;
     std::uint32_t parts = 1;
     bool divisible = true;
-    bool waits = false;
+    Waiting waiting = Waiting::None;
     std::uint64_t variant = 0;
     std::uint64_t arguments = 0;
 };
@@ -43,7 +45,7 @@ struct GpuDraw {
     std::uint32_t repeats = 1;
 };
 
-bool WaitsForOtherInvocations(std::span<const std::uint32_t> spirv);
+Waiting FindWaiting(std::span<const std::uint32_t> spirv);
 
 struct DispatchPart {
     std::array<std::uint32_t, 3> base{};
@@ -60,7 +62,8 @@ public:
     static constexpr std::uint32_t MeasuredShare = 4;
     static constexpr std::size_t ReportedPrograms = 5;
     static constexpr std::uint32_t MostRepeats = 3;
-    static constexpr std::uint32_t WaitingGroups = 64;
+    static constexpr std::uint32_t WorkListGroups = 64;
+    static constexpr std::uint32_t MostChainParts = 4096;
     static constexpr std::size_t KeptGroups = 4;
     static constexpr std::array<std::uint32_t, 5> PartCounts{1, 8, 32, 16, 4};
 

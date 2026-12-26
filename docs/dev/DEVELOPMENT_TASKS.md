@@ -100,17 +100,21 @@ reset or discard unique commits or edits to recover repository access.
 
 ## Current tasks — PRAGMATA runtime (P0); Preview 4 suspended
 
-- **P0 — Player build that names the work of a GPU hang on the Mac.** With the user's approval, run
-  `bash "$HOME/recompilex-build.sh" player` and install the IPA together with tweak version 23.
-- **P0 — PRAGMATA: find the GPU hang while the level loads.** If the run ends with a hang again, the
-  `[slow-gpu] finished` lines after `the GPU stopped` name the work. Look at the group with the longest
-  time, its first batch and the arguments of its indirect work. Compare with the runs of player
-  `20b610d3` (135 seconds) and `bbb1f9b2` (about 250 seconds). Watch for missing or black parts and for
-  stutter. `APS5_NO_SLOW_DISPATCH_PARTS=1` turns the parts off, `APS5_SLOW_BATCH_MS=0` the separation
+- **P0 — Player build that runs chained groups one after the other on the Mac.** With the user's
+  approval, run `bash "$HOME/recompilex-build.sh" player` and install the IPA together with tweak
+  version 23.
+- **P0 — PRAGMATA: get past the second loading screen.** The sort that hung there has the variant
+  `2fb` and 33 groups in the 02:48 log. `each group waits for the one before it` in the next log shows
+  that it was recognised, with its number of parts. If the run ends with a hang again, the
+  `[slow-gpu] finished` lines after `the GPU stopped` name the work. Watch for missing or black parts and
+  for stutter. `APS5_NO_SLOW_DISPATCH_PARTS=1` turns the parts off, `APS5_SLOW_BATCH_MS=0` the separation
   too, `APS5_DIRECT_MEMORY_FOLDER=` (empty) the file and `APS5_UNUSED_MEMORY_FROM_MIB=0` the empty
   memory.
-- **PRAGMATA: the costliest compute programs.** Before the level load one dispatch takes 16 ms per frame.
-  Read its code from the next log.
+- **Coherent loads as atomic loads on Apple devices.** `APS5_COHERENT_ATOMIC_LOADS` is part of the
+  shader cache key, so turning it on discards the stored shaders. Do it together with the next change
+  of the recompiler that discards them anyway.
+- **PRAGMATA: the costliest compute programs.** Before the level load one dispatch over
+  1920x1080 takes 14 to 17 ms per frame. Its code (2,356 words, no loops) is in the 02:48 log.
 - **PRAGMATA: texture memory in the imports.** Sampled textures exist twice, as images and as wired
   title memory, about 1 GB. Shaders that read through addresses need every import, and they report an
   address outside the mapped ranges (`BdaAbi::FaultReason::Unmapped`). Memory that only holds sampled

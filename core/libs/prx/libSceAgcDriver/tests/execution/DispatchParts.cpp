@@ -19,9 +19,11 @@
 
 namespace {
 
+using AgcDriver::Graphics::FindWaiting;
 using AgcDriver::Graphics::GpuPace;
 using AgcDriver::Graphics::Recorder;
 using AgcDriver::Graphics::Require;
+using AgcDriver::Graphics::Waiting;
 using ShaderRecompiler::ShaderStage;
 
 constexpr std::uint32_t Threads = 64;
@@ -34,17 +36,20 @@ alignas(256) constexpr std::array<std::uint32_t, 10> CountCode{0x930bb009u, 0x80
 
 alignas(256) constexpr std::array<std::uint32_t, 8> LoopCode{0xb00b0003u, 0x7e040281u, 0xe0c84000u, 0x80010200u, 0x808b810bu, 0xbf07800bu, 0xbf85fffbu, 0xbf810000u};
 
+constexpr std::uint32_t ChainGroups = 200;
+constexpr std::size_t ArgumentsOffset = 49152;
+alignas(256) constexpr std::array<std::uint32_t, 18> ChainCode{0x8f0c8808u, 0x34020082u, 0x4a02020cu, 0x7e040280u, 0xbf068008u, 0xbf850007u, 0x4a0602ffu, 0xffffff00u, 0xe030d000u, 0x80010203u, 0xbf8c3f70u, 0x7da40480u, 0xbf89fffbu, 0xbefe04c1u, 0x4a040481u, 0xe0705000u, 0x80010201u, 0xbf810000u};
+
 std::uint64_t Program() {
     return reinterpret_cast<std::uintptr_t>(CountCode.data());
 }
 
-ShaderRecompiler::RecompileResult Translate(const AgcDriver::VulkanDevice& device, const std::uint32_t* counters, std::span<const std::uint32_t> code) {
+std::vector<std::uint32_t> CounterData(const std::uint32_t* counters) {
     const auto address = reinterpret_cast<std::uintptr_t>(counters);
-    std::vector<std::uint32_t> userData(8, 0u);
-    userData[4] = static_cast<std::uint32_t>(address);
-    userData[5] = static_cast<std::uint32_t>((address >> 32u) & 0xffffu);
-    userData[6] = Groups * Threads * 4u;
-    userData[7] = 0x31016facu;
+    return {0u, 0u, 0u, 0u, static_cast<std::uint32_t>(address), static_cast<std::uint32_t>((address >> 32u) & 0xffffu), Groups * Threads * 4u, 0x31016facu};
+}
+
+ShaderRecompiler::RecompileResult Translate(const AgcDriver::VulkanDevice& device, const std::vector<std::uint32_t>& userData, std::span<const std::uint32_t> code) {
     const std::array<ShaderRecompiler::MemoryRegion, 1> memory{{{reinterpret_cast<std::uintptr_t>(code.data()), std::as_bytes(code)}}};
     const ShaderRecompiler::ShaderComputeStageInfo compute{{Threads, 1, 1}, 0, {true, true, true}, false, 1};
     ShaderRecompiler::RecompileRequest request{
@@ -58,13 +63,35 @@ ShaderRecompiler::RecompileResult Translate(const AgcDriver::VulkanDevice& devic
 }
 
 void Run(AgcDriver::VulkanDevice& device, const std::uint32_t* counters, std::uint32_t x, std::uint32_t y) {
-    static const auto result = Translate(device, counters, CountCode);
+    static const auto result = Translate(device, CounterData(counters), CountCode);
     device.Dispatch(result, x, y, 1, {}, Program());
 }
 
 void RequireWaitingFound(const AgcDriver::VulkanDevice& device, const std::uint32_t* counters) {
-    Require(AgcDriver::Graphics::WaitsForOtherInvocations(Translate(device, counters, LoopCode).spirv.Words()), "dispatch parts: a translated loop over an atomic was not found");
-    Require(!AgcDriver::Graphics::WaitsForOtherInvocations(Translate(device, counters, CountCode).spirv.Words()), "dispatch parts: a translated atomic outside of a loop counts as a loop");
+    Require(FindWaiting(Translate(device, CounterData(counters), LoopCode).spirv.Words()) == Waiting::WorkList, "dispatch parts: a translated loop over an atomic was not found");
+    Require(FindWaiting(Translate(device, CounterData(counters), CountCode).spirv.Words()) == Waiting::None, "dispatch parts: a translated atomic outside of a loop counts as a loop");
+}
+
+void RunChain(AgcDriver::VulkanDevice& device, std::uint32_t* values, bool indirect) {
+    static const auto result = Translate(device, CounterData(values), ChainCode);
+    Require(FindWaiting(result.spirv.Words()) == Waiting::Chain, "dispatch parts: a translated wait for the group before was not found");
+    const auto program = reinterpret_cast<std::uintptr_t>(ChainCode.data());
+    std::memset(values, 0, BlockBytes);
+    if (indirect) {
+        const std::array<std::uint32_t, 3> groups{ChainGroups, 1u, 1u};
+        std::memcpy(values + ArgumentsOffset, groups.data(), sizeof(groups));
+        const auto outcome = device.DispatchIndirect(result, reinterpret_cast<std::uintptr_t>(values + ArgumentsOffset), {}, program);
+        Require(outcome.cpuReason != 0, "dispatch parts: the size of an indirect chain was left to the GPU");
+    } else {
+        device.Dispatch(result, ChainGroups, 1, 1, {}, program);
+    }
+    device.WaitIdle();
+    for (std::uint32_t group = 0; group < ChainGroups; ++group) {
+        for (std::uint32_t thread = 0; thread < Threads; ++thread) {
+            const auto value = values[group * Threads + thread];
+            Require(value == group + 1u, "dispatch parts: thread " + std::to_string(thread) + " of group " + std::to_string(group) + (indirect ? " of the indirect chain" : " of the chain") + " stored " + std::to_string(value));
+        }
+    }
 }
 
 void RequireCounts(const std::uint32_t* counters, std::uint32_t x, std::uint32_t y, std::uint32_t runs, const std::string& what) {
@@ -119,6 +146,8 @@ int main() {
             RequireWaitingFound(*device, counters);
             tried = RunWithEveryPartCount(*device, counters).size();
             RunTogether(*device, counters);
+            RunChain(*device, counters, false);
+            RunChain(*device, counters, true);
         } catch (const std::exception& error) {
             std::cerr << error.what() << '\n';
             failed = true;

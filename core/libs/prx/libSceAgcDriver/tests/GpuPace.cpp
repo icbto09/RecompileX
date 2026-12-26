@@ -162,34 +162,58 @@ std::vector<std::uint32_t> module(std::initializer_list<std::vector<std::uint32_
     return words;
 }
 
-void AtomicsInLoopsAreFound() {
-    const std::vector<std::uint32_t> header{spv::OpLabel, 10}, loop{spv::OpLoopMerge, 20, 30, 0}, merge{spv::OpLabel, 20}, end{spv::OpFunctionEnd}, atomic{spv::OpAtomicIAdd, 1, 2, 3, 4, 5, 6};
-    Expect(WaitsForOtherInvocations(module({header, loop, atomic, merge, end})), "an atomic in a loop was not found");
-    Expect(!WaitsForOtherInvocations(module({header, atomic, loop, merge, atomic, end})), "an atomic outside of the loop counts");
-    Expect(!WaitsForOtherInvocations(module({header, loop, end, header, atomic, end})), "a loop of another function counts");
-    Expect(!WaitsForOtherInvocations({}), "an empty module waits");
+void WaitingLoopsAreFound() {
+    const std::vector<std::uint32_t> header{spv::OpLabel, 10}, loop{spv::OpLoopMerge, 20, 30, 0}, merge{spv::OpLabel, 20}, end{spv::OpFunctionEnd};
+    const std::vector<std::uint32_t> atomic{spv::OpAtomicIAdd, 1, 2, 3, 4, 5, 6}, coherent{spv::OpLoad, 1, 2, 3, spv::MemoryAccessVolatileMask}, plain{spv::OpLoad, 1, 2, 3};
+    Expect(FindWaiting(module({header, loop, atomic, merge, end})) == Waiting::WorkList, "an atomic in a loop was not found");
+    Expect(FindWaiting(module({header, atomic, loop, merge, atomic, coherent, end})) == Waiting::None, "an atomic outside of the loop counts");
+    Expect(FindWaiting(module({header, loop, end, header, atomic, end})) == Waiting::None, "a loop of another function counts");
+    Expect(FindWaiting({}) == Waiting::None, "an empty module waits");
     const std::vector<std::uint32_t> inner{spv::OpLoopMerge, 21, 31, 0}, innerMerge{spv::OpLabel, 21};
-    Expect(WaitsForOtherInvocations(module({header, loop, inner, innerMerge, atomic, merge, end})), "an atomic after an inner loop was not found");
+    Expect(FindWaiting(module({header, loop, inner, innerMerge, atomic, merge, end})) == Waiting::WorkList, "an atomic after an inner loop was not found");
+    Expect(FindWaiting(module({header, atomic, loop, coherent, merge, end})) == Waiting::Chain, "a coherent load in a loop was not found");
+    Expect(FindWaiting(module({header, loop, plain, merge, end})) == Waiting::None, "an ordinary load in a loop counts");
+    Expect(FindWaiting(module({header, loop, coherent, atomic, merge, end})) == Waiting::WorkList, "a work list that also loads coherently is a chain");
+    const std::vector<std::uint32_t> sharedType{spv::OpTypePointer, 40, spv::StorageClassWorkgroup, 7}, shared{spv::OpAccessChain, 40, 41, 42, 43}, sharedAtomic{spv::OpAtomicIAdd, 1, 2, 41, 4, 5, 6}, sharedStore{spv::OpAtomicStore, 41, 4, 5, 6};
+    Expect(FindWaiting(module({sharedType, header, loop, shared, sharedAtomic, sharedStore, merge, end})) == Waiting::None, "an atomic in the memory of its own group counts");
 }
 
 void WaitingProgramStartsInParts() {
     Gpu gpu(Slow);
-    const auto work = [](std::uint32_t x, std::uint32_t y, bool waits, std::uint32_t parts = 1) {
+    const auto work = [](std::uint32_t x, std::uint32_t y, Waiting waiting, std::uint32_t parts = 1) {
         GpuWork described{1, x, y, 1, false, 100, parts};
-        described.waits = waits;
+        described.waiting = waiting;
         return described;
     };
-    Expect(gpu.pace.Parts(work(576, 1, true)) == 8, "a program with waiting groups starts whole");
-    Expect(gpu.pace.Parts(work(576, 1, false)) == 1 && gpu.pace.Parts(work(32, 1, true)) == 1 && gpu.pace.Parts(work(120, 68, true)) == 1, "a dispatch that does not wait on a queue starts in parts");
+    Expect(gpu.pace.Parts(work(576, 1, Waiting::WorkList)) == 8, "a program with a work list starts whole");
+    Expect(gpu.pace.Parts(work(576, 1, Waiting::None)) == 1 && gpu.pace.Parts(work(32, 1, Waiting::WorkList)) == 1 && gpu.pace.Parts(work(120, 68, Waiting::WorkList)) == 1, "a dispatch that does not wait on a work list starts in parts");
     std::vector<std::uint32_t> tried;
     for (int frame = 0; frame < 5; ++frame) {
-        const auto parts = gpu.pace.Parts(work(576, 1, true));
+        const auto parts = gpu.pace.Parts(work(576, 1, Waiting::WorkList));
         tried.push_back(parts);
-        gpu.pace.Submitted(++gpu.serial, {work(576, 1, true, parts)}, 0, gpu.now);
+        gpu.pace.Submitted(++gpu.serial, {work(576, 1, Waiting::WorkList, parts)}, 0, gpu.now);
         gpu.now += std::chrono::milliseconds(parts == 16 ? 20 : 90);
         gpu.pace.Completed(gpu.serial, gpu.now);
     }
-    Expect(tried == std::vector<std::uint32_t>{8, 32, 16, 4, 16}, "the parts of a slow waiting program were not timed without the whole dispatch");
+    Expect(tried == std::vector<std::uint32_t>{8, 32, 16, 4, 16}, "the parts of a slow work list were not timed without the whole dispatch");
+}
+
+void ChainedGroupsNeverRunTogether() {
+    Gpu gpu(Slow);
+    const auto work = [](std::uint32_t x, std::uint32_t y, std::uint32_t parts = 1) {
+        GpuWork described{1, x, y, 1, false, 100, parts};
+        described.waiting = Waiting::Chain;
+        return described;
+    };
+    Expect(gpu.pace.Parts(work(33, 1)) == 33 && gpu.pace.Parts(work(1, 1)) == 1 && gpu.pace.Parts(work(0, 1)) == 1, "groups in a chain run together");
+    Expect(gpu.pace.Parts(work(40, 30)) == 1, "a chain over two dimensions is divided");
+    for (int frame = 0; frame < 10; ++frame) {
+        const auto parts = gpu.pace.Parts(work(33, 1));
+        Expect(parts == 33, "a slow chain was timed in " + std::to_string(parts) + " parts");
+        gpu.pace.Submitted(++gpu.serial, {work(33, 1, parts)}, 0, gpu.now);
+        gpu.now += std::chrono::milliseconds(400);
+        gpu.pace.Completed(gpu.serial, gpu.now);
+    }
 }
 
 void CodeIsReportedOnce() {
@@ -352,8 +376,9 @@ int main() {
     ReportsNameTheRunningBatch();
     LostDeviceNamesTheBatchThatRanLongest();
     ProgramsRunOnceOnTheirOwn();
-    AtomicsInLoopsAreFound();
+    WaitingLoopsAreFound();
     WaitingProgramStartsInParts();
+    ChainedGroupsNeverRunTogether();
     CodeIsReportedOnce();
     PartsCoverTheDispatchOnce();
     SlowDispatchKeepsItsFastestParts();
