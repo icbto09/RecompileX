@@ -37,6 +37,9 @@ void CreateDirectMemoryBacking(int64_t start, size_t len);
 bool QueryDirectMapping(std::uintptr_t address, std::uintptr_t* start, std::uintptr_t* end, std::uint64_t* offset, int* memoryType);
 bool DirectMemoryAliased(std::uintptr_t address, std::size_t bytes);
 GuestWriteWatch::ZeroPages DirectMemoryZeros(std::uintptr_t begin, std::uintptr_t end, std::uintptr_t low, std::uintptr_t high, std::uint64_t& renewed);
+bool DirectMemoryFileBacked(std::uintptr_t begin, std::uintptr_t end);
+std::size_t DirectMemoryPlainPieces(std::uintptr_t begin, std::uintptr_t end, std::pair<std::uintptr_t, std::size_t>* pieces, std::size_t capacity);
+bool DirectMemoryMoveToFile(std::uintptr_t address, std::size_t bytes);
 bool DirectMemoryUse(const std::uintptr_t* bounds, std::size_t count, std::uint64_t* direct, std::uint64_t* mapped);
 void ForgetDirectMemory(int64_t start, size_t len);
 

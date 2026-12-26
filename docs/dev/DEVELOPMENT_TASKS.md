@@ -100,13 +100,17 @@ reset or discard unique commits or edits to recover repository access.
 
 ## Current tasks — PRAGMATA runtime (P0); Preview 4 suspended
 
-- **P0 — Player build that gives zeroed memory back on the Mac.** With the user's approval, run
+- **P0 — Player build with direct memory in a file on the Mac.** With the user's approval, run
   `bash "$HOME/recompilex-build.sh" player` and install the IPA together with tweak version 23.
-- **P0 — PRAGMATA: read the next log.** Compare memory and speed with the run of player `d3e66707`
-  (8,217 MB at most, 150 seconds). The `[unused-memory]` lines show how much stays out of the imports,
-  how much was given back and by how much the footprint fell. The imports pass of the `[address]`
-  lines should be near 100 us again. Watch for missing or black parts: memory left out by mistake
-  would read as zeros. `APS5_UNUSED_MEMORY_FROM_MIB=0` turns it off.
+- **P0 — PRAGMATA: read the next log.** Compare memory and speed with the run of player `f78b2073`
+  (7,806 MB at most, 176 seconds). `[memory] a file backs direct memory` must appear, and the
+  `[file-memory]` lines show how much moved. The footprint should be about 3 GB lower. If the run still
+  ends early, look at the free and file pages of the phone in the tweak's lines: then the phone itself
+  is short and only real savings help. Watch for missing or black parts and for stutter.
+  `APS5_DIRECT_MEMORY_FOLDER=` (empty) turns the file off and `APS5_UNUSED_MEMORY_FROM_MIB=0` imports
+  the empty memory again.
+- **Other titles after this change.** Open Dreaming Sarah and Mortal Kombat once. Whether they map
+  768 MiB, where the file and the empty memory start to matter, is not known.
 - **PRAGMATA: about 0.4 GB of Metal memory without an owner.** It is not leftover shader text: at the
   end of the 13:15 run the heap samples show 45 MB for the Metal source that MoltenVK's pipeline
   cache keeps and 42 MB inside Metal itself. `MVK_CONFIG_SHADER_COMPRESSION_ALGORITHM` would shrink

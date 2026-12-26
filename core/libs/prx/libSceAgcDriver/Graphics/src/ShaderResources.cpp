@@ -18,6 +18,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/InlineList.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/GuestBufferMemory.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/MemoryAccounting.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/MemoryBudget.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Pipeline.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
@@ -370,6 +371,12 @@ void touchTexture(TextureCache& cache, std::list<CachedTexture>::iterator it) {
 
 constexpr std::uint64_t SpareSnapshotBytes = 256ull << 20;
 
+std::uint64_t spareSnapshotLimit() {
+    constexpr std::uint64_t ShortMemory = 2560ull << 20u;
+    const auto left = ProcessMemoryLeft();
+    return left && *left < ShortMemory ? 0 : SpareSnapshotBytes;
+}
+
 void expireSpareSnapshots(TextureCache& cache, std::uint64_t present) {
     while (!cache.spare.empty() && present - cache.spare.front().second > SpareSnapshotPresents) {
         cache.spareBytes -= cache.spare.front().first.size();
@@ -382,11 +389,12 @@ void parkSnapshot(TextureCache& cache, std::vector<std::byte>& bytes) {
     if (size == 0) return;
     const auto present = Recorder::Presents();
     expireSpareSnapshots(cache, present);
-    while (!cache.spare.empty() && cache.spareBytes + size > SpareSnapshotBytes) {
+    const auto limit = spareSnapshotLimit();
+    while (!cache.spare.empty() && cache.spareBytes + size > limit) {
         cache.spareBytes -= cache.spare.front().first.size();
         cache.spare.erase(cache.spare.begin());
     }
-    if (cache.spareBytes + size <= SpareSnapshotBytes) {
+    if (cache.spareBytes + size <= limit) {
         cache.spareBytes += size;
         cache.spare.emplace_back(std::move(bytes), present);
     }

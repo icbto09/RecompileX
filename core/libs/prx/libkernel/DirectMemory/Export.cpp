@@ -1118,6 +1118,18 @@ std::uint32_t APS5_VABI DirectMemoryZeros_nid_no_patch(std::uintptr_t begin, std
     return static_cast<std::uint32_t>(DirectMemoryZeros(begin, end, low, high, *renewed));
 }
 
+bool APS5_VABI DirectMemoryFileBacked_nid_no_patch(std::uintptr_t begin, std::uintptr_t end) {
+    return DirectMemoryFileBacked(begin, end);
+}
+
+std::size_t APS5_VABI DirectMemoryPlainPieces_nid_no_patch(std::uintptr_t begin, std::uintptr_t end, std::pair<std::uintptr_t, std::size_t>* pieces, std::size_t capacity) {
+    return DirectMemoryPlainPieces(begin, end, pieces, capacity);
+}
+
+bool APS5_VABI DirectMemoryMoveToFile_nid_no_patch(std::uintptr_t address, std::size_t bytes) {
+    return DirectMemoryMoveToFile(address, bytes);
+}
+
 bool APS5_VABI DirectMemoryUse_nid_no_patch(const std::uintptr_t* bounds, std::size_t count, std::uint64_t* direct, std::uint64_t* mapped) {
     return DirectMemoryUse(bounds, count, direct, mapped);
 }

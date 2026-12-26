@@ -116,6 +116,17 @@ private:
     double footprint;
 };
 
+bool writtenToFile([[maybe_unused]] std::uint64_t begin, [[maybe_unused]] std::uint64_t end) {
+#ifdef __APPLE__
+    using GuestWriteWatch::ZeroPages;
+    if (!DirectMemoryFileBacked_nid_no_patch(static_cast<std::uintptr_t>(begin), static_cast<std::uintptr_t>(end))) return false;
+    const auto outcome = GuestWriteWatch::GuestWriteWatchZeros_nid_no_patch(static_cast<std::uintptr_t>(begin), static_cast<std::size_t>(end - begin), GuestWriteWatch::ZeroScan::All, nullptr, nullptr);
+    return outcome == ZeroPages::Unknown || outcome == ZeroPages::Written;
+#else
+    return false;
+#endif
+}
+
 bool probeTouched(std::uint64_t begin, std::uint64_t end, std::vector<bool>& touched) {
 #ifdef _WIN32
     static_cast<void>(begin);
@@ -263,7 +274,7 @@ bool stillZeros(State& state, std::uint64_t begin, std::uint64_t end, std::uint6
 #else
     static_cast<void>(low);
     static_cast<void>(high);
-    const auto outcome = GuestWriteWatch::GuestWriteWatchZeros_nid_no_patch(static_cast<std::uintptr_t>(begin), static_cast<std::size_t>(end - begin), nullptr, nullptr);
+    const auto outcome = GuestWriteWatch::GuestWriteWatchZeros_nid_no_patch(static_cast<std::uintptr_t>(begin), static_cast<std::size_t>(end - begin), GuestWriteWatch::ZeroScan::All, nullptr, nullptr);
 #endif
     if (outcome == ZeroPages::Unknown || outcome == ZeroPages::Written) return false;
     if (outcome == ZeroPages::Open) state.open.emplace_back(begin, end);
@@ -340,7 +351,7 @@ bool settleEntries(State& state) {
             const auto to = std::min(cell + cellBytes, high);
             bool any = false;
             for (auto at = from; at < to && !any; at += BlockBytes) any = touched[static_cast<std::size_t>(at / BlockBytes - begin / BlockBytes)];
-            if (from >= to || any) continue;
+            if (from >= to || any || writtenToFile(from, to)) continue;
             if (!unused.empty() && unused.back().second == from) unused.back().second = to;
             else unused.emplace_back(from, to);
         }

@@ -1,4 +1,5 @@
 #include "prx/libSceAgcDriver/Graphics/include/MemoryAccounting.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/MemoryBudget.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/DeferredDestruction.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ShaderResources.hpp"
 #include <algorithm>
@@ -158,7 +159,10 @@ void MemoryAccounting::Report(const Context& context, const VkPhysicalDeviceMemo
             std::lock_guard lock(state.mutex);
             auto& last = state.devices[context.device].reported;
             const auto now = std::chrono::steady_clock::now();
-            if (last != std::chrono::steady_clock::time_point{} && now - last < std::chrono::seconds(10)) return;
+            constexpr std::uint64_t ShortMemory = 1536ull << 20u;
+            const auto left = ProcessMemoryLeft();
+            const auto interval = std::chrono::seconds(left && *left < ShortMemory ? 2 : 10);
+            if (last != std::chrono::steady_clock::time_point{} && now - last < interval) return;
             last = now;
         }
         const auto snapshot = Read(context.device);

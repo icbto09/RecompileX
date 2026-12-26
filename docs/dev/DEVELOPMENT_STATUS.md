@@ -191,6 +191,28 @@ and samples the game without pause. Its signature check is tested against a sign
 a changed and an unsigned library. Its phone-only code ran on Linux against
 stand-ins for the Apple functions, and has not run on a phone.
 
+**Direct memory in a file (December 25, 2026, 17:06, user log of player `f78b2073`).** The longest
+run so far: 176 seconds. The log ends without an error, a signal or an exit.
+
+- *Finding.* Most of the time the process used 0.5 to 1 GB less than before. In the last second it rose
+  from 7,350 to 7,750 MB, 249 MB of that in graphics, with 440 MB left. That points to the limit of
+  about 8,192 MB once more and is not proven. The whole phone had 169 MB free and 984 MB of file pages.
+- *Zeros.* 986 MiB stayed out of the imports and 236 MiB of zeroed memory went back, which lowered the
+  footprint by 235 MiB. The pass over the imports took 328 us per build instead of 533 to 1,072.
+- *Measured on the user's Mac.* `tools/ios/zero-pages/check.mm` shows that macOS does not count the
+  pages of a shared file mapping: 64 MB in such pages raised the footprint by 5 MB. The GPU can write
+  them through one Metal buffer, and filling them takes as long as before. Not measured on iOS.
+- *Change.* On iOS a temporary file now backs direct memory once a title has mapped 768 MiB. Each piece
+  of 1 MiB moves there before the GPU first imports it, while its pages are protected against writes.
+  About 3.3 GB of PRAGMATA's memory should leave the count this way.
+- *The phone's own limit.* The pages stay in memory while the GPU uses them. `ProcessMemoryLeft` now also
+  looks at the free and file pages of the phone, so idle images and buffers still go in time. Spare
+  copies of texture data are dropped when memory is short.
+- *Evidence.* The iOS version of direct memory and of the write watch ran on Linux against stand-ins for
+  the Apple functions, with a real file. The memory tests pass except the checks of the Linux file,
+  which do not apply, and so do 360 random sequences and moves while three threads write. It has not
+  run on a phone. The stored shaders and the compiled game stay valid.
+
 **Zeros count as empty memory (December 25, 2026, 14:41, user log of player `d3e66707`).**
 The run ended at the same point as the last one, after 150 seconds with 180 MB left and a peak of
 8,217 MB, without an error in the log.

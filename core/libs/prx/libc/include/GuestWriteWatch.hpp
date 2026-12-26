@@ -7,6 +7,7 @@
 namespace GuestWriteWatch {
 
 enum class ZeroPages : std::uint32_t { Unknown, Written, Open, Held, Released, Untouched };
+enum class ZeroScan : std::uint32_t { Touched, All, None };
 
 extern "C" {
 
@@ -32,7 +33,7 @@ int GuestWriteWatchProtection_nid_postfix(std::uintptr_t address, std::uintptr_t
 bool GuestWriteWatchGuard_nid_no_patch(std::uintptr_t address, std::size_t bytes, bool guarded);
 std::uint64_t GuestWriteWatchGuardedWrites_nid_no_patch();
 bool GuestWriteWatchTakeGuardedWrites_nid_no_patch(std::uint64_t* seen, std::uintptr_t* pages, std::size_t capacity, std::size_t* count);
-ZeroPages GuestWriteWatchZeros_nid_no_patch(std::uintptr_t address, std::size_t bytes, bool (*replace)(void* context, int protection), void* context);
+ZeroPages GuestWriteWatchZeros_nid_no_patch(std::uintptr_t address, std::size_t bytes, ZeroScan scan, bool (*replace)(void* context, int protection), void* context);
 bool GuestWriteWatchCollectArmed_nid_postfix(std::uintptr_t address, std::size_t bytes, void (*written)(void* context, std::uintptr_t begin, std::uintptr_t end), void* context);
 bool GuestWriteWatchCollectFresh_nid_postfix(std::uintptr_t address, std::size_t bytes, void (*written)(void* context, std::uintptr_t begin, std::uintptr_t end), void* context);
 bool GuestWriteWatchSetReadTrapResolver_nid_postfix(void (*resolve)(std::uintptr_t begin, std::uintptr_t end));

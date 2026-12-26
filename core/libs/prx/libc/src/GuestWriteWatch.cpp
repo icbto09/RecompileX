@@ -1315,7 +1315,7 @@ public:
         return true;
     }
 
-    ZeroPages Zeros(std::uintptr_t begin, std::uintptr_t end, bool (*replace)(void*, int), void* context) {
+    ZeroPages Zeros(std::uintptr_t begin, std::uintptr_t end, ZeroScan scan, bool (*replace)(void*, int), void* context) {
         if (!_available || end <= begin || begin != pageStart(begin) || end != pageStart(end)) return ZeroPages::Unknown;
         const Lock lock(_lock);
         if (!covers(begin, end)) return ZeroPages::Unknown;
@@ -1331,8 +1331,9 @@ public:
             settled = settled && (state & Written) == 0 && ((state & PROT_WRITE) == 0 || (state & Protected) != 0);
         });
         if (!readable) return ZeroPages::Unknown;
-        bool touched = false;
-        if (!touchedPagesHoldZeros(begin, end, touched)) return ZeroPages::Written;
+        bool touched = scan != ZeroScan::Touched;
+        if (scan == ZeroScan::Touched && !touchedPagesHoldZeros(begin, end, touched)) return ZeroPages::Written;
+        if (scan == ZeroScan::All && !allZeros(begin, end)) return ZeroPages::Written;
         if (!settled) return ZeroPages::Open;
         if (!touched) return ZeroPages::Untouched;
         return replace != nullptr && uniform && replace(context, protection) ? ZeroPages::Released : ZeroPages::Held;
@@ -2722,14 +2723,14 @@ bool GuestWriteWatchTakeGuardedWrites_nid_no_patch(std::uint64_t* seen, std::uin
 #endif
 }
 
-ZeroPages GuestWriteWatchZeros_nid_no_patch(std::uintptr_t address, std::size_t bytes, bool (*replace)(void* context, int protection), void* context) {
+ZeroPages GuestWriteWatchZeros_nid_no_patch(std::uintptr_t address, std::size_t bytes, ZeroScan scan, bool (*replace)(void* context, int protection), void* context) {
     if (bytes == 0 || address + bytes < address) return ZeroPages::Unknown;
 #if defined(__APPLE__)
-    return Watch::Get().Zeros(address, address + bytes, replace, context);
+    return Watch::Get().Zeros(address, address + bytes, scan, replace, context);
 #else
     static_cast<void>(replace);
     static_cast<void>(context);
-    return allZeros(address, address + bytes) ? ZeroPages::Held : ZeroPages::Written;
+    return scan == ZeroScan::None || allZeros(address, address + bytes) ? ZeroPages::Held : ZeroPages::Written;
 #endif
 }
 
