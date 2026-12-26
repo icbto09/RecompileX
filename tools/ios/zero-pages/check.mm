@@ -6,8 +6,11 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <fcntl.h>
+#include <functional>
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
+#include <string>
 #include <sys/mman.h>
 #include <unistd.h>
 #include <vector>
@@ -16,8 +19,6 @@ namespace {
 
 constexpr std::size_t Bytes = std::size_t{64} << 20u;
 constexpr std::size_t Quarter = Bytes / 4;
-
-enum class Way { ReusableElsewhere, FreeElsewhere, ReusableInPlace, FreshMemory };
 
 double megabytes(std::uint64_t bytes) {
     return static_cast<double>(bytes) / 1048576.0;
@@ -43,36 +44,6 @@ bool mapEntry(mach_port_t entry, std::uint8_t* at, std::size_t bytes, int protec
     return mach_vm_map(mach_task_self(), &target, bytes, 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, entry, 0, FALSE, protection, VM_PROT_ALL, VM_INHERIT_SHARE) == KERN_SUCCESS;
 }
 
-const char* releaseElsewhere(std::uint8_t* memory, int advice) {
-    mach_vm_address_t second = 0;
-    vm_prot_t current = VM_PROT_NONE;
-    vm_prot_t most = VM_PROT_NONE;
-    if (mach_vm_remap(mach_task_self(), &second, Bytes, 0, VM_FLAGS_ANYWHERE, mach_task_self(), reinterpret_cast<mach_vm_address_t>(memory), FALSE, &current, &most, VM_INHERIT_NONE) != KERN_SUCCESS) return "the second mapping failed";
-    const char* outcome = "done";
-    if (mach_vm_protect(mach_task_self(), second, Bytes, FALSE, VM_PROT_READ | VM_PROT_WRITE) != KERN_SUCCESS) outcome = "the second mapping cannot be written";
-    else if (madvise(reinterpret_cast<void*>(second), Bytes, advice) != 0) outcome = std::strerror(errno);
-    mach_vm_deallocate(mach_task_self(), second, Bytes);
-    return outcome;
-}
-
-const char* release(Way way, std::uint8_t* memory, mach_port_t& entry) {
-    if (way == Way::ReusableElsewhere) return releaseElsewhere(memory, MADV_FREE_REUSABLE);
-    if (way == Way::FreeElsewhere) return releaseElsewhere(memory, MADV_FREE);
-    if (way == Way::ReusableInPlace) return madvise(memory, Bytes, MADV_FREE_REUSABLE) == 0 ? "done" : std::strerror(errno);
-    const auto fresh = memoryEntry(Bytes);
-    if (fresh == MACH_PORT_NULL || !mapEntry(fresh, memory, Bytes, PROT_READ)) return "mapping fresh memory failed";
-    mach_port_deallocate(mach_task_self(), entry);
-    entry = fresh;
-    return "done";
-}
-
-std::size_t residentPages(std::uint8_t* memory) {
-    const auto page = static_cast<std::size_t>(getpagesize());
-    std::vector<char> states(Bytes / page);
-    if (mincore(memory, Bytes, states.data()) != 0) return 0;
-    return static_cast<std::size_t>(std::count_if(states.begin(), states.end(), [](char state) { return (state & MINCORE_INCORE) != 0; }));
-}
-
 bool holds(const std::uint8_t* memory, std::size_t begin, std::size_t end, std::uint8_t value) {
     return std::all_of(memory + begin, memory + end, [value](std::uint8_t byte) { return byte == value; });
 }
@@ -88,36 +59,6 @@ bool fillOnGpu(id<MTLDevice> device, std::uint8_t* memory, std::size_t begin, st
     [commands waitUntilCompleted];
     std::printf("  with a Metal buffer over it   %7.1f MB\n", footprint());
     return commands.status == MTLCommandBufferStatusCompleted;
-}
-
-void check(Way way, const char* name, id<MTLDevice> device) {
-    @autoreleasepool {
-        std::printf("%s\n", name);
-        auto* memory = static_cast<std::uint8_t*>(mmap(nullptr, Bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
-        auto entry = memoryEntry(Bytes);
-        if (memory == MAP_FAILED || entry == MACH_PORT_NULL || !mapEntry(entry, memory, Bytes, PROT_READ | PROT_WRITE)) {
-            std::printf("  mapping failed\n");
-            return;
-        }
-        const auto before = footprint();
-        std::memset(memory, 0, Bytes);
-        const auto filled = footprint();
-        mprotect(memory, Bytes, PROT_READ);
-        const auto start = std::chrono::steady_clock::now();
-        const char* outcome = release(way, memory, entry);
-        const auto microseconds = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count();
-        const auto released = footprint();
-        std::printf("  %s in %.0f us\n  before / zeroed / released    %7.1f / %.1f / %.1f MB, %zu pages in memory\n", outcome, microseconds, before, filled, released, residentPages(memory));
-        const bool zeros = holds(memory, 0, Bytes, 0);
-        mprotect(memory, Bytes, PROT_READ | PROT_WRITE);
-        std::memset(memory, 0x5a, Quarter);
-        std::printf("  after writing a quarter       %7.1f MB\n", footprint());
-        const bool gpu = fillOnGpu(device, memory, Quarter, 0x33);
-        const bool kept = holds(memory, 0, Quarter, 0x5a) && holds(memory, Quarter, 2 * Quarter, 0x33) && holds(memory, 2 * Quarter, Bytes, 0);
-        std::printf("  zeros read back: %s, GPU ran: %s, contents right: %s\n  GIVES MEMORY BACK: %s\n", zeros ? "yes" : "NO", gpu ? "yes" : "NO", kept ? "yes" : "NO", filled - released > megabytes(Bytes) / 2 ? "YES" : "no");
-        munmap(memory, Bytes);
-        mach_port_deallocate(mach_task_self(), entry);
-    }
 }
 
 void checkPieces(id<MTLDevice> device) {
@@ -159,6 +100,63 @@ void checkPieces(id<MTLDevice> device) {
     }
 }
 
+int temporaryFile() {
+    const std::string path = std::string(NSTemporaryDirectory().UTF8String) + "recompilex-memory-check";
+    const int file = open(path.c_str(), O_RDWR | O_CREAT | O_TRUNC, 0600);
+    if (file >= 0) unlink(path.c_str());
+    return file;
+}
+
+double milliseconds(const std::function<void()>& work) {
+    const auto start = std::chrono::steady_clock::now();
+    work();
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+}
+
+void checkFile(id<MTLDevice> device) {
+    @autoreleasepool {
+        constexpr std::size_t Piece = std::size_t{1} << 20u;
+        std::printf("6. memory backed by a file, every fourth piece without one\n");
+        const int file = temporaryFile();
+        if (file < 0 || ftruncate(file, static_cast<off_t>(Bytes)) != 0) {
+            std::printf("  the file failed: %s\n", std::strerror(errno));
+            return;
+        }
+        auto* plain = static_cast<std::uint8_t*>(mmap(nullptr, Bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+        const auto plainTime = milliseconds([&] { std::memset(plain, 1, Bytes); });
+        munmap(plain, Bytes);
+        auto* memory = static_cast<std::uint8_t*>(mmap(nullptr, Bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+        std::vector<mach_port_t> entries;
+        bool mapped = true;
+        for (std::size_t piece = 0; piece < Bytes / Piece; ++piece) {
+            auto* at = memory + piece * Piece;
+            if (piece % 4 == 3) {
+                entries.push_back(memoryEntry(Piece));
+                mapped = mapped && mapEntry(entries.back(), at, Piece, PROT_READ | PROT_WRITE);
+            } else {
+                mapped = mapped && mmap(at, Piece, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, file, static_cast<off_t>(piece * Piece)) == at;
+            }
+        }
+        if (!mapped) {
+            std::printf("  mapping failed: %s\n", std::strerror(errno));
+            return;
+        }
+        const auto before = footprint();
+        const auto fileTime = milliseconds([&] { std::memset(memory, 0x11, Bytes); });
+        const auto filled = footprint();
+        std::printf("  before / filled             %7.1f / %.1f MB\n  filling plain / file memory %7.1f / %.1f ms\n", before, filled, plainTime, fileTime);
+        const bool gpu = fillOnGpu(device, memory, Quarter, 0x33);
+        const bool kept = holds(memory, 0, Quarter, 0x11) && holds(memory, Quarter, 2 * Quarter, 0x33) && holds(memory, 2 * Quarter, Bytes, 0x11);
+        std::vector<std::uint8_t> stored(Piece);
+        const auto read = pread(file, stored.data(), stored.size(), static_cast<off_t>(Quarter));
+        const bool shared = read == static_cast<ssize_t>(stored.size()) && holds(stored.data(), 0, stored.size(), 0x33);
+        std::printf("  GPU ran: %s, contents right: %s, the file sees them: %s\n  FILE MEMORY WORKS: %s\n", gpu ? "yes" : "NO", kept ? "yes" : "NO", shared ? "yes" : "NO", gpu && kept && filled - before < megabytes(Bytes) / 2 ? "YES" : "no");
+        munmap(memory, Bytes);
+        close(file);
+        for (const auto entry : entries) mach_port_deallocate(mach_task_self(), entry);
+    }
+}
+
 }
 
 int main() {
@@ -166,11 +164,8 @@ int main() {
         std::printf("%s, page size %d\n", NSProcessInfo.processInfo.operatingSystemVersionString.UTF8String, getpagesize());
         id<MTLDevice> device = MTLCreateSystemDefaultDevice();
         std::printf("GPU: %s\n", device != nil ? device.name.UTF8String : "none");
-        check(Way::ReusableElsewhere, "1. reusable, through a second mapping", device);
-        check(Way::FreeElsewhere, "2. free, through a second mapping", device);
-        check(Way::ReusableInPlace, "3. reusable, in place", device);
-        check(Way::FreshMemory, "4. fresh memory", device);
         checkPieces(device);
+        checkFile(device);
     }
     return 0;
 }
