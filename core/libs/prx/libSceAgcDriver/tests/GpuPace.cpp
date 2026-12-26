@@ -1,8 +1,12 @@
 #include "prx/libSceAgcDriver/Graphics/include/GpuPace.hpp"
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <initializer_list>
+#include <span>
+#include <spirv/unified1/spirv.hpp>
 #include <string>
 #include <vector>
 
@@ -101,8 +105,91 @@ void ReportsNameTheRunningBatch() {
     pace.Submitted(7, {{0xabc, 4, 5, 6, false, 1234}}, 2, start);
     pace.Submitted(8, {{0xdef, 0, 0, 0, true, 99}}, 0, start);
     const auto text = pace.Unfinished(start + std::chrono::milliseconds(5000));
-    Expect(text.find("running: batch 7, started 5000 ms ago, 2 draws and 1 dispatches (last 0xabc 4x5x6 in 1 parts, 1234 SPIR-V words)") == 0, "the running batch is described as: " + text);
+    Expect(text.find("running: batch 7, started 5000 ms ago, 2 draws and 1 dispatches (last 0xabc 4x5x6 in 1 parts, 1234 SPIR-V words, variant 0)") == 0, "the running batch is described as: " + text);
     Expect(text.find("then batch 8") != std::string::npos && text.find("0xdef indirect") != std::string::npos, "the waiting batch is missing from: " + text);
+}
+
+void LostDeviceNamesTheBatchThatRanLongest() {
+    GpuPace pace(Slow);
+    const GpuPace::Clock::time_point start{std::chrono::hours(1)};
+    const auto at = [&](int milliseconds) { return start + std::chrono::milliseconds(milliseconds); };
+    std::uint64_t serial = 0;
+    for (int batch = 0; batch < 6; ++batch) {
+        pace.Submitted(++serial, {{0x100u + serial, 1, 1, 1}}, 0, at(batch));
+        pace.Completed(serial, at(batch + 1));
+    }
+    GpuWork spinning{0xabc, 0, 0, 0, true, 77};
+    spinning.arguments = 0x4000;
+    spinning.variant = 0x1234;
+    pace.Submitted(++serial, {{0xdef, 8, 8, 1}, spinning, {0xdef, 9, 9, 1}}, 5, at(10), {{0x11, 0x22, 300, 1, 0, 4}, {0x33, 0x44, 0, 0, 0x8000, 1}});
+    pace.Submitted(++serial, {{0x999, 1, 1, 1}}, 0, at(20));
+    pace.Completed(serial, at(2010));
+    const auto text = pace.Finished(at(2015), [](std::uint64_t address, std::span<std::uint32_t> words) {
+        std::fill(words.begin(), words.end(), static_cast<std::uint32_t>(address / 0x1000));
+        return true;
+    });
+    Expect(text.find("[slow-gpu] finished 5 ms ago after 2000 ms: batch 7, 5 draws (last 4x vertex 11 pixel 22 300x1; 1x vertex 33 pixel 44 indirect with arguments 8 8 8 8 8) and 3 dispatches (last 0xdef 8x8x1") == 0, "the lost batch is described as: " + text);
+    Expect(text.find("0xabc indirect, 77 SPIR-V words, variant 1234 with arguments 4 4 4; 0xdef 9x9x1") != std::string::npos, "the dispatches of the lost batch are missing from: " + text);
+    Expect(text.find("; batch 8, 0 draws") != std::string::npos, "the batch after the lost one is missing from: " + text);
+    Expect(static_cast<std::size_t>(std::count(text.begin(), text.end(), '\n')) == GpuPace::KeptGroups, "the history has the wrong length: " + text);
+    const auto suspects = pace.Suspects();
+    Expect(suspects.size() == 2 && suspects[0].program == 0xdef && suspects[1].program == 0xabc, "the code of the wrong programs is reported");
+    int reported = 0;
+    pace.ReportLost(at(2015), {}, [&](const GpuWork&) {
+        ++reported;
+        pace.ReportLost(at(2015));
+    });
+    pace.ReportLost(at(2016), {}, [&](const GpuWork&) { ++reported; });
+    Expect(reported == 2, "the code was reported " + std::to_string(reported) + " times");
+}
+
+void ProgramsRunOnceOnTheirOwn() {
+    Gpu gpu(Slow);
+    Expect(gpu.pace.Untried(1), "a program that never ran counts as tried");
+    gpu.Run({1, 2}, 100);
+    Expect(gpu.pace.Untried(1) && gpu.pace.Untried(2), "a batch that was not fast proved its programs");
+    gpu.Run({1}, 100);
+    gpu.Run({2, 3}, 10);
+    Expect(!gpu.pace.Untried(1) && !gpu.pace.Untried(2) && !gpu.pace.Untried(3), "programs that ran are still untried");
+}
+
+std::vector<std::uint32_t> module(std::initializer_list<std::vector<std::uint32_t>> instructions) {
+    std::vector<std::uint32_t> words{spv::MagicNumber, 0x10300u, 0u, 100u, 0u};
+    for (const auto& instruction : instructions) {
+        words.push_back(static_cast<std::uint32_t>(instruction.size() << 16u) | instruction[0]);
+        words.insert(words.end(), instruction.begin() + 1, instruction.end());
+    }
+    return words;
+}
+
+void AtomicsInLoopsAreFound() {
+    const std::vector<std::uint32_t> header{spv::OpLabel, 10}, loop{spv::OpLoopMerge, 20, 30, 0}, merge{spv::OpLabel, 20}, end{spv::OpFunctionEnd}, atomic{spv::OpAtomicIAdd, 1, 2, 3, 4, 5, 6};
+    Expect(WaitsForOtherInvocations(module({header, loop, atomic, merge, end})), "an atomic in a loop was not found");
+    Expect(!WaitsForOtherInvocations(module({header, atomic, loop, merge, atomic, end})), "an atomic outside of the loop counts");
+    Expect(!WaitsForOtherInvocations(module({header, loop, end, header, atomic, end})), "a loop of another function counts");
+    Expect(!WaitsForOtherInvocations({}), "an empty module waits");
+    const std::vector<std::uint32_t> inner{spv::OpLoopMerge, 21, 31, 0}, innerMerge{spv::OpLabel, 21};
+    Expect(WaitsForOtherInvocations(module({header, loop, inner, innerMerge, atomic, merge, end})), "an atomic after an inner loop was not found");
+}
+
+void WaitingProgramStartsInParts() {
+    Gpu gpu(Slow);
+    const auto work = [](std::uint32_t x, std::uint32_t y, bool waits, std::uint32_t parts = 1) {
+        GpuWork described{1, x, y, 1, false, 100, parts};
+        described.waits = waits;
+        return described;
+    };
+    Expect(gpu.pace.Parts(work(576, 1, true)) == 8, "a program with waiting groups starts whole");
+    Expect(gpu.pace.Parts(work(576, 1, false)) == 1 && gpu.pace.Parts(work(32, 1, true)) == 1 && gpu.pace.Parts(work(120, 68, true)) == 1, "a dispatch that does not wait on a queue starts in parts");
+    std::vector<std::uint32_t> tried;
+    for (int frame = 0; frame < 5; ++frame) {
+        const auto parts = gpu.pace.Parts(work(576, 1, true));
+        tried.push_back(parts);
+        gpu.pace.Submitted(++gpu.serial, {work(576, 1, true, parts)}, 0, gpu.now);
+        gpu.now += std::chrono::milliseconds(parts == 16 ? 20 : 90);
+        gpu.pace.Completed(gpu.serial, gpu.now);
+    }
+    Expect(tried == std::vector<std::uint32_t>{8, 32, 16, 4, 16}, "the parts of a slow waiting program were not timed without the whole dispatch");
 }
 
 void CodeIsReportedOnce() {
@@ -263,6 +350,10 @@ int main() {
     WaitingBehindAnotherBatchIsNotCounted();
     BatchesThatFinishTogetherAreOne();
     ReportsNameTheRunningBatch();
+    LostDeviceNamesTheBatchThatRanLongest();
+    ProgramsRunOnceOnTheirOwn();
+    AtomicsInLoopsAreFound();
+    WaitingProgramStartsInParts();
     CodeIsReportedOnce();
     PartsCoverTheDispatchOnce();
     SlowDispatchKeepsItsFastestParts();

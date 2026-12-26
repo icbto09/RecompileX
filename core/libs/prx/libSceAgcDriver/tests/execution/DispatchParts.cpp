@@ -32,29 +32,39 @@ constexpr int MostDispatches = 200;
 
 alignas(256) constexpr std::array<std::uint32_t, 10> CountCode{0x930bb009u, 0x800b080bu, 0x8f0c880bu, 0x34020082u, 0x4a02020cu, 0x800b810bu, 0x7e04020bu, 0xe0c81000u, 0x80010201u, 0xbf810000u};
 
+alignas(256) constexpr std::array<std::uint32_t, 8> LoopCode{0xb00b0003u, 0x7e040281u, 0xe0c84000u, 0x80010200u, 0x808b810bu, 0xbf07800bu, 0xbf85fffbu, 0xbf810000u};
+
 std::uint64_t Program() {
     return reinterpret_cast<std::uintptr_t>(CountCode.data());
 }
 
-void Run(AgcDriver::VulkanDevice& device, const std::uint32_t* counters, std::uint32_t x, std::uint32_t y) {
+ShaderRecompiler::RecompileResult Translate(const AgcDriver::VulkanDevice& device, const std::uint32_t* counters, std::span<const std::uint32_t> code) {
     const auto address = reinterpret_cast<std::uintptr_t>(counters);
     std::vector<std::uint32_t> userData(8, 0u);
     userData[4] = static_cast<std::uint32_t>(address);
     userData[5] = static_cast<std::uint32_t>((address >> 32u) & 0xffffu);
     userData[6] = Groups * Threads * 4u;
     userData[7] = 0x31016facu;
-    const std::span<const std::uint32_t> code(CountCode);
-    const std::array<ShaderRecompiler::MemoryRegion, 1> memory{{{Program(), std::as_bytes(code)}}};
+    const std::array<ShaderRecompiler::MemoryRegion, 1> memory{{{reinterpret_cast<std::uintptr_t>(code.data()), std::as_bytes(code)}}};
     const ShaderRecompiler::ShaderComputeStageInfo compute{{Threads, 1, 1}, 0, {true, true, true}, false, 1};
     ShaderRecompiler::RecompileRequest request{
-        {ShaderStage::Compute, Program(), code, 0, {}},
+        {ShaderStage::Compute, reinterpret_cast<std::uintptr_t>(code.data()), code, 0, {}},
         {64, 0, userData, compute, std::nullopt, std::nullopt, memory},
         device.Target(),
         {0, 0, 0, 128}
     };
     request.useCache = false;
-    static const auto result = ShaderRecompiler::Recompile(request);
+    return ShaderRecompiler::Recompile(request);
+}
+
+void Run(AgcDriver::VulkanDevice& device, const std::uint32_t* counters, std::uint32_t x, std::uint32_t y) {
+    static const auto result = Translate(device, counters, CountCode);
     device.Dispatch(result, x, y, 1, {}, Program());
+}
+
+void RequireWaitingFound(const AgcDriver::VulkanDevice& device, const std::uint32_t* counters) {
+    Require(AgcDriver::Graphics::WaitsForOtherInvocations(Translate(device, counters, LoopCode).spirv.Words()), "dispatch parts: a translated loop over an atomic was not found");
+    Require(!AgcDriver::Graphics::WaitsForOtherInvocations(Translate(device, counters, CountCode).spirv.Words()), "dispatch parts: a translated atomic outside of a loop counts as a loop");
 }
 
 void RequireCounts(const std::uint32_t* counters, std::uint32_t x, std::uint32_t y, std::uint32_t runs, const std::string& what) {
@@ -106,6 +116,7 @@ int main() {
         bool failed = false;
         std::size_t tried = 0;
         try {
+            RequireWaitingFound(*device, counters);
             tried = RunWithEveryPartCount(*device, counters).size();
             RunTogether(*device, counters);
         } catch (const std::exception& error) {

@@ -100,18 +100,17 @@ reset or discard unique commits or edits to recover repository access.
 
 ## Current tasks — PRAGMATA runtime (P0); Preview 4 suspended
 
-- **P0 — Player build that runs slow GPU work in parts on the Mac.** With the user's approval, run
+- **P0 — Player build that names the work of a GPU hang on the Mac.** With the user's approval, run
   `bash "$HOME/recompilex-build.sh" player` and install the IPA together with tweak version 23.
-- **P0 — PRAGMATA: read the next log.** Compare with the runs of player `bbb1f9b2` (about 250 seconds,
-  GPU hang) and `a1710b3c` (310 seconds, "Insufficient Memory" from the GPU). `time by parts` lines tell
-  whether the program with 576 groups (1.2 seconds per frame) is faster in parts, which would confirm
-  that its idle waves slow it down. After a lost device, `the GPU stopped` names the running batch.
-  Watch for missing or black parts and for stutter. `APS5_NO_SLOW_DISPATCH_PARTS=1` turns the parts
-  off, `APS5_SLOW_BATCH_MS=0` the separation too, `APS5_DIRECT_MEMORY_FOLDER=` (empty) the file and
-  `APS5_UNUSED_MEMORY_FROM_MIB=0` the empty memory.
-- **P0 — PRAGMATA: two more slow compute programs while the level loads.** Each has 6 to 8 dispatches of
-  90 to 230 ms per frame. The next log names them with their code. If they are indirect, they are not
-  run in parts yet.
+- **P0 — PRAGMATA: find the GPU hang while the level loads.** If the run ends with a hang again, the
+  `[slow-gpu] finished` lines after `the GPU stopped` name the work. Look at the group with the longest
+  time, its first batch and the arguments of its indirect work. Compare with the runs of player
+  `20b610d3` (135 seconds) and `bbb1f9b2` (about 250 seconds). Watch for missing or black parts and for
+  stutter. `APS5_NO_SLOW_DISPATCH_PARTS=1` turns the parts off, `APS5_SLOW_BATCH_MS=0` the separation
+  too, `APS5_DIRECT_MEMORY_FOLDER=` (empty) the file and `APS5_UNUSED_MEMORY_FROM_MIB=0` the empty
+  memory.
+- **PRAGMATA: the costliest compute programs.** Before the level load one dispatch takes 16 ms per frame.
+  Read its code from the next log.
 - **PRAGMATA: texture memory in the imports.** Sampled textures exist twice, as images and as wired
   title memory, about 1 GB. Shaders that read through addresses need every import, and they report an
   address outside the mapped ranges (`BdaAbi::FaultReason::Unmapped`). Memory that only holds sampled

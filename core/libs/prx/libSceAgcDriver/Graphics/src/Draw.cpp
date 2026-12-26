@@ -79,6 +79,18 @@ bool DrawFaultTokens() {
     return enabled;
 }
 
+GpuDraw describeDraw(std::span<const CompiledShader> shaders, const Pm4::DrawParameters& draw, const Pm4::DrawParameters::IndirectDraw* args) {
+    GpuDraw described;
+    described.count = draw.indexCount;
+    described.instances = draw.instanceCount;
+    described.arguments = args != nullptr ? args->arguments : 0;
+    for (const auto& shader : shaders) {
+        if (shader.program == nullptr) continue;
+        (shader.stage == ShaderRecompiler::ShaderStage::Fragment ? described.pixel : described.vertex) = shader.program->variantId;
+    }
+    return described;
+}
+
 void noteDrawFaultToken(const Context& context, Recorder& recorder, VkCommandBuffer commands, std::span<const CompiledShader> shaders, const Pm4::DrawParameters& draw, std::uint32_t stage, const Pm4::DrawParameters::IndirectDraw* args) {
     try {
         if (!DrawFaultTokens()) return;
@@ -3873,7 +3885,7 @@ void recordDraw(const Context& context, const State& state, const Pm4::DrawParam
     // The draw's [gputime] class range: from its first barrier to the pass's trailing barrier (a
     // continued draw lies inside its pass's range).
     const auto drawTiming = !continued ? recorder->BeginGpuTiming(CommandClass::Draw) : Recorder::NoTiming;
-    recorder->NoteDraw();
+    recorder->NoteDraw(describeDraw(shaders, draw, args));
     if (!continued && Recorder::BarrierValidate()) {
         auto reads = resources.InPlaceReads();
         reads.insert(reads.end(), inputs.inPlaceReads.begin(), inputs.inPlaceReads.end());
@@ -5566,7 +5578,7 @@ void recordDrawWork(const Context& context, const State& state, const Pm4::DrawP
     APS5_LOG_CHARS_OUT_DEBUG("CommandBatch created");
     // The draw's [gputime] class range: from its first barrier to the download barrier.
     const auto drawTiming = recorded ? recorder->BeginGpuTiming(CommandClass::Draw) : Recorder::NoTiming;
-    if (recorded) recorder->NoteDraw();
+    if (recorded) recorder->NoteDraw(describeDraw(shaders, draw, args));
     if (recorded && Recorder::BarrierValidate()) {
         auto reads = resources->InPlaceReads();
         reads.insert(reads.end(), inputs.inPlaceReads.begin(), inputs.inPlaceReads.end());

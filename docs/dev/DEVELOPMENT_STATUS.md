@@ -191,6 +191,30 @@ and samples the game without pause. Its signature check is tested against a sign
 a changed and an unsigned library. Its phone-only code ran on Linux against
 stand-ins for the Apple functions, and has not run on a phone.
 
+**The slow program is solved, a hang remains (December 26, 2026, 01:40, user log of player
+`20b610d3`).** The run took about 135 seconds and reached the level load faster than before. It ended
+with a GPU hang. The process used 4.6 GB, and the phone had about 1 GB left.
+
+- *Parts work.* The culling program with 576 groups went from 1,000 ms to 2 ms per frame. Two programs
+  with the same work list went from 300 ms to 2 ms and from 73 ms to 1 ms. That confirms the hypothesis
+  about spinning waves.
+- *Finding.* The hang came about 15 seconds later, as new shaders of the level came into use. The log
+  does not name the batch: Metal signals a failed command buffer as finished, so the driver had already
+  dropped its record when it noticed the loss.
+- *Change.* The driver keeps the last four finished groups of batches. After a loss it prints them with
+  their time, dispatches, draws and indirect arguments. With `APS5_PROFILE_DRAW` it also prints the
+  guest code of up to four programs from the longest one.
+- *Change.* A compute program runs its first time in a batch of its own. If it hangs there, the log
+  names it alone. A dispatch of 64 groups or more in one row, whose shader has an atomic in a loop,
+  starts in 8 parts and is never run whole. So other programs with such a work list do not take a second
+  the first time.
+- *Next step for speed.* Before the level load the GPU takes about 51 ms per frame. One dispatch takes 16
+  ms of it and two others 5 and 4 ms. `APS5_PROFILE_DRAW` now also prints the code of up to six programs
+  that take 2 ms or more per frame.
+- *Evidence.* `agc_gpu_pace_tests` and `agc_driver_dispatch_parts_tests` cover the rules, also with
+  shaders that the recompiler translated. The driver tests give the same results as before, also with the
+  limit at 1 ms. It has not run on a phone. The stored shaders and the compiled game stay valid.
+
 **One slow program, named (December 25, 2026, 22:33, user log of player `bbb1f9b2`).** The run took
 about 250 seconds and ended with a GPU hang again. The process used 4.2 to 4.5 GB, and the phone had
 about 1 GB left.

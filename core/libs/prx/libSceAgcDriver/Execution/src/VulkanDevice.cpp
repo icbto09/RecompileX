@@ -574,6 +574,7 @@ struct ComputePipelineObjects {
     VkPipeline pipeline = VK_NULL_HANDLE;
     VkDescriptorSetLayout resourcesLayout = VK_NULL_HANDLE;
     bool storePages = false;
+    bool waits = false;
     std::mutex splitMutex;
     std::map<std::array<std::uint32_t, 4>, VkPipeline> splitPipelines;
     ~ComputePipelineObjects() {
@@ -7162,7 +7163,7 @@ void VulkanDevice::recordDispatch(RecordedDispatch& record) {
     if (reportingDispatch) recorder.NoteGuestWork(commands);
     const auto pacedProgram = record.programAddress != 0 ? record.programAddress : record.shader->program->variantId;
     const bool divisible = !split && argumentImport == nullptr && record.shader->program->groupMultiplier == 1u && record.shader->program->workgroupMemoryDwords == 0u && record.shader->program->scratchPoolSlotDwords == 0u && record.x <= groupLimit[0] && record.y <= groupLimit[1] && record.z <= groupLimit[2];
-    Graphics::GpuWork work{pacedProgram, record.x, record.y, record.z, argumentImport != nullptr, record.shader->program->spirv.size(), 1u, divisible};
+    Graphics::GpuWork work{pacedProgram, record.x, record.y, record.z, argumentImport != nullptr, record.shader->program->spirv.size(), 1u, divisible, record.objects->waits, record.shader->program->variantId, argumentImport != nullptr ? record.arguments : 0u};
     const auto dispatchParts = work.parts = recorder.DispatchParts(work);
     recorder.NoteDispatch(work);
     const auto gpuTiming = recorder.BeginGpuTiming(record.programAddress != 0 ? record.programAddress : record.shader->program->variantId);
@@ -7408,6 +7409,7 @@ std::shared_ptr<ComputePipelineObjects> VulkanDevice::createComputePipeline(cons
     objects->module = Graphics::CreateShaderModule(state->DeviceFunction<PFN_vkCreateShaderModule>("vkCreateShaderModule"), state->device, state->graphicsPipelineLibrary, shader.spirv.data(), shader.spirv.size() * sizeof(std::uint32_t), "vkCreateShaderModule");
     objects->resourcesLayout = setLayout;
     const auto words = shader.spirv.Words();
+    objects->waits = Graphics::GpuPace::SlowBatch().count() > 0 && Graphics::WaitsForOtherInvocations(words);
     for (std::size_t cursor = 5; cursor < words.size() && (words[cursor] >> 16u) != 0u && (words[cursor] & 0xffffu) != spv::OpFunction; cursor += words[cursor] >> 16u) {
         if ((words[cursor] & 0xffffu) == spv::OpDecorate && (words[cursor] >> 16u) == 4u && cursor + 3u < words.size() && words[cursor + 2u] == spv::DecorationSpecId && words[cursor + 3u] == ShaderRecompiler::PipelineSpecialization::StorePages) objects->storePages = true;
     }

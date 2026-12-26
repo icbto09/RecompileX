@@ -8,8 +8,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <map>
+#include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -26,7 +29,21 @@ struct GpuWork {
     std::size_t words = 0;
     std::uint32_t parts = 1;
     bool divisible = true;
+    bool waits = false;
+    std::uint64_t variant = 0;
+    std::uint64_t arguments = 0;
 };
+
+struct GpuDraw {
+    std::uint64_t vertex = 0;
+    std::uint64_t pixel = 0;
+    std::uint32_t count = 0;
+    std::uint32_t instances = 0;
+    std::uint64_t arguments = 0;
+    std::uint32_t repeats = 1;
+};
+
+bool WaitsForOtherInvocations(std::span<const std::uint32_t> spirv);
 
 struct DispatchPart {
     std::array<std::uint32_t, 3> base{};
@@ -43,6 +60,8 @@ public:
     static constexpr std::uint32_t MeasuredShare = 4;
     static constexpr std::size_t ReportedPrograms = 5;
     static constexpr std::uint32_t MostRepeats = 3;
+    static constexpr std::uint32_t WaitingGroups = 64;
+    static constexpr std::size_t KeptGroups = 4;
     static constexpr std::array<std::uint32_t, 5> PartCounts{1, 8, 32, 16, 4};
 
     explicit GpuPace(std::chrono::milliseconds slowBatch) : slowBatch(slowBatch) {}
@@ -50,13 +69,18 @@ public:
     static std::chrono::milliseconds SlowBatch();
     static void OverrideSlowBatchForTest(std::optional<std::chrono::milliseconds> slowBatch);
 
-    void Submitted(std::uint64_t serial, std::vector<GpuWork> work, std::uint32_t draws, Clock::time_point at);
+    using ReadArguments = std::function<bool(std::uint64_t, std::span<std::uint32_t>)>;
+
+    void Submitted(std::uint64_t serial, std::vector<GpuWork> work, std::uint32_t draws, Clock::time_point at, std::vector<GpuDraw> drawn = {});
     void Completed(std::uint64_t serial, Clock::time_point at);
     bool Alone(const GpuWork& work) const;
+    bool Untried(std::uint64_t program) const;
     std::uint32_t Parts(const GpuWork& work) const;
     bool TakeReport(std::uint64_t program);
     std::string Unfinished(Clock::time_point now) const;
-    void ReportLost(Clock::time_point now);
+    std::string Finished(Clock::time_point now, const ReadArguments& read = {}) const;
+    std::vector<GpuWork> Suspects() const;
+    void ReportLost(Clock::time_point now, const ReadArguments& read = {}, const std::function<void(const GpuWork&)>& reportCode = {});
 
 private:
     struct Entry {
@@ -64,6 +88,12 @@ private:
         std::vector<GpuWork> work;
         std::uint32_t draws;
         Clock::time_point submittedAt;
+        std::vector<GpuDraw> drawn;
+    };
+    struct Group {
+        std::vector<Entry> batches;
+        Clock::duration duration{};
+        Clock::time_point at{};
     };
     struct Program {
         std::uint32_t fast = 0;
@@ -88,11 +118,14 @@ private:
     const std::chrono::milliseconds slowBatch;
     mutable AgcDriver::Mutex mutex;
     std::deque<Entry> entries;
+    std::deque<Group> finished;
+    std::unordered_set<std::uint64_t> tried;
     std::unordered_map<std::uint64_t, Program> programs;
     std::unordered_set<std::uint64_t> reports;
     std::map<std::array<std::uint64_t, 4>, Tuning> tunings;
     std::atomic<std::size_t> alone{0};
-    std::atomic<bool> lost{false};
+    std::recursive_timed_mutex lostMutex;
+    bool lost = false;
     Clock::time_point completedAt{};
 };
 

@@ -2,7 +2,9 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <iterator>
 #include <mutex>
+#include <spirv/unified1/spirv.hpp>
 #include <utility>
 
 namespace AgcDriver::Graphics {
@@ -11,12 +13,40 @@ namespace {
 
 constexpr std::int64_t NoOverride = -1;
 constexpr double NotTried = 1e12;
+constexpr std::size_t MostListed = 12;
 std::atomic<std::int64_t> slowBatchForTest{NoOverride};
 
-std::string describe(const GpuWork& work) {
-    char text[160];
-    if (work.indirect) std::snprintf(text, sizeof(text), "0x%llx indirect, %zu SPIR-V words", static_cast<unsigned long long>(work.program), work.words);
-    else std::snprintf(text, sizeof(text), "0x%llx %ux%ux%u in %u parts, %zu SPIR-V words", static_cast<unsigned long long>(work.program), work.x, work.y, work.z, work.parts, work.words);
+std::string argumentText(std::uint64_t address, std::size_t count, const GpuPace::ReadArguments& read) {
+    std::array<std::uint32_t, 5> values{};
+    const auto words = std::span(values).first(std::min(count, values.size()));
+    if (!read || address == 0 || !read(address, words)) return {};
+    std::string text = " with arguments";
+    for (const auto value : words) text += " " + std::to_string(value);
+    return text;
+}
+
+std::string describe(const GpuWork& work, const GpuPace::ReadArguments& read = {}) {
+    char text[200];
+    const auto program = static_cast<unsigned long long>(work.program);
+    const auto variant = static_cast<unsigned long long>(work.variant);
+    if (work.indirect) std::snprintf(text, sizeof(text), "0x%llx indirect, %zu SPIR-V words, variant %llx", program, work.words, variant);
+    else std::snprintf(text, sizeof(text), "0x%llx %ux%ux%u in %u parts, %zu SPIR-V words, variant %llx", program, work.x, work.y, work.z, work.parts, work.words, variant);
+    return text + (work.indirect ? argumentText(work.arguments, 3, read) : std::string());
+}
+
+std::string describe(const GpuDraw& draw, const GpuPace::ReadArguments& read) {
+    char text[200];
+    std::snprintf(text, sizeof(text), "%ux vertex %llx pixel %llx", draw.repeats, static_cast<unsigned long long>(draw.vertex), static_cast<unsigned long long>(draw.pixel));
+    if (draw.arguments != 0) return std::string(text) + " indirect" + argumentText(draw.arguments, 5, read);
+    return std::string(text) + " " + std::to_string(draw.count) + "x" + std::to_string(draw.instances);
+}
+
+template <typename Item>
+std::string lastOf(const std::vector<Item>& items, std::size_t most, const GpuPace::ReadArguments& read) {
+    std::string text;
+    const auto first = items.size() > most ? items.size() - most : 0;
+    for (auto at = first; at < items.size(); ++at) text += (at == first ? " (last " : "; ") + describe(items[at], read);
+    if (!items.empty()) text += ")";
     return text;
 }
 
@@ -25,10 +55,30 @@ bool tuningEnabled() {
     return enabled;
 }
 
+bool startsInParts(const GpuWork& work) {
+    return tuningEnabled() && work.waits && work.y == 1 && work.z == 1 && work.x >= GpuPace::WaitingGroups;
+}
+
 double milliseconds(GpuPace::Clock::duration duration) {
     return std::chrono::duration<double, std::milli>(duration).count();
 }
 
+}
+
+bool WaitsForOtherInvocations(std::span<const std::uint32_t> spirv) {
+    constexpr std::size_t HeaderWords = 5;
+    std::vector<std::uint32_t> merges;
+    for (std::size_t cursor = HeaderWords; cursor < spirv.size() && (spirv[cursor] >> 16u) != 0u; cursor += spirv[cursor] >> 16u) {
+        const auto opcode = spirv[cursor] & 0xffffu;
+        const auto length = spirv[cursor] >> 16u;
+        if (cursor + length > spirv.size()) break;
+        if (opcode == spv::OpLoopMerge && length > 1u) merges.push_back(spirv[cursor + 1u]);
+        else if (opcode == spv::OpLabel && length > 1u) {
+            if (const auto merged = std::find(merges.begin(), merges.end(), spirv[cursor + 1u]); merged != merges.end()) merges.erase(merged, merges.end());
+        } else if (opcode == spv::OpFunctionEnd) merges.clear();
+        else if (!merges.empty() && opcode >= spv::OpAtomicLoad && opcode <= spv::OpAtomicXor) return true;
+    }
+    return false;
 }
 
 std::vector<DispatchPart> SplitDispatch(std::uint32_t x, std::uint32_t y, std::uint32_t z, std::uint32_t parts) {
@@ -68,9 +118,9 @@ void GpuPace::OverrideSlowBatchForTest(std::optional<std::chrono::milliseconds> 
     slowBatchForTest.store(slowBatch ? slowBatch->count() : NoOverride, std::memory_order_relaxed);
 }
 
-void GpuPace::Submitted(std::uint64_t serial, std::vector<GpuWork> work, std::uint32_t draws, Clock::time_point at) {
+void GpuPace::Submitted(std::uint64_t serial, std::vector<GpuWork> work, std::uint32_t draws, Clock::time_point at, std::vector<GpuDraw> drawn) {
     std::lock_guard lock(mutex);
-    entries.push_back({serial, std::move(work), draws, at});
+    entries.push_back({serial, std::move(work), draws, at, std::move(drawn)});
 }
 
 void GpuPace::Completed(std::uint64_t serial, Clock::time_point at) {
@@ -79,13 +129,15 @@ void GpuPace::Completed(std::uint64_t serial, Clock::time_point at) {
     if (end == entries.begin()) return;
     const auto started = std::max(entries.front().submittedAt, completedAt);
     completedAt = at;
-    if (at > started) settle(entries.begin(), end, at - started, at);
+    const auto duration = at > started ? at - started : Clock::duration{};
+    if (at > started) settle(entries.begin(), end, duration, at);
+    if (finished.size() == KeptGroups) finished.pop_front();
+    finished.push_back({{std::make_move_iterator(entries.begin()), std::make_move_iterator(entries.begin() + (end - entries.cbegin()))}, duration, at});
     entries.erase(entries.begin(), end);
 }
 
 void GpuPace::settle(std::deque<Entry>::const_iterator begin, std::deque<Entry>::const_iterator end, Clock::duration duration, Clock::time_point at) {
     const bool slow = duration >= slowBatch;
-    if (!slow && programs.empty() && tunings.empty()) return;
     const bool fast = duration < slowBatch / FastShare;
     std::unordered_map<std::uint64_t, std::pair<const GpuWork*, std::uint32_t>> ran;
     std::uint32_t draws = 0;
@@ -98,10 +150,12 @@ void GpuPace::settle(std::deque<Entry>::const_iterator begin, std::deque<Entry>:
         }
     }
     const bool single = ran.size() == 1 && draws == 0;
+    if (single || duration < slowBatch / MeasuredShare) {
+        for (const auto& [address, seen] : ran) tried.insert(address);
+    }
     if (single && ran.begin()->second.second == 1) tune(*ran.begin()->second.first, duration);
     for (const auto& [address, seen] : ran) {
-        const bool known = programs.contains(address);
-        if (slow || (single && known && duration >= slowBatch / MeasuredShare)) {
+        if (slow || (single && duration >= slowBatch / MeasuredShare)) {
             auto& program = programs[address];
             program.fast = 0;
             if (!single) continue;
@@ -121,8 +175,15 @@ void GpuPace::tune(const GpuWork& work, Clock::duration duration) {
     if (work.indirect || !work.divisible || !tuningEnabled()) return;
     auto found = tunings.find(tuningKey(work));
     if (found == tunings.end()) {
-        if (work.parts != 1 || duration < slowBatch / MeasuredShare || std::max({work.x, work.y, work.z}) < PartCounts[1] || (duration < slowBatch && !programs.contains(work.program))) return;
-        tunings[tuningKey(work)].milliseconds[0] = milliseconds(duration);
+        if (duration < slowBatch / MeasuredShare || std::max({work.x, work.y, work.z}) < PartCounts[1]) return;
+        if (work.parts == 1) {
+            tunings[tuningKey(work)].milliseconds[0] = milliseconds(duration);
+        } else if (work.parts == PartCounts[1]) {
+            auto& tuning = tunings[tuningKey(work)];
+            tuning.milliseconds[0] = NotTried;
+            tuning.milliseconds[1] = milliseconds(duration);
+            tuning.next = 2;
+        }
         return;
     }
     auto& tuning = found->second;
@@ -152,7 +213,7 @@ void GpuPace::tune(const GpuWork& work, Clock::duration duration) {
     std::string times;
     for (std::size_t index = 0; index < PartCounts.size(); ++index) {
         char text[48];
-        if (tuning.milliseconds[index] >= NotTried) std::snprintf(text, sizeof(text), "%u: not tried again", PartCounts[index]);
+        if (tuning.milliseconds[index] >= NotTried) std::snprintf(text, sizeof(text), "%u: not tried", PartCounts[index]);
         else std::snprintf(text, sizeof(text), "%s%u: %.0f ms", index == 0 ? "" : ", ", PartCounts[index], tuning.milliseconds[index]);
         times += text;
     }
@@ -168,11 +229,16 @@ bool GpuPace::Alone(const GpuWork& work) const {
     return tuning != tunings.end() && !tuning->second.Done();
 }
 
+bool GpuPace::Untried(std::uint64_t program) const {
+    std::lock_guard lock(mutex);
+    return !tried.contains(program);
+}
+
 std::uint32_t GpuPace::Parts(const GpuWork& work) const {
-    if (work.indirect || !work.divisible || alone.load(std::memory_order_acquire) == 0) return 1;
+    if (work.indirect || !work.divisible || (!work.waits && alone.load(std::memory_order_acquire) == 0)) return 1;
     std::lock_guard lock(mutex);
     const auto tuning = tunings.find(tuningKey(work));
-    if (tuning == tunings.end()) return 1;
+    if (tuning == tunings.end()) return startsInParts(work) ? PartCounts[1] : 1;
     return PartCounts[tuning->second.Current()];
 }
 
@@ -186,27 +252,58 @@ bool GpuPace::TakeReport(std::uint64_t program) {
 
 std::string GpuPace::Unfinished(Clock::time_point now) const {
     constexpr std::size_t MostBatches = 4;
-    constexpr std::size_t MostWork = 12;
     std::lock_guard lock(mutex);
     std::string text;
     for (std::size_t index = 0; index < std::min(entries.size(), MostBatches); ++index) {
         const auto& entry = entries[index];
         const auto started = index == 0 ? std::max(entry.submittedAt, completedAt) : entry.submittedAt;
         char line[200];
-        std::snprintf(line, sizeof(line), "%s batch %llu, %s %.0f ms ago, %u draws and %zu dispatches", index == 0 ? "running:" : "; then", static_cast<unsigned long long>(entry.serial), index == 0 ? "started" : "submitted", milliseconds(now - started), entry.draws, entry.work.size());
-        text += line;
-        const auto first = entry.work.size() > MostWork ? entry.work.size() - MostWork : 0;
-        for (auto at = first; at < entry.work.size(); ++at) text += (at == first ? " (last " : "; ") + describe(entry.work[at]);
-        if (!entry.work.empty()) text += ")";
+        std::snprintf(line, sizeof(line), "%s batch %llu, %s %.0f ms ago, %u draws", index == 0 ? "running:" : "; then", static_cast<unsigned long long>(entry.serial), index == 0 ? "started" : "submitted", milliseconds(now - started), entry.draws);
+        text += line + lastOf(entry.drawn, MostListed, {}) + " and " + std::to_string(entry.work.size()) + " dispatches" + lastOf(entry.work, MostListed, {});
     }
     if (entries.size() > MostBatches) text += "; " + std::to_string(entries.size() - MostBatches) + " more batches";
     return text;
 }
 
-void GpuPace::ReportLost(Clock::time_point now) {
-    if (lost.exchange(true, std::memory_order_acq_rel)) return;
+std::string GpuPace::Finished(Clock::time_point now, const ReadArguments& read) const {
+    constexpr std::size_t MostBatches = 3;
+    std::lock_guard lock(mutex);
+    std::string text;
+    for (auto group = finished.rbegin(); group != finished.rend(); ++group) {
+        char line[200];
+        std::snprintf(line, sizeof(line), "[slow-gpu] finished %.0f ms ago after %.0f ms:", milliseconds(now - group->at), milliseconds(group->duration));
+        text += line;
+        for (std::size_t index = 0; index < std::min(group->batches.size(), MostBatches); ++index) {
+            const auto& batch = group->batches[index];
+            text += std::string(index == 0 ? " batch " : "; batch ") + std::to_string(batch.serial) + ", " + std::to_string(batch.draws) + " draws" + lastOf(batch.drawn, MostListed, read) + " and " + std::to_string(batch.work.size()) + " dispatches" + lastOf(batch.work, MostListed, read);
+        }
+        if (group->batches.size() > MostBatches) text += "; " + std::to_string(group->batches.size() - MostBatches) + " more batches";
+        text += "\n";
+    }
+    return text;
+}
+
+std::vector<GpuWork> GpuPace::Suspects() const {
+    constexpr std::size_t MostSuspects = 4;
+    std::lock_guard lock(mutex);
+    const auto longest = std::max_element(finished.begin(), finished.end(), [](const Group& left, const Group& right) { return left.duration < right.duration; });
+    const Entry* batch = !entries.empty() ? &entries.front() : longest != finished.end() && longest->duration >= slowBatch && !longest->batches.empty() ? &longest->batches.front() : nullptr;
+    std::vector<GpuWork> suspects;
+    if (batch == nullptr) return suspects;
+    for (auto work = batch->work.rbegin(); work != batch->work.rend() && suspects.size() < MostSuspects; ++work) {
+        if (std::none_of(suspects.begin(), suspects.end(), [&](const GpuWork& other) { return other.program == work->program; })) suspects.push_back(*work);
+    }
+    return suspects;
+}
+
+void GpuPace::ReportLost(Clock::time_point now, const ReadArguments& read, const std::function<void(const GpuWork&)>& reportCode) {
+    const std::unique_lock once(lostMutex, std::chrono::seconds(2));
+    if (!once.owns_lock() || std::exchange(lost, true)) return;
     const auto text = Unfinished(now);
-    std::fprintf(stderr, "[slow-gpu] the GPU stopped; %s\n", text.empty() ? "no batch was unfinished" : text.c_str());
+    std::fprintf(stderr, "[slow-gpu] the GPU stopped; %s\n%s", text.empty() ? "no batch was unfinished" : text.c_str(), Finished(now, read).c_str());
+    std::fflush(stderr);
+    if (!reportCode) return;
+    for (const auto& work : Suspects()) reportCode(work);
     std::fflush(stderr);
 }
 

@@ -260,7 +260,7 @@ public:
     void NoteDispatch(const GpuWork& work);
     void SeparateSlowDispatch(const GpuWork& work);
     std::uint32_t DispatchParts(const GpuWork& work) const;
-    void NoteDraw();
+    void NoteDraw(const GpuDraw& draw);
     std::size_t InFlightKeptBytes() const { return inFlightKeptBytes; }
     enum class SnapshotUse : std::uint8_t { Storage, Vertex, Index16, Index32, Index16Restart, Index32Restart, PaddedVertex };
     static constexpr std::size_t DrawSnapshotBudget = std::size_t{1024} << 20u;
@@ -873,6 +873,7 @@ private:
         std::vector<GpuWork> work;
         std::uint32_t draws = 0;
         bool endsAlone = false;
+        std::vector<GpuDraw> drawn;
         std::array<std::shared_ptr<DeviceBuffer>, static_cast<std::size_t>(UploadScratch::Count)> uploadScratch;
         std::vector<std::function<void()>> completions;
         std::vector<Validation> validations;
