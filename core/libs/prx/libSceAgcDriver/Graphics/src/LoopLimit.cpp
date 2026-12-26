@@ -57,7 +57,7 @@ Types typesOf(const std::vector<SpirvInstruction>& instructions, std::uint32_t f
 std::uint32_t LoopLimit() {
     static const std::uint32_t limit = [] {
 #ifdef __APPLE__
-        constexpr unsigned long Default = 65536;
+        constexpr unsigned long Default = 8192;
 #else
         constexpr unsigned long Default = 0;
 #endif

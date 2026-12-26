@@ -191,6 +191,30 @@ and samples the game without pause. Its signature check is tested against a sign
 a changed and an unsigned library. Its phone-only code ran on Linux against
 stand-ins for the Apple functions, and has not run on a phone.
 
+**The sort ran without lane order (December 26, 2026, 10:56, user log of player `dfd67db4`).** The
+run took about 188 seconds. The process used 4.4 to 5.3 GB. The chains ran in order, the small tree over
+1,008 instances hung the GPU again, and the log held the memory of that job for the first time.
+
+- *Finding.* The boxes, the sort keys, the digit counts, the prefix sums and the tickets of all eight
+  passes are right. The sorted rows are not: among equal digits each wave placed its rows in the order in
+  which the GPU ran the shared memory counters, not in lane order. The tree over them is damaged.
+- *Cause.* A compute program can have a second pipeline: a variant that catches stores to title memory
+  that was never used, or one for a later part of a large dispatch. Only the first pipeline got the lane
+  order and the loop limit. The variant was built from the unchanged module. In the
+  last three logs the sort and three other programs of the job ran as such variants.
+- *Change.* One function builds the module for both pipelines. A test follows a chain of links longer
+  than the limit through both. On the old code the second part follows all 2,938 links.
+- *Checked offline.* The sort in the phone's form (32 lanes per subgroup, two lanes per invocation) ran in
+  a simulator that runs the counters in random order. Without the lane order about 200 of 756 rows are
+  wrong after the first pass, with it none after eight.
+- *Change.* The loop limit is 8,192 rounds instead of 65,536. The job runs its rotations eleven times in
+  one command buffer, and with the old limit that still took longer than iOS allows. The memory dump now
+  takes regions up to 1 MiB, because the boxes of the tree were left out.
+- *Not known.* Two of 756 rows were in the result twice and two were missing. One of the missing rows was
+  overwritten in the last pass because of a double from an earlier pass. The wrong order alone does not
+  make doubles in the simulator. The idea of the entry below, that the two groups of the sort ran out of
+  order, is wrong: they ran in order here.
+
 **A chain ran all at once (December 26, 2026, 10:38, user log of player `b158be1f`).** The run took
 about 197 seconds and stopped earlier in the job than the run before. The process used 4.4 to 4.7 GB.
 

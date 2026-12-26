@@ -20,6 +20,14 @@
 #include <string>
 #include <vector>
 
+namespace AgcDriver {
+
+struct VulkanDeviceTestAccess {
+    static void SetWorkGroupCountLimitX(VulkanDevice& device, std::uint32_t limit) { device.setWorkGroupCountLimitX(limit); }
+};
+
+}
+
 namespace {
 
 using AgcDriver::Graphics::FindWaiting;
@@ -34,6 +42,8 @@ constexpr std::uint32_t Limit = 1000;
 constexpr std::size_t BlockBytes = 65536;
 constexpr std::uint32_t CycleBegin = 40;
 constexpr std::uint32_t CycleEnd = 50;
+constexpr std::uint32_t Links = 4096;
+constexpr std::uint32_t ChainBegin = 3u * Limit;
 
 alignas(256) constexpr std::array<std::uint32_t, 17> WalkCode{
     0x7e020300u, 0x7e060280u, 0xdc308000u, 0x02000003u, 0xbf8c3f70u, 0xbe8c047eu, 0x7daa0280u, 0xbf880005u,
@@ -47,16 +57,16 @@ alignas(256) constexpr auto WaitCode = std::to_array<std::uint32_t>({
 });
 
 struct Block {
-    std::array<std::uint32_t, Threads> links;
+    std::array<std::uint32_t, Links> links;
     alignas(256) std::array<std::uint32_t, Threads> counts;
 };
 
 std::vector<std::uint32_t> UserData(const Block& block) {
     const auto links = reinterpret_cast<std::uintptr_t>(block.links.data());
     std::vector<std::uint32_t> words{static_cast<std::uint32_t>(links), static_cast<std::uint32_t>(links >> 32u), 0u, 0u};
-    for (const auto* buffer : {block.counts.data(), block.links.data()}) {
-        const auto address = reinterpret_cast<std::uintptr_t>(buffer);
-        words.insert(words.end(), {static_cast<std::uint32_t>(address), static_cast<std::uint32_t>((address >> 32u) & 0xffffu) | 4u << 16u, Threads, 0x31016facu});
+    for (const std::span<const std::uint32_t> buffer : {std::span<const std::uint32_t>(block.counts), std::span<const std::uint32_t>(block.links)}) {
+        const auto address = reinterpret_cast<std::uintptr_t>(buffer.data());
+        words.insert(words.end(), {static_cast<std::uint32_t>(address), static_cast<std::uint32_t>((address >> 32u) & 0xffffu) | 4u << 16u, static_cast<std::uint32_t>(buffer.size()), 0x31016facu});
     }
     return words;
 }
@@ -113,6 +123,13 @@ void Walk(Block& block) {
     AgcDriver::GuestMemory::FlushGpuWrites(reinterpret_cast<std::uintptr_t>(&block), sizeof(block));
 }
 
+void WalkInParts(AgcDriver::VulkanDevice& device, Block& block) {
+    block.counts.fill(0xdeadbeefu);
+    AgcDriver::VulkanDeviceTestAccess::SetWorkGroupCountLimitX(device, 1);
+    device.Dispatch(Translate(device, block, WalkCode), 2, 1, 1, {}, reinterpret_cast<std::uintptr_t>(WalkCode.data()));
+    device.WaitIdle();
+}
+
 void RequireCounts(const Block& block, bool cycle) {
     for (std::uint32_t thread = 0; thread < Threads; ++thread) {
         const auto count = block.counts[thread];
@@ -128,15 +145,15 @@ int main() {
     try {
         setenv("APS5_LOOP_LIMIT", std::to_string(Limit).c_str(), 1);
         auto* block = static_cast<Block*>(::operator new(BlockBytes, std::align_val_t{BlockBytes}));
-        for (std::uint32_t thread = 0; thread < Threads; ++thread) block->links[thread] = thread == 0u ? 0u : thread - 1u;
+        for (std::uint32_t link = 0; link < Links; ++link) block->links[link] = link % Threads == 0u && link <= Threads ? 0u : link - 1u;
+        auto* mutation = GuestAllocations::GuestAllocationsBegin_nid_postfix();
+        GuestAllocations::GuestAllocationsAdd_nid_postfix(mutation, block, BlockBytes, true, true, true);
+        GuestAllocations::GuestAllocationsEnd_nid_postfix(mutation);
         {
             const auto device = OpenVulkanTestDevice();
             if (!device) return VulkanTestSkipped;
             RequireModules(*device, *block);
         }
-        auto* mutation = GuestAllocations::GuestAllocationsBegin_nid_postfix();
-        GuestAllocations::GuestAllocationsAdd_nid_postfix(mutation, block, BlockBytes, true, true, true);
-        GuestAllocations::GuestAllocationsEnd_nid_postfix(mutation);
         Walk(*block);
         RequireCounts(*block, false);
         Require(!AgcDriver::Graphics::LoopGuardTripped(), "loop limit: links that end reached the limit");
@@ -148,6 +165,13 @@ int main() {
         Walk(*block);
         RequireCounts(*block, false);
         AgcDriverShutdown_nid_postfix();
+        block->links[CycleBegin] = ChainBegin;
+        {
+            const auto device = OpenVulkanTestDevice();
+            Require(device != nullptr, "loop limit: the test device did not open again");
+            WalkInParts(*device, *block);
+        }
+        RequireCounts(*block, true);
         std::puts("loop limit tests passed");
         return 0;
     } catch (const std::exception& error) {

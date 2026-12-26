@@ -78,8 +78,8 @@ public:
     static constexpr std::size_t ListedTrail = 96;
     static constexpr std::size_t DescribedTrail = 40;
     static constexpr std::size_t MostDescribed = 2;
-    static constexpr std::size_t MostRegionBytes = std::size_t{256} << 10u;
-    static constexpr std::size_t MostDescribedBytes = std::size_t{3} << 20u;
+    static constexpr std::size_t MostRegionBytes = std::size_t{1} << 20u;
+    static constexpr std::size_t MostDescribedBytes = std::size_t{4} << 20u;
     static constexpr std::size_t KeptRecent = 40;
     static constexpr std::size_t MostSuspects = 48;
     static constexpr std::array<std::uint32_t, 5> PartCounts{1, 8, 32, 16, 4};

@@ -7411,6 +7411,20 @@ ComputePipelineCapture VulkanDevice::DescribeComputePipeline(const ShaderRecompi
     return computePipelineCapture(shader, layouts.mainKey, layouts.mainFlags, pushConstants ? VK_SHADER_STAGE_COMPUTE_BIT : 0u);
 }
 
+VkShaderModule VulkanDevice::createComputeModule(const ShaderRecompiler::RecompileResult& shader, std::uint64_t programAddress) {
+    static const bool profile = std::getenv("APS5_PROFILE_DRAW") != nullptr;
+    const auto words = shader.spirv.Words();
+    constexpr VkSubgroupFeatureFlags OrderedFeatures = VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_BALLOT_BIT | VK_SUBGROUP_FEATURE_ARITHMETIC_BIT;
+    const bool orders = Graphics::OrdersSharedAtomics() && (state->subgroup.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT) != 0 && (state->subgroup.supportedOperations & OrderedFeatures) == OrderedFeatures;
+    const auto ordered = orders ? Graphics::OrderSharedAtomics(words) : std::nullopt;
+    if (ordered && profile) AgcDriver::ProfilePrint_nid_no_patch("[dispatch] %zu shared memory counters of program 0x%llx count in lane order\n", ordered->atomics, static_cast<unsigned long long>(programAddress));
+    const auto orderedWords = ordered ? std::span<const std::uint32_t>(ordered->words) : words;
+    const auto limited = Graphics::LimitLoops(orderedWords, Graphics::LoopLimit(), shader.spirv.ContentHash().low);
+    if (limited && profile) AgcDriver::ProfilePrint_nid_no_patch("[dispatch] %zu loops of program 0x%llx, %zu SPIR-V words, that follow memory end after %u rounds\n", limited->loops, static_cast<unsigned long long>(programAddress), words.size(), Graphics::LoopLimit());
+    const auto moduleWords = limited ? std::span<const std::uint32_t>(limited->words) : orderedWords;
+    return Graphics::CreateShaderModule(state->DeviceFunction<PFN_vkCreateShaderModule>("vkCreateShaderModule"), state->device, state->graphicsPipelineLibrary, moduleWords.data(), moduleWords.size_bytes(), "vkCreateShaderModule");
+}
+
 // The module, pipeline layout and pipeline of a compute result over `setLayout` (the set layout
 // its bindings describe): what a dispatch or its preparation builds at the first use of a module,
 // and what the journal replay builds on its own threads before that use.
@@ -7424,15 +7438,7 @@ std::shared_ptr<ComputePipelineObjects> VulkanDevice::createComputePipeline(cons
     objects->destroyLayout = state->DeviceFunction<PFN_vkDestroyPipelineLayout>("vkDestroyPipelineLayout");
     objects->destroyPipeline = state->DeviceFunction<PFN_vkDestroyPipeline>("vkDestroyPipeline");
     const auto words = shader.spirv.Words();
-    constexpr VkSubgroupFeatureFlags OrderedFeatures = VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_BALLOT_BIT | VK_SUBGROUP_FEATURE_ARITHMETIC_BIT;
-    const bool orders = Graphics::OrdersSharedAtomics() && (state->subgroup.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT) != 0 && (state->subgroup.supportedOperations & OrderedFeatures) == OrderedFeatures;
-    const auto ordered = orders ? Graphics::OrderSharedAtomics(words) : std::nullopt;
-    if (ordered && profile) AgcDriver::ProfilePrint_nid_no_patch("[dispatch] %zu shared memory counters of program 0x%llx count in lane order\n", ordered->atomics, static_cast<unsigned long long>(programAddress));
-    const auto orderedWords = ordered ? std::span<const std::uint32_t>(ordered->words) : words;
-    const auto limited = Graphics::LimitLoops(orderedWords, Graphics::LoopLimit(), shader.spirv.ContentHash().low);
-    if (limited && profile) AgcDriver::ProfilePrint_nid_no_patch("[dispatch] %zu loops of program 0x%llx, %zu SPIR-V words, that follow memory end after %u rounds\n", limited->loops, static_cast<unsigned long long>(programAddress), words.size(), Graphics::LoopLimit());
-    const auto moduleWords = limited ? std::span<const std::uint32_t>(limited->words) : orderedWords;
-    objects->module = Graphics::CreateShaderModule(state->DeviceFunction<PFN_vkCreateShaderModule>("vkCreateShaderModule"), state->device, state->graphicsPipelineLibrary, moduleWords.data(), moduleWords.size_bytes(), "vkCreateShaderModule");
+    objects->module = createComputeModule(shader, programAddress);
     objects->resourcesLayout = setLayout;
     if (Graphics::GpuPace::SlowBatch().count() > 0) objects->waiting = Graphics::FindWaiting(words);
     for (std::size_t cursor = 5; cursor < words.size() && (words[cursor] >> 16u) != 0u && (words[cursor] & 0xffffu) != spv::OpFunction; cursor += words[cursor] >> 16u) {
@@ -7500,7 +7506,7 @@ VkPipeline VulkanDevice::specializedComputePipeline(const Graphics::Context& con
     const bool reported = profile && shader.spirv.size() > 100000;
     const auto start = std::chrono::steady_clock::now();
     if (reported) AgcDriver::ProfilePrint_nid_no_patch("[dispatch] creating a pipeline variant for %zu SPIR-V words (program 0x%llx, workgroup base %u %u %u%s)\n", shader.spirv.size(), static_cast<unsigned long long>(programAddress), base[0], base[1], base[2], storePages ? ", store pages" : "");
-    VkShaderModule module = Graphics::CreateShaderModule(state->DeviceFunction<PFN_vkCreateShaderModule>("vkCreateShaderModule"), state->device, state->graphicsPipelineLibrary, shader.spirv.data(), shader.spirv.size() * sizeof(std::uint32_t), "vkCreateShaderModule");
+    VkShaderModule module = createComputeModule(shader, programAddress);
     VkPipeline pipeline = VK_NULL_HANDLE;
     try {
         if (Graphics::PipelineBuildStartLogging()) Graphics::LogComputePipelineBuildStart(shader);
