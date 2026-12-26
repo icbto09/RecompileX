@@ -1,5 +1,6 @@
 #include <limits>
 #include <stdexcept>
+#include "prx/libSceAgcDriver/Graphics/include/MemoryBudget.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
 #include <algorithm>
@@ -192,6 +193,43 @@ void InFlightWithinTwiceTheBudget() {
         const bool released = batches[batch].expired();
         Expect(released == (batch < 4), "batch " + std::to_string(batch) + (released ? " released its kept objects while in flight" : " still holds its kept objects under the GPU mutex after the wait for it"));
     }
+}
+
+void LimitFollowsTheMemoryLeft() {
+    struct Left {
+        explicit Left(std::uint64_t bytes) { OverrideProcessMemoryLeftForTest(bytes); }
+        ~Left() { OverrideProcessMemoryLeftForTest(std::nullopt); }
+    };
+    constexpr std::size_t MiB = std::size_t{1} << 20u;
+    Expect(Recorder::KeptBytesLimit() == Budget, "without a memory limit the kept bytes are not limited by the budget");
+    {
+        const Left plenty(std::uint64_t{64} << 30u);
+        Expect(Recorder::KeptBytesLimit() == Budget, "plenty of memory raised the limit past the budget");
+    }
+    {
+        const Left none(1);
+        Expect(Recorder::KeptBytesLimit() == Recorder::KeptBytesFloor, "a process without memory left has no floor under the limit");
+    }
+    const Left left(std::uint64_t{1} << 30u);
+    Expect(Recorder::KeptBytesLimit() == 64 * MiB, "one GiB left does not limit a batch to 64 MiB");
+    mock = MockDevice{};
+    std::lock_guard gpu(AgcDriver::GuestMemory::GpuMutex());
+    Recorder recorder(mockContext());
+    std::vector<std::weak_ptr<int>> uploads;
+    std::size_t most = 0;
+    for (int upload = 0; upload < 1400; ++upload) {
+        auto object = std::make_shared<int>(upload);
+        uploads.push_back(object);
+        recorder.Keep(std::move(object), 700u << 10u);
+        recorder.BoundKeptBytes();
+        most = std::max(most, recorder.InFlightKeptBytes() + recorder.OpenKeptBytes());
+        const auto alive = static_cast<std::size_t>(std::count_if(uploads.begin(), uploads.end(), [](const auto& kept) { return !kept.expired(); }));
+        Expect(alive * (std::size_t{700} << 10u) <= 194 * MiB, "upload " + std::to_string(upload) + " left " + std::to_string(alive) + " uploads alive");
+    }
+    Expect(most <= 193 * MiB, "1400 uploads kept " + std::to_string(most / MiB) + " MiB at once with one GiB left");
+    Expect(recorder.Submissions() >= 14, "1400 uploads made only " + std::to_string(recorder.Submissions()) + " submissions");
+    recorder.Sync();
+    Expect(recorder.InFlightKeptBytes() == 0, "a synced recorder still counts kept bytes under a memory limit");
 }
 
 void SyncedWithinTwiceTheBudget() {
@@ -457,6 +495,7 @@ int main() {
         }
         OpenBatchUnderBudget();
         InFlightWithinTwiceTheBudget();
+    LimitFollowsTheMemoryLeft();
         SyncedWithinTwiceTheBudget();
         CountFollowsEveryPath();
         SharedOwnerCountsOncePerBatch();

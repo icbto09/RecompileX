@@ -191,6 +191,34 @@ and samples the game without pause. Its signature check is tested against a sign
 a changed and an unsigned library. Its phone-only code ran on Linux against
 stand-ins for the Apple functions, and has not run on a phone.
 
+**The phone's memory ran out, not the app's (December 25, 2026, 21:02, user log of player
+`a1710b3c`).** The longest run so far: 310 seconds. The GPU ended it, not iOS.
+
+- *Finding.* Metal refused a command buffer with "Insufficient Memory"
+  (`kIOGPUCommandBufferCallbackErrorOutOfMemory`), the device was lost and the player stopped with
+  `vkQueueSubmit` result -4. The process used 5,605 MB with 2,586 MB left under its own limit. The
+  phone had 60 MB free, 504 MB of file pages and 9,588 MB wired.
+- *The file works.* It took 2,898 MiB of direct memory in 443 ms. The process stayed between 3.3 and
+  4.6 GB until the last seconds, against 7 to 7.8 GB in the run before.
+- *The jump.* In the last 5 seconds the process grew by 1,887 MB, 1,836 MB of that in graphics. One
+  indirect dispatch reads a table of 1,632 textures. The driver read 979 MiB of guest memory in that
+  window, nearly all for these textures, against 313 MiB when the table was built before, so the game
+  had probably loaded larger versions. Each texture takes its image and an upload buffer of about the
+  same size, and up to 1 GiB of upload buffers may wait for the GPU. That accounts for the jump.
+- *Why all of them were new.* The cache dropped 1,640 textures between the two builds. A large pixel
+  shader was built in that time, and the driver drops the cache to make room for the Metal compiler
+  when memory is short.
+- *Change.* The limit on waiting upload buffers now follows the memory that is left: a sixteenth of it
+  per batch, between 32 and 512 MiB, and twice that in flight. With 1 GiB left, 1,400 uploads of
+  700 KiB hold at most 193 MiB at once instead of 957. Devices without a memory limit are unchanged.
+  `[kept-bytes]` lines under `APS5_PROFILE_DRAW` show when the limit was reached.
+- *Evidence.* `agc_recorder_kept_bytes_tests` covers the limit. The driver tests for memory, textures
+  and recording give the same results as before, also with the limit forced down to 4 KiB, where
+  nearly every upload submits. It has not run on a phone. The stored shaders and the compiled game
+  stay valid.
+- *Still open.* The images of that table need about 1 GB, and the title's own copy of the same data
+  stays wired in the imports. If the level needs much more memory, that copy has to leave the imports.
+
 **Direct memory in a file (December 25, 2026, 17:06, user log of player `f78b2073`).** The longest
 run so far: 176 seconds. The log ends without an error, a signal or an exit.
 

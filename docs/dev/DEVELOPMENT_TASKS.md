@@ -100,15 +100,17 @@ reset or discard unique commits or edits to recover repository access.
 
 ## Current tasks — PRAGMATA runtime (P0); Preview 4 suspended
 
-- **P0 — Player build with direct memory in a file on the Mac.** With the user's approval, run
+- **P0 — Player build with limited upload buffers on the Mac.** With the user's approval, run
   `bash "$HOME/recompilex-build.sh" player` and install the IPA together with tweak version 23.
-- **P0 — PRAGMATA: read the next log.** Compare memory and speed with the run of player `f78b2073`
-  (7,806 MB at most, 176 seconds). `[memory] a file backs direct memory` must appear, and the
-  `[file-memory]` lines show how much moved. The footprint should be about 3 GB lower. If the run still
-  ends early, look at the free and file pages of the phone in the tweak's lines: then the phone itself
-  is short and only real savings help. Watch for missing or black parts and for stutter.
-  `APS5_DIRECT_MEMORY_FOLDER=` (empty) turns the file off and `APS5_UNUSED_MEMORY_FROM_MIB=0` imports
-  the empty memory again.
+- **P0 — PRAGMATA: read the next log.** Compare with the run of player `a1710b3c` (310 seconds, ended
+  by "Insufficient Memory" from the GPU). Look at the free, file and wired pages of the phone, at the
+  `[kept-bytes]` lines and at the jump when the table of 1,632 textures is built. Watch for missing
+  or black parts and for stutter. `APS5_DIRECT_MEMORY_FOLDER=` (empty) turns the file off and
+  `APS5_UNUSED_MEMORY_FROM_MIB=0` imports the empty memory again.
+- **PRAGMATA: texture memory in the imports.** Sampled textures exist twice, as images and as wired
+  title memory, about 1 GB. Shaders that read through addresses need every import, and they report an
+  address outside the mapped ranges (`BdaAbi::FaultReason::Unmapped`). Memory that only holds sampled
+  textures could stay out of the imports if such a report brought it back instead of ending the game.
 - **Other titles after this change.** Open Dreaming Sarah and Mortal Kombat once. Whether they map
   768 MiB, where the file and the empty memory start to matter, is not known.
 - **PRAGMATA: about 0.4 GB of Metal memory without an owner.** It is not leftover shader text: at the

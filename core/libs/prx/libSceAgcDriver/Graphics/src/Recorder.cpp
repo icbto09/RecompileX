@@ -13,6 +13,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/DrawStageTimingKeys.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/BdaResources.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/BufferPool.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/MemoryBudget.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ReferenceStorage.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/DepthSurface.hpp"
 #include "prx/libkernel/Time/include/SleepWake.hpp"
@@ -4131,14 +4132,48 @@ void Recorder::KeepBytes(const void* owner, std::size_t bytes) {
     if (open->keptOwners.insert(owner).second) open->keptBytes += bytes;
 }
 
+namespace {
+void reportKeptBytes(std::size_t limit, bool submitted, std::uint64_t waited) {
+    static const bool enabled = std::getenv("APS5_PROFILE_DRAW") != nullptr;
+    if (!enabled || (!submitted && waited == 0)) return;
+    static std::uint64_t submits = 0;
+    static std::uint64_t waits = 0;
+    static std::size_t lowest = std::numeric_limits<std::size_t>::max();
+    static auto reported = std::chrono::steady_clock::now();
+    submits += submitted ? 1u : 0u;
+    waits += waited;
+    lowest = std::min(lowest, limit);
+    const auto now = std::chrono::steady_clock::now();
+    if (now - reported < std::chrono::seconds(10)) return;
+    reported = now;
+    std::fprintf(stderr, "[kept-bytes] upload buffers reached the limit: %llu submits, %llu batches waited for, lowest limit %zu MiB a batch\n", static_cast<unsigned long long>(submits), static_cast<unsigned long long>(waits), lowest >> 20u);
+    submits = 0;
+    waits = 0;
+    lowest = std::numeric_limits<std::size_t>::max();
+}
+}
+
+std::size_t Recorder::KeptBytesLimit() {
+    constexpr std::uint64_t Share = 16;
+    const auto left = ProcessMemoryLeft();
+    if (!left) return KeptBytesBudget;
+    return static_cast<std::size_t>(std::clamp<std::uint64_t>(*left / Share, KeptBytesFloor, KeptBytesBudget));
+}
+
 void Recorder::BoundKeptBytes() {
     if (!GuestMemory::GpuMutex().HeldByThisThread()) return;
     if (validationFailure != nullptr) DrainValidationFailure();
-    if (open != nullptr && open->keptBytes >= KeptBytesBudget) Submit();
-    if (DeferredBytes() != 0 && inFlightKeptBytes + DeferredBytes() > 2 * KeptBytesBudget) DestroyDeferred(TakeDeferred(), false);
-    while (!inFlight.empty() && inFlightKeptBytes > 2 * KeptBytesBudget) {
+    const auto openBytes = open != nullptr ? open->keptBytes : 0;
+    if (openBytes < KeptBytesFloor && inFlightKeptBytes + DeferredBytes() <= 2 * KeptBytesFloor) return;
+    const auto limit = KeptBytesLimit();
+    const bool full = openBytes >= limit;
+    if (full) Submit();
+    if (DeferredBytes() != 0 && inFlightKeptBytes + DeferredBytes() > 2 * limit) DestroyDeferred(TakeDeferred(), false);
+    std::uint64_t waited = 0;
+    while (!inFlight.empty() && inFlightKeptBytes > 2 * limit) {
         auto batch = std::move(inFlight.front());
         inFlight.pop_front();
+        ++waited;
         try {
             finish(std::move(batch), true, 4, true);
         } catch (...) {
@@ -4146,6 +4181,7 @@ void Recorder::BoundKeptBytes() {
             DrainValidationFailure();
         }
     }
+    reportKeptBytes(limit, full, waited);
 }
 
 namespace {
