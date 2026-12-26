@@ -133,14 +133,30 @@ void LostDeviceNamesTheBatchThatRanLongest() {
     Expect(text.find("; batch 8, 0 draws") != std::string::npos, "the batch after the lost one is missing from: " + text);
     Expect(static_cast<std::size_t>(std::count(text.begin(), text.end(), '\n')) == GpuPace::KeptGroups, "the history has the wrong length: " + text);
     const auto suspects = pace.Suspects();
-    Expect(suspects.size() == 2 && suspects[0].program == 0xdef && suspects[1].program == 0xabc, "the code of the wrong programs is reported");
+    Expect(suspects.size() == 9 && suspects[0].program == 0xdef && suspects[1].program == 0xabc && suspects[2].program == 0x999 && suspects[3].program == 0x106, "the code of the wrong programs is reported");
+    const auto trail = pace.Trail();
+    Expect(trail.ends_with("0x105 1x1x1, 0x106 1x1x1, 0xdef 8x8x1, 0xabc indirect, 0xdef 9x9x1, 0x999 1x1x1"), "the last dispatches are listed as: " + trail);
     int reported = 0;
     pace.ReportLost(at(2015), {}, [&](const GpuWork&) {
         ++reported;
         pace.ReportLost(at(2015));
     });
     pace.ReportLost(at(2016), {}, [&](const GpuWork&) { ++reported; });
-    Expect(reported == 2, "the code was reported " + std::to_string(reported) + " times");
+    Expect(reported == 9, "the code was reported " + std::to_string(reported) + " times");
+}
+
+void TrailKeepsTheLastDispatches() {
+    GpuPace pace(Slow);
+    const GpuPace::Clock::time_point start{std::chrono::hours(1)};
+    std::vector<GpuWork> work;
+    for (std::uint64_t program = 1; program <= 300; ++program) work.push_back({program, 1, 1, 1});
+    for (int repeat = 0; repeat < 5; ++repeat) work.push_back({7, 2, 1, 1});
+    pace.Submitted(1, work, 0, start);
+    const auto trail = pace.Trail();
+    Expect(static_cast<std::size_t>(std::count(trail.begin(), trail.end(), ',')) == GpuPace::KeptTrail - 5, "the trail has the wrong length: " + trail);
+    Expect(trail.ends_with("0x12c 1x1x1, 0x7 2x1x1 (5 times)"), "the end of the trail is wrong: " + trail);
+    const auto suspects = pace.Suspects();
+    Expect(suspects.size() == GpuPace::MostSuspects, "the suspects of an unfinished batch are " + std::to_string(suspects.size()));
 }
 
 void ProgramsRunOnceOnTheirOwn() {
@@ -375,6 +391,7 @@ int main() {
     BatchesThatFinishTogetherAreOne();
     ReportsNameTheRunningBatch();
     LostDeviceNamesTheBatchThatRanLongest();
+    TrailKeepsTheLastDispatches();
     ProgramsRunOnceOnTheirOwn();
     WaitingLoopsAreFound();
     WaitingProgramStartsInParts();

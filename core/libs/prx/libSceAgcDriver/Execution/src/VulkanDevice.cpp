@@ -86,6 +86,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/GuestBufferMemory.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/SharedAtomicOrder.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ShaderResources.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Texture.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/TextureFormat.hpp"
@@ -7408,9 +7409,14 @@ std::shared_ptr<ComputePipelineObjects> VulkanDevice::createComputePipeline(cons
     objects->destroyModule = state->DeviceFunction<PFN_vkDestroyShaderModule>("vkDestroyShaderModule");
     objects->destroyLayout = state->DeviceFunction<PFN_vkDestroyPipelineLayout>("vkDestroyPipelineLayout");
     objects->destroyPipeline = state->DeviceFunction<PFN_vkDestroyPipeline>("vkDestroyPipeline");
-    objects->module = Graphics::CreateShaderModule(state->DeviceFunction<PFN_vkCreateShaderModule>("vkCreateShaderModule"), state->device, state->graphicsPipelineLibrary, shader.spirv.data(), shader.spirv.size() * sizeof(std::uint32_t), "vkCreateShaderModule");
-    objects->resourcesLayout = setLayout;
     const auto words = shader.spirv.Words();
+    constexpr VkSubgroupFeatureFlags OrderedFeatures = VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_BALLOT_BIT | VK_SUBGROUP_FEATURE_ARITHMETIC_BIT;
+    const bool orders = Graphics::OrdersSharedAtomics() && (state->subgroup.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT) != 0 && (state->subgroup.supportedOperations & OrderedFeatures) == OrderedFeatures;
+    const auto ordered = orders ? Graphics::OrderSharedAtomics(words) : std::nullopt;
+    if (ordered && profile) AgcDriver::ProfilePrint_nid_no_patch("[dispatch] %zu shared memory counters of program 0x%llx count in lane order\n", ordered->atomics, static_cast<unsigned long long>(programAddress));
+    const auto moduleWords = ordered ? std::span<const std::uint32_t>(ordered->words) : words;
+    objects->module = Graphics::CreateShaderModule(state->DeviceFunction<PFN_vkCreateShaderModule>("vkCreateShaderModule"), state->device, state->graphicsPipelineLibrary, moduleWords.data(), moduleWords.size_bytes(), "vkCreateShaderModule");
+    objects->resourcesLayout = setLayout;
     if (Graphics::GpuPace::SlowBatch().count() > 0) objects->waiting = Graphics::FindWaiting(words);
     for (std::size_t cursor = 5; cursor < words.size() && (words[cursor] >> 16u) != 0u && (words[cursor] & 0xffffu) != spv::OpFunction; cursor += words[cursor] >> 16u) {
         if ((words[cursor] & 0xffffu) == spv::OpDecorate && (words[cursor] >> 16u) == 4u && cursor + 3u < words.size() && words[cursor + 2u] == spv::DecorationSpecId && words[cursor + 3u] == ShaderRecompiler::PipelineSpecialization::StorePages) objects->storePages = true;

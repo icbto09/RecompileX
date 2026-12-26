@@ -191,6 +191,27 @@ and samples the game without pause. Its signature check is tested against a sign
 a changed and an unsigned library. Its phone-only code ran on Linux against
 stand-ins for the Apple functions, and has not run on a phone.
 
+**The sort runs, the tree after it does not end (December 26, 2026, 03:32, user log of player
+`cfd83a0a`).** The run took about 188 seconds and got past the sort. The process used 4.0 to 5.2 GB.
+
+- *Finding.* The next stop is a dispatch of 490 groups in the same job, the build of the ray tracing
+  tree. It took 7.2 seconds and hung the GPU. The program improves the tree level by level. For each
+  node it walks up to the root to find its level, and it only ends quickly in a sound tree.
+- *Suspected cause.* The sort before it needs lane order: all lanes of a wave add to a shared memory
+  counter in one instruction, and each lane uses the value it gets back as its place among equal keys.
+  The console handles the lanes in ascending order. Vulkan and Metal do not promise any order. With the
+  lanes reversed on a software device the same shader leaves 996 of 33,692 entries in the wrong place.
+  A tree over unsorted entries can contain loops. Which order the phone uses is not known.
+- *Change.* On Apple devices the driver rewrites shared memory additions whose result is read. For each
+  counter one lane adds the sum of the wave, and every lane gets its place from the lanes below it
+  (`APS5_ORDERED_SHARED_ATOMICS`). It works on the translated module, so the stored shaders stay valid.
+  Metal compiles the changed pipelines again.
+- *Report.* A lost device now also prints the last 96 dispatches in order and the guest code of up to 48
+  programs that ran last, to run the build of the tree on a computer if it is still wrong.
+- *Evidence.* `agc_driver_shared_atomic_order_tests` compares every lane with the console's order, also
+  beside inactive lanes. The sort shader from the log still sorts correctly with the change. The driver
+  tests give the same results as before, also with the change turned on. It has not run on a phone.
+
 **The hang is a sort whose groups wait for each other (December 26, 2026, 02:48, user log of player
 `5b69cf5d`).** The run took about 145 seconds and ended at the end of the second loading screen, as
 before. The process used 4.5 GB.

@@ -133,6 +133,13 @@ void GpuPace::OverrideSlowBatchForTest(std::optional<std::chrono::milliseconds> 
 
 void GpuPace::Submitted(std::uint64_t serial, std::vector<GpuWork> work, std::uint32_t draws, Clock::time_point at, std::vector<GpuDraw> drawn) {
     std::lock_guard lock(mutex);
+    for (const auto& ran : work) {
+        trail.push_back(ran);
+        std::erase_if(recent, [&](const GpuWork& other) { return other.program == ran.program; });
+        recent.push_back(ran);
+    }
+    if (trail.size() > KeptTrail) trail.erase(trail.begin(), trail.end() - KeptTrail);
+    if (recent.size() > KeptRecent) recent.erase(recent.begin(), recent.end() - KeptRecent);
     entries.push_back({serial, std::move(work), draws, at, std::move(drawn)});
 }
 
@@ -300,16 +307,34 @@ std::string GpuPace::Finished(Clock::time_point now, const ReadArguments& read) 
     return text;
 }
 
+std::string GpuPace::Trail() const {
+    std::lock_guard lock(mutex);
+    std::string text;
+    for (std::size_t at = 0; at < trail.size();) {
+        const auto& work = trail[at];
+        std::size_t repeats = 1;
+        const auto same = [&](const GpuWork& other) { return other.program == work.program && other.x == work.x && other.y == work.y && other.z == work.z && other.indirect == work.indirect; };
+        while (at + repeats < trail.size() && same(trail[at + repeats])) ++repeats;
+        char part[96];
+        if (work.indirect) std::snprintf(part, sizeof(part), "%s0x%llx indirect", text.empty() ? "" : ", ", static_cast<unsigned long long>(work.program));
+        else std::snprintf(part, sizeof(part), "%s0x%llx %ux%ux%u", text.empty() ? "" : ", ", static_cast<unsigned long long>(work.program), work.x, work.y, work.z);
+        text += part;
+        if (repeats > 1) text += " (" + std::to_string(repeats) + " times)";
+        at += repeats;
+    }
+    return text;
+}
+
 std::vector<GpuWork> GpuPace::Suspects() const {
-    constexpr std::size_t MostSuspects = 4;
     std::lock_guard lock(mutex);
     const auto longest = std::max_element(finished.begin(), finished.end(), [](const Group& left, const Group& right) { return left.duration < right.duration; });
     const Entry* batch = !entries.empty() ? &entries.front() : longest != finished.end() && longest->duration >= slowBatch && !longest->batches.empty() ? &longest->batches.front() : nullptr;
     std::vector<GpuWork> suspects;
-    if (batch == nullptr) return suspects;
-    for (auto work = batch->work.rbegin(); work != batch->work.rend() && suspects.size() < MostSuspects; ++work) {
-        if (std::none_of(suspects.begin(), suspects.end(), [&](const GpuWork& other) { return other.program == work->program; })) suspects.push_back(*work);
-    }
+    const auto add = [&](const GpuWork& work) {
+        if (suspects.size() < MostSuspects && std::none_of(suspects.begin(), suspects.end(), [&](const GpuWork& other) { return other.program == work.program; })) suspects.push_back(work);
+    };
+    if (batch != nullptr) std::for_each(batch->work.rbegin(), batch->work.rend(), add);
+    std::for_each(recent.rbegin(), recent.rend(), add);
     return suspects;
 }
 
@@ -318,6 +343,7 @@ void GpuPace::ReportLost(Clock::time_point now, const ReadArguments& read, const
     if (!once.owns_lock() || std::exchange(lost, true)) return;
     const auto text = Unfinished(now);
     std::fprintf(stderr, "[slow-gpu] the GPU stopped; %s\n%s", text.empty() ? "no batch was unfinished" : text.c_str(), Finished(now, read).c_str());
+    std::fprintf(stderr, "[slow-gpu] last dispatches in order: %s\n", Trail().c_str());
     std::fflush(stderr);
     if (!reportCode) return;
     for (const auto& work : Suspects()) reportCode(work);

@@ -1452,6 +1452,12 @@ std::vector<std::uint32_t> guestCode(std::uint64_t program) {
 
 void reportGuestCode(const GpuWork& work) {
     constexpr std::size_t LineWords = 128;
+    static std::mutex mutex;
+    static std::unordered_set<std::uint64_t> reported;
+    {
+        std::lock_guard lock(mutex);
+        if (!reported.insert(work.program).second) return;
+    }
     const auto code = guestCode(work.program);
     std::fprintf(stderr, "[slow-gpu] code of program 0x%llx, %zu words\n", static_cast<unsigned long long>(work.program), code.size());
     for (std::size_t at = 0; at < code.size(); at += LineWords) {
@@ -4234,11 +4240,13 @@ std::size_t Recorder::KeptBytesLimit() {
 void Recorder::NoteDispatch(const GpuWork& work) {
     if (pace == nullptr || open == nullptr) return;
     open->work.push_back(work);
-    const bool slow = pace->Alone(work);
-    if (!slow && !pace->Untried(work.program)) return;
-    open->endsAlone = true;
-    if (!slow) return;
     static const bool profile = std::getenv("APS5_PROFILE_DRAW") != nullptr;
+    const bool slow = pace->Alone(work);
+    const bool untried = pace->Untried(work.program);
+    if (!slow && !untried) return;
+    open->endsAlone = true;
+    if (untried && profile && work.waiting == Waiting::Chain) reportGuestCode(work);
+    if (!slow) return;
     if (profile && pace->TakeReport(work.program)) reportGuestCode(work);
 }
 

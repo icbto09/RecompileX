@@ -100,16 +100,16 @@ reset or discard unique commits or edits to recover repository access.
 
 ## Current tasks — PRAGMATA runtime (P0); Preview 4 suspended
 
-- **P0 — Player build that runs chained groups one after the other on the Mac.** With the user's
-  approval, run `bash "$HOME/recompilex-build.sh" player` and install the IPA together with tweak
-  version 23.
-- **P0 — PRAGMATA: get past the second loading screen.** The sort that hung there has the variant
-  `2fb` and 33 groups in the 02:48 log. `each group waits for the one before it` in the next log shows
-  that it was recognised, with its number of parts. If the run ends with a hang again, the
-  `[slow-gpu] finished` lines after `the GPU stopped` name the work. Watch for missing or black parts and
-  for stutter. `APS5_NO_SLOW_DISPATCH_PARTS=1` turns the parts off, `APS5_SLOW_BATCH_MS=0` the separation
-  too, `APS5_DIRECT_MEMORY_FOLDER=` (empty) the file and `APS5_UNUSED_MEMORY_FROM_MIB=0` the empty
-  memory.
+- **P0 — Player build that counts in lane order on the Mac.** With the user's approval, run
+  `bash "$HOME/recompilex-build.sh" player` and install the IPA together with tweak version 23.
+- **P0 — PRAGMATA: a sound ray tracing tree.** The program with 490 groups and the variant `262` in the
+  03:32 log must end within milliseconds. `count in lane order` lines name the changed programs. If the
+  tree is still wrong, take the programs after `last dispatches in order`, run them on a software device
+  over known triangles and look at the parent links. Reads of data that another group wrote in the same
+  dispatch are the next suspect, because Metal does not order them. Watch for missing or black parts and
+  for stutter. `APS5_ORDERED_SHARED_ATOMICS=0` turns the lane order off, `APS5_NO_SLOW_DISPATCH_PARTS=1`
+  the parts, `APS5_SLOW_BATCH_MS=0` the separation too, `APS5_DIRECT_MEMORY_FOLDER=` (empty) the file and
+  `APS5_UNUSED_MEMORY_FROM_MIB=0` the empty memory.
 - **Coherent loads as atomic loads on Apple devices.** `APS5_COHERENT_ATOMIC_LOADS` is part of the
   shader cache key, so turning it on discards the stored shaders. Do it together with the next change
   of the recompiler that discards them anyway.

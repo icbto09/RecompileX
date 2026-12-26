@@ -65,6 +65,9 @@ public:
     static constexpr std::uint32_t WorkListGroups = 64;
     static constexpr std::uint32_t MostChainParts = 4096;
     static constexpr std::size_t KeptGroups = 4;
+    static constexpr std::size_t KeptTrail = 96;
+    static constexpr std::size_t KeptRecent = 40;
+    static constexpr std::size_t MostSuspects = 48;
     static constexpr std::array<std::uint32_t, 5> PartCounts{1, 8, 32, 16, 4};
 
     explicit GpuPace(std::chrono::milliseconds slowBatch) : slowBatch(slowBatch) {}
@@ -82,6 +85,7 @@ public:
     bool TakeReport(std::uint64_t program);
     std::string Unfinished(Clock::time_point now) const;
     std::string Finished(Clock::time_point now, const ReadArguments& read = {}) const;
+    std::string Trail() const;
     std::vector<GpuWork> Suspects() const;
     void ReportLost(Clock::time_point now, const ReadArguments& read = {}, const std::function<void(const GpuWork&)>& reportCode = {});
 
@@ -122,6 +126,8 @@ private:
     mutable AgcDriver::Mutex mutex;
     std::deque<Entry> entries;
     std::deque<Group> finished;
+    std::deque<GpuWork> trail;
+    std::vector<GpuWork> recent;
     std::unordered_set<std::uint64_t> tried;
     std::unordered_map<std::uint64_t, Program> programs;
     std::unordered_set<std::uint64_t> reports;
