@@ -100,9 +100,10 @@ reset or discard unique commits or edits to recover repository access.
 
 ## Current tasks — PRAGMATA runtime (P0); Preview 4 suspended
 
-- **P0 — Player build with the loop limit on the Mac.** With the user's approval, run
+- **P0 — Player build with all chains in order on the Mac.** With the user's approval, run
   `bash "$HOME/recompilex-build.sh" player` and install the IPA together with tweak version 23.
-- **P0 — PRAGMATA: what leaves old parts in the small ray tracing tree.** If the log has
+- **P0 — PRAGMATA: what leaves old parts in the small ray tracing tree.** The log must name the program
+  with 44,831 words as `each group waits for the one before it`. If the log has
   `left a loop that did not end`, take the `region` lines after it. The counters in the tree's nodes show
   which leaves the box step missed, the sorted keys show the right tree, and the inputs show the counts
   each step got. If the message stops once the programs run alone, the order of the steps inside one

@@ -191,6 +191,21 @@ and samples the game without pause. Its signature check is tested against a sign
 a changed and an unsigned library. Its phone-only code ran on Linux against
 stand-ins for the Apple functions, and has not run on a phone.
 
+**A chain ran all at once (December 26, 2026, 10:38, user log of player `b158be1f`).** The run took
+about 197 seconds and stopped earlier in the job than the run before. The process used 4.4 to 4.7 GB.
+
+- *Finding.* The GPU stopped in the program that compacts a tree. Its groups wait for each other. Player
+  `4169a774` ran it in 264 parts, this one ran it whole: 345 ms for 264 groups, then 503 ms for 8. The
+  search for waiting loops in `b158be1f` asked whether the end of a loop depends on the coherent load.
+  Where one wave spans two subgroups, the halves decide that together through workgroup memory, and the
+  search did not follow the value there. This is a fault of that change, not of the title.
+- *Change.* Every loop with a coherent load that stores nothing outside of the group counts as a wait
+  again. A test translates such a wait with two subgroups per wave. Over the 60 programs from the logs, in
+  both forms, no program that was a chain in `4169a774` is lost, and the second sort stays recognised.
+- *Not known.* The second, small tree was not reached, so the loop limit was not needed and says nothing
+  yet. In this run the first small tree was sorted by one group. The 1,008 instances that looped before
+  need two, and these two did not run in order at that time. That may be why the tree was damaged.
+
 **The large tree is built, a small one loops (December 26, 2026, 04:12, user log of player
 `4169a774`).** The run took about 185 seconds. The process used 4.0 to 5.2 GB.
 

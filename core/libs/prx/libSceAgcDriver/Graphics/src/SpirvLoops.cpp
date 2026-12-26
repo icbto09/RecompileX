@@ -271,13 +271,13 @@ SpirvLoops::Effects SpirvLoops::InLoop(const SpirvLoop& loop) const {
     return combined;
 }
 
-bool SpirvLoops::dependsOn(std::uint32_t value, const SpirvLoop& loop, const std::unordered_set<std::uint32_t>& wanted, bool throughRead) const {
-    std::vector<std::pair<std::uint32_t, bool>> pending{{value, !throughRead}};
+bool SpirvLoops::readsThrough(std::uint32_t value, const SpirvLoop& loop, std::uint32_t place) const {
+    std::vector<std::pair<std::uint32_t, bool>> pending{{value, false}};
     std::unordered_set<std::uint64_t> seen;
     while (!pending.empty()) {
         const auto [id, read] = pending.back();
         pending.pop_back();
-        if (read && wanted.contains(id)) return true;
+        if (read && id == place) return true;
         if (!seen.insert(static_cast<std::uint64_t>(id) << 1u | (read ? 1u : 0u)).second) continue;
         const auto definition = definitions.find(id);
         if (definition == definitions.end() || !loop.blocks.contains(blockOf[definition->second])) continue;
@@ -289,19 +289,14 @@ bool SpirvLoops::dependsOn(std::uint32_t value, const SpirvLoop& loop, const std
 
 bool SpirvLoops::WaitsForOthers(const SpirvLoop& loop) const {
     const auto combined = InLoop(loop);
-    if (!combined.waits || combined.stores || combined.atomics) return false;
-    std::unordered_set<std::uint32_t> waited;
-    for (const auto index : loop.instructions) {
-        if (effects[index].waits && instructions[index].words.size() > 2u) waited.insert(instructions[index].words[2]);
-    }
-    return std::any_of(loop.exits.begin(), loop.exits.end(), [&](std::size_t exit) { return dependsOn(instructions[exit].words[1], loop, waited, false); });
+    return combined.waits && !combined.stores && !combined.atomics;
 }
 
 bool SpirvLoops::FollowsMemory(const SpirvLoop& loop) const {
     for (auto index = loop.headerLabel + 1u; instructions[index].opcode == spv::OpPhi; ++index) {
         const auto words = instructions[index].words;
         for (std::size_t operand = 3; operand + 1u < words.size(); operand += 2u) {
-            if (words[operand + 1u] == loop.repeats && dependsOn(words[operand], loop, {words[2]}, true)) return true;
+            if (words[operand + 1u] == loop.repeats && readsThrough(words[operand], loop, words[2])) return true;
         }
     }
     return false;

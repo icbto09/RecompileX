@@ -199,9 +199,9 @@ void WaitingLoopsAreFound() {
     Expect(FindWaiting(loopModule(buffer, {}, {atomic, plain}, {})) == Waiting::WorkList, "an atomic in a loop was not found");
     Expect(FindWaiting(loopModule(buffer, {atomic}, {plain}, {atomic})) == Waiting::None, "an atomic outside of the loop counts");
     Expect(FindWaiting({}) == Waiting::None, "an empty module waits");
-    Expect(FindWaiting(loopModule(buffer, {atomic}, {coherent}, {})) == Waiting::Chain, "a coherent load that ends a loop was not found");
-    Expect(FindWaiting(loopModule(address, {}, {atomicLoad}, {})) == Waiting::Chain, "an atomic load through an address that ends a loop was not found");
-    Expect(FindWaiting(loopModule(buffer, {}, {coherent}, {}, false)) == Waiting::None, "a loop whose end does not depend on its coherent load waits");
+    Expect(FindWaiting(loopModule(buffer, {atomic}, {coherent}, {})) == Waiting::Chain, "a coherent load in a loop was not found");
+    Expect(FindWaiting(loopModule(address, {}, {atomicLoad}, {})) == Waiting::Chain, "an atomic load through an address in a loop was not found");
+    Expect(FindWaiting(loopModule(buffer, {}, {coherent}, {}, false)) == Waiting::Chain, "a coherent load in a loop that ends on something else was not found");
     Expect(FindWaiting(loopModule(buffer, {}, {coherent, store}, {})) == Waiting::None, "a loop that stores counts as a wait");
     Expect(FindWaiting(loopModule(buffer, {}, {plain}, {})) == Waiting::None, "an ordinary load in a loop counts");
     Expect(FindWaiting(loopModule(buffer, {}, {coherent, atomic}, {})) == Waiting::WorkList, "a work list that also loads coherently is a chain");

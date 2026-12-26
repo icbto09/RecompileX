@@ -61,7 +61,7 @@ private:
     [[nodiscard]] Effects effectsOf(std::size_t index) const;
     [[nodiscard]] std::uint32_t storageOf(std::uint32_t pointer) const;
     [[nodiscard]] bool ownRecord(std::uint32_t pointer) const;
-    [[nodiscard]] bool dependsOn(std::uint32_t value, const SpirvLoop& loop, const std::unordered_set<std::uint32_t>& wanted, bool throughRead) const;
+    [[nodiscard]] bool readsThrough(std::uint32_t value, const SpirvLoop& loop, std::uint32_t place) const;
 
     std::vector<SpirvInstruction> instructions;
     std::vector<Effects> effects;

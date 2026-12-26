@@ -61,14 +61,19 @@ std::vector<std::uint32_t> UserData(const Block& block) {
     return words;
 }
 
-ShaderRecompiler::RecompileResult Translate(const AgcDriver::VulkanDevice& device, const Block& block, std::span<const std::uint32_t> code) {
+ShaderRecompiler::RecompileResult Translate(const AgcDriver::VulkanDevice& device, const Block& block, std::span<const std::uint32_t> code, bool twoSubgroupsPerWave = false) {
     const auto userData = UserData(block);
     const std::array<ShaderRecompiler::MemoryRegion, 1> memory{{{reinterpret_cast<std::uintptr_t>(code.data()), std::as_bytes(code)}}};
     const ShaderRecompiler::ShaderComputeStageInfo compute{{Threads, 1, 1}, 0, {false, false, false}, false, 1};
+    auto target = device.Target();
+    if (twoSubgroupsPerWave) {
+        target.subgroupSize = Threads / 2u;
+        target.spannedWaves = true;
+    }
     ShaderRecompiler::RecompileRequest request{
         {ShaderStage::Compute, reinterpret_cast<std::uintptr_t>(code.data()), code, 0, {}},
         {64, 0, userData, compute, std::nullopt, std::nullopt, memory},
-        device.Target(),
+        target,
         {0, 0, 0, 128}
     };
     request.useCache = false;
@@ -85,6 +90,9 @@ void RequireModules(const AgcDriver::VulkanDevice& device, const Block& block) {
     Require(FindWaiting(walk.spirv.Words()) == Waiting::Links, "loop limit: a loop that follows links counts as a wait");
     const auto wait = Translate(device, block, WaitCode);
     Require(FindWaiting(wait.spirv.Words()) == Waiting::Chain, "loop limit: a wait for a value behind an address was not found");
+    const auto spanned = Translate(device, block, WaitCode, true);
+    Require(FindWaiting(spanned.spirv.Words()) == Waiting::Chain, "loop limit: a wait that two subgroups decide together was not found");
+    Require(!LimitLoops(spanned.spirv.Words(), Limit, 1).has_value(), "loop limit: a wait that two subgroups decide together was limited");
     Require(!LimitLoops(wait.spirv.Words(), Limit, 1).has_value(), "loop limit: a loop that waits for another group was limited");
     const auto words = walk.spirv.Words();
     Require(!LimitLoops(words.first(6u), Limit, 1).has_value(), "loop limit: a module that is cut off was changed");
