@@ -7160,6 +7160,7 @@ void VulkanDevice::recordDispatch(RecordedDispatch& record) {
     }
     static const bool reportingDispatch = LibcRunReportEnabled_nid_no_patch();
     if (reportingDispatch) recorder.NoteGuestWork(commands);
+    recorder.NoteDispatch({record.programAddress != 0 ? record.programAddress : record.shader->program->variantId, record.x, record.y, record.z, argumentImport != nullptr, record.shader->program->spirv.size()});
     const auto gpuTiming = recorder.BeginGpuTiming(record.programAddress != 0 ? record.programAddress : record.shader->program->variantId);
     AgcDriver::FaultToken faultToken = 0;
     if (state->checkpointMarker != nullptr || state->bufferMarker != nullptr) {

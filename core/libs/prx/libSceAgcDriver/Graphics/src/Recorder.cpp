@@ -1435,9 +1435,10 @@ struct Recorder::ProgressWatcher {
     std::atomic<bool> watching{true};
     std::atomic<bool> stop{false};
     std::atomic<std::uint32_t> wakes{0};
+    std::shared_ptr<GpuPace> pace;
     std::thread thread;
 
-    ProgressWatcher(VkDevice device, VkSemaphore timeline, PFN_vkWaitSemaphoresKHR waitSemaphores, PFN_vkGetSemaphoreCounterValueKHR counterValue) {
+    ProgressWatcher(VkDevice device, VkSemaphore timeline, PFN_vkWaitSemaphoresKHR waitSemaphores, PFN_vkGetSemaphoreCounterValueKHR counterValue, std::shared_ptr<GpuPace> batchPace) : pace(std::move(batchPace)) {
         thread = std::thread([this, device, timeline, waitSemaphores, counterValue] {
             CpuTopology::PinHelperThread("GPU progress watcher");
             std::uint64_t seen = 0;
@@ -1456,6 +1457,7 @@ struct Recorder::ProgressWatcher {
                 const auto result = waitSemaphores(device, &info, 50'000'000ull);
                 if (result == VK_TIMEOUT) continue;
                 if (result != VK_SUCCESS) {
+                    if (pace != nullptr) pace->ReportLost(GpuPace::Clock::now());
                     std::fprintf(stderr, "[gpu] progress watcher: vkWaitSemaphoresKHR failed (%d), watcher stops\n", static_cast<int>(result));
                     watching.store(false, std::memory_order_release);
                     return;
@@ -1463,6 +1465,7 @@ struct Recorder::ProgressWatcher {
                 std::uint64_t value = target;
                 if (counterValue(device, timeline, &value) != VK_SUCCESS) value = target;
                 seen = std::max(target, value);
+                if (pace != nullptr) pace->Completed(seen, GpuPace::Clock::now());
                 reached.store(seen, std::memory_order_release);
                 KernelWakeSleepers_nid_no_patch();
             }
@@ -1523,6 +1526,7 @@ Recorder::Recorder(const Context& context, bool timelineSemaphores) : context(co
         timeline = VK_NULL_HANDLE;
         return;
     }
+    if (const auto slow = GpuPace::SlowBatch(); slow.count() != 0) pace = std::make_shared<GpuPace>(slow);
     fenceless = std::getenv("APS5_BATCH_FENCES") == nullptr;
     if (ProcTable() && context.deviceProc != nullptr) {
         getSemaphoreCounterValue = context.Function<PFN_vkGetSemaphoreCounterValueKHR>("vkGetSemaphoreCounterValueKHR");
@@ -4160,9 +4164,61 @@ std::size_t Recorder::KeptBytesLimit() {
     return static_cast<std::size_t>(std::clamp<std::uint64_t>(*left / Share, KeptBytesFloor, KeptBytesBudget));
 }
 
+namespace {
+constexpr std::uint32_t CodeEnd = 0xbf9f0000u;
+constexpr std::size_t CodePageWords = 1024;
+constexpr std::size_t MostCodePages = 32;
+
+std::vector<std::uint32_t> guestCode(std::uint64_t program) {
+    std::vector<std::uint32_t> code;
+    for (std::size_t page = 0; page < MostCodePages; ++page) {
+        std::array<std::uint32_t, CodePageWords> words{};
+        try {
+            GuestMemory::ReadCommittedUnsynced(program + code.size() * sizeof(std::uint32_t), std::as_writable_bytes(std::span(words)));
+        } catch (const std::exception&) {
+            break;
+        }
+        const auto end = std::adjacent_find(words.begin(), words.end(), [](std::uint32_t left, std::uint32_t right) { return left == CodeEnd && right == CodeEnd; });
+        code.insert(code.end(), words.begin(), end);
+        if (end != words.end()) break;
+    }
+    return code;
+}
+
+void reportGuestCode(const GpuWork& work) {
+    constexpr std::size_t LineWords = 128;
+    const auto code = guestCode(work.program);
+    std::fprintf(stderr, "[slow-gpu] code of program 0x%llx, %zu words\n", static_cast<unsigned long long>(work.program), code.size());
+    for (std::size_t at = 0; at < code.size(); at += LineWords) {
+        std::string line;
+        line.reserve(LineWords * 8);
+        for (auto word = at; word < std::min(code.size(), at + LineWords); ++word) {
+            char text[9];
+            std::snprintf(text, sizeof(text), "%08x", code[word]);
+            line += text;
+        }
+        std::fprintf(stderr, "[slow-gpu] shader part 0x%llx %zu %s\n", static_cast<unsigned long long>(work.program), at, line.c_str());
+    }
+}
+}
+
+void Recorder::NoteDispatch(const GpuWork& work) {
+    if (pace == nullptr || open == nullptr) return;
+    open->work.push_back(work);
+    if (!pace->Alone(work.program)) return;
+    open->endsAlone = true;
+    static const bool profile = std::getenv("APS5_PROFILE_DRAW") != nullptr;
+    if (profile && pace->TakeReport(work.program)) reportGuestCode(work);
+}
+
+void Recorder::NoteDraw() {
+    if (pace != nullptr && open != nullptr) ++open->draws;
+}
+
 void Recorder::BoundKeptBytes() {
     if (!GuestMemory::GpuMutex().HeldByThisThread()) return;
     if (validationFailure != nullptr) DrainValidationFailure();
+    if (open != nullptr && open->endsAlone) Submit();
     const auto openBytes = open != nullptr ? open->keptBytes : 0;
     if (openBytes < KeptBytesFloor && inFlightKeptBytes + DeferredBytes() <= 2 * KeptBytesFloor) return;
     const auto limit = KeptBytesLimit();
@@ -5531,6 +5587,7 @@ void Recorder::Submit() {
     batch->submitStarted.store(true, std::memory_order_release);
     const auto result = function(queueSubmit, "vkQueueSubmit")(context.queue, 1, &submission, batch->fence);
     if (result == VK_ERROR_DEVICE_LOST) {
+        if (pace != nullptr) pace->ReportLost(GpuPace::Clock::now());
         const auto idle = context.Function<PFN_vkDeviceWaitIdle>("vkDeviceWaitIdle")(context.device);
         if (idle != VK_SUCCESS && idle != VK_ERROR_DEVICE_LOST) std::terminate();
     }
@@ -5559,8 +5616,9 @@ void Recorder::Submit() {
     if (timeline != VK_NULL_HANDLE) {
         if (!progressWatcher) {
             progressWatcher = std::make_unique<ProgressWatcher>(context.device, timeline, context.Function<PFN_vkWaitSemaphoresKHR>("vkWaitSemaphoresKHR"),
-                                                                context.Function<PFN_vkGetSemaphoreCounterValueKHR>("vkGetSemaphoreCounterValueKHR"));
+                                                                context.Function<PFN_vkGetSemaphoreCounterValueKHR>("vkGetSemaphoreCounterValueKHR"), pace);
         }
+        if (pace != nullptr) pace->Submitted(batch->serial, std::move(batch->work), batch->draws, batch->submittedAt);
         progressWatcher->Submitted(batch->serial);
     }
     inFlight.push_back(std::move(batch));

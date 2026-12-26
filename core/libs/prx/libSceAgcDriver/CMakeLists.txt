@@ -575,6 +575,7 @@ set(agcDriverSources
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/UnitShadow.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/UnusedMemory.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/FileMemory.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/GpuPace.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/Sampler.cpp
         ${agcSampleOrderShaderHeaders}
         ${agcTextureDetileShaderHeader}

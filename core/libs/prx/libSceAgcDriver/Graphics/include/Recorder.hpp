@@ -3,6 +3,7 @@
 
 #include "prx/libSceAgcDriver/Graphics/include/BarrierBatch.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Context.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/GpuPace.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/PassHazards.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Mutex.hpp"
 #include "prx/libSceAgcDriver/Execution/include/SubmissionSnapshots.hpp"
@@ -256,6 +257,8 @@ public:
     static constexpr std::size_t KeptBytesFloor = std::size_t{32} << 20u;
     static std::size_t KeptBytesLimit();
     void BoundKeptBytes();
+    void NoteDispatch(const GpuWork& work);
+    void NoteDraw();
     std::size_t InFlightKeptBytes() const { return inFlightKeptBytes; }
     enum class SnapshotUse : std::uint8_t { Storage, Vertex, Index16, Index32, Index16Restart, Index32Restart, PaddedVertex };
     static constexpr std::size_t DrawSnapshotBudget = std::size_t{1024} << 20u;
@@ -865,6 +868,9 @@ private:
         std::vector<std::shared_ptr<void>> kept;
         std::size_t keptBytes = 0;
         std::unordered_set<const void*> keptOwners;
+        std::vector<GpuWork> work;
+        std::uint32_t draws = 0;
+        bool endsAlone = false;
         std::array<std::shared_ptr<DeviceBuffer>, static_cast<std::size_t>(UploadScratch::Count)> uploadScratch;
         std::vector<std::function<void()>> completions;
         std::vector<Validation> validations;
@@ -1182,6 +1188,7 @@ private:
     std::uint64_t submitHoldValue = 0;
     std::uint64_t heldSerial = 0;
     struct ProgressWatcher;
+    std::shared_ptr<GpuPace> pace;
     std::unique_ptr<ProgressWatcher> progressWatcher;
     // Identity for a thread that released the mutex around a wait (syncThroughUnlocked): the
     // recorder may have been torn down meanwhile, so it is looked up by this id, not by pointer.

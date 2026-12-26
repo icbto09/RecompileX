@@ -191,6 +191,26 @@ and samples the game without pause. Its signature check is tested against a sign
 a changed and an unsigned library. Its phone-only code ran on Linux against
 stand-ins for the Apple functions, and has not run on a phone.
 
+**A GPU hang instead of a memory limit (December 25, 2026, 22:00, user log of player `a42d3924`).**
+The run took about 197 seconds and reached the same stage as the run before, sooner.
+
+- *Finding.* Metal stopped a command buffer with "Caused GPU Hang Error"
+  (`kIOGPUCommandBufferCallbackErrorHang`) and the device was lost. Memory was not the cause: the
+  process used 4,276 MB, and the phone had 175 MB free and 957 MB of file pages.
+- *The upload limit works.* The table of about 1,570 textures was built twice without a jump. Batches
+  were limited to 32 to 63 MiB of upload buffers.
+- *Slow programs.* The last sampled frame took 3,941 ms on the GPU, 3,634 ms of it in three compute
+  programs: 6 dispatches of 231 ms, one of 1,125 ms and 6 of 187 ms. The run before had one frame like
+  it (4,127 ms) and went on. Which command buffer hung is not in the log. Shortly before, labels that
+  a recorded batch had to write were more than a second late, so slow work probably shared a batch.
+- *Change.* The driver now times each batch. A compute program from a batch of 250 ms or more ends
+  every batch it runs in, until it proves fast (`APS5_SLOW_BATCH_MS`, on macOS and iOS). A lost device
+  prints which batch was running and with which programs. With `APS5_PROFILE_DRAW`, `[slow-gpu]` lines
+  give the time of slow programs and the guest code of up to three.
+- *Evidence.* `agc_gpu_pace_tests` covers the rules. The driver tests give the same results as before,
+  also with the limit at 1 ms. It has not run on a phone. If a single dispatch hangs, this
+  change does not prevent it, but the log names it. The stored shaders and the compiled game stay valid.
+
 **The phone's memory ran out, not the app's (December 25, 2026, 21:02, user log of player
 `a1710b3c`).** The longest run so far: 310 seconds. The GPU ended it, not iOS.
 
