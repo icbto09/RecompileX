@@ -263,6 +263,11 @@ void CountFollowsEveryPath() {
     Expect(recorder.InFlightKeptBytes() == Budget, "a plain Submit did not count the batch's kept bytes in flight");
     for (auto& [fence, signaled] : mock.signaled) signaled = true;
     Expect(recorder.Reap() && recorder.InFlightKeptBytes() == 0, "a reaped batch still counts " + std::to_string(recorder.InFlightKeptBytes()) + " kept bytes in flight");
+    recorder.Keep(std::shared_ptr<void>{}, Budget);
+    recorder.Submit();
+    Expect(recorder.InFlightKeptBytes() == Budget, "an unowned keep did not remain counted in flight");
+    for (auto& [fence, signaled] : mock.signaled) signaled = true;
+    Expect(recorder.Reap() && recorder.InFlightKeptBytes() == 0, "a reaped unowned keep still counts bytes in flight");
 }
 
 void SubmittedWorkRunningFollowsTheLastBatch() {
@@ -306,8 +311,35 @@ void SharedOwnerCountsOncePerBatch() {
     recorder.BoundKeptBytes();
     Expect(!recorder.Recording() && recorder.Submissions() == 1 && recorder.InFlightKeptBytes() == Budget, "a second owner's half budget did not complete the batch's budget");
     recorder.Keep(shared, Budget / 2, KeptResourceCategory::GuestBufferTransfer);
-    Expect(recorder.OpenKeptBytes() == Budget / 2, "the next batch did not count an owner the submitted batch counted");
+    Expect(recorder.OpenKeptBytes() == 0 && recorder.InFlightKeptBytes() == Budget, "an owner still in flight was counted as new open memory");
     recorder.Sync();
+}
+
+void PersistentOwnerAcrossBatchesCountsOnceInFlight() {
+    struct MemoryLeft {
+        MemoryLeft() { OverrideProcessMemoryLeftForTest(std::uint64_t{256} << 20u); }
+        ~MemoryLeft() { OverrideProcessMemoryLeftForTest(std::nullopt); }
+    } memoryLeft;
+    mock = MockDevice{};
+    std::weak_ptr<int> stagingWeak;
+    {
+        std::lock_guard gpu(AgcDriver::GuestMemory::GpuMutex());
+        Recorder recorder(mockContext());
+        auto staging = std::make_shared<int>(0);
+        stagingWeak = staging;
+        constexpr auto stagingBytes = std::size_t{64} << 20u;
+        for (int batch = 0; batch < 4; ++batch) {
+            recorder.Keep(staging, stagingBytes, KeptResourceCategory::DepthTransfer);
+            recorder.BoundKeptBytes();
+            if (recorder.Recording()) recorder.Submit();
+            Expect(recorder.InFlightKeptBytes() == stagingBytes, "persistent depth staging was charged more than once across in-flight batches");
+        }
+        Expect(recorder.Submissions() == 4 && mock.fenceWaits == 0, "persistent depth staging caused an early submission wait");
+        recorder.Sync();
+        Expect(recorder.InFlightKeptBytes() == 0, "persistent depth staging accounting survived the final fence");
+        staging.reset();
+    }
+    Expect(stagingWeak.expired(), "persistent depth staging references survived the final fence and GPU unlock");
 }
 
 double sharedKeptResourceRun(std::uint64_t& submits, std::uint64_t& waits) {
@@ -341,6 +373,32 @@ void BenchmarkSharedKeptResource() {
     for (auto& sample : samples) sample = sharedKeptResourceRun(submits, waits);
     std::sort(samples.begin(), samples.end());
     std::printf("shared kept-resource workload: 4 frames, 660 draw transactions per frame, 4 retained references per draw, 8 MiB shared allocation; submissions %llu, fence waits %llu, median %.3f ms\n", static_cast<unsigned long long>(submits), static_cast<unsigned long long>(waits), samples[1]);
+}
+
+void PersistentDepthStagingWorkload() {
+    struct MemoryLeft {
+        MemoryLeft() { OverrideProcessMemoryLeftForTest(std::uint64_t{256} << 20u); }
+        ~MemoryLeft() { OverrideProcessMemoryLeftForTest(std::nullopt); }
+    } memoryLeft;
+    mock = MockDevice{};
+    std::lock_guard gpu(AgcDriver::GuestMemory::GpuMutex());
+    Recorder recorder(mockContext());
+    auto staging = std::make_shared<int>(0);
+    constexpr auto stagingBytes = std::size_t{64} << 20u;
+    constexpr auto batches = 4;
+    std::size_t peakAccountedBytes = 0;
+    for (int batch = 0; batch < batches; ++batch) {
+        recorder.Keep(staging, stagingBytes, KeptResourceCategory::DepthTransfer);
+        recorder.BoundKeptBytes();
+        if (recorder.Recording()) recorder.Submit();
+        peakAccountedBytes = std::max(peakAccountedBytes, recorder.InFlightKeptBytes() + recorder.OpenKeptBytes());
+    }
+    const auto submittedBeforeDrain = recorder.Submissions();
+    const auto waitsBeforeDrain = mock.fenceWaits;
+    recorder.Sync();
+    std::printf("persistent-depth-staging-workload batches=%d owner_bytes=%zu submissions=%llu early_fence_waits=%llu peak_accounted_bytes=%zu drain_fence_waits=%llu\n",
+                batches, stagingBytes, static_cast<unsigned long long>(submittedBeforeDrain), static_cast<unsigned long long>(waitsBeforeDrain), peakAccountedBytes,
+                static_cast<unsigned long long>(mock.fenceWaits - waitsBeforeDrain));
 }
 
 template<typename Condition>
@@ -507,6 +565,10 @@ int main(int argc, char** argv) {
             BenchmarkSharedKeptResource();
             return failures == 0 ? 0 : 1;
         }
+        if (argc == 2 && std::string_view(argv[1]) == "--persistent-depth-staging-workload") {
+            PersistentDepthStagingWorkload();
+            return 0;
+        }
         {
             mock = MockDevice{};
             Recorder recorder(mockContext());
@@ -533,10 +595,11 @@ int main(int argc, char** argv) {
         }
         OpenBatchUnderBudget();
         InFlightWithinTwiceTheBudget();
-    LimitFollowsTheMemoryLeft();
+        LimitFollowsTheMemoryLeft();
         SyncedWithinTwiceTheBudget();
         CountFollowsEveryPath();
         SharedOwnerCountsOncePerBatch();
+        PersistentOwnerAcrossBatchesCountsOnceInFlight();
         RetentionGrowsWithoutDuplicates();
         RetentionAfterFailedSubmission();
         SubmittedWorkRunningFollowsTheLastBatch();

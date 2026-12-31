@@ -119,6 +119,27 @@ void graphicsDiagnosticThresholdTests() {
     Require(!AgcDriver::GraphicsDiagnostics::ClaimDuePresentThreshold(legacy, true, 402, 2, nextThreshold, captured, threshold), "the legacy sampler exceeded its draw limit");
 }
 
+void graphicsDiagnosticSceneDrawSelectionTests() {
+    using AgcDriver::GraphicsDiagnostics::EligibleSceneDrawSample;
+    Require(!EligibleSceneDrawSample(false, true, 1, 1, false, 3, 1, 0), "a draw without a color target was selected");
+    Require(!EligibleSceneDrawSample(true, false, 1, 1, false, 3, 1, 0), "a draw without a depth target was selected");
+    Require(!EligibleSceneDrawSample(true, true, 0, 1, false, 3, 1, 0), "a draw without a submission identifier was selected");
+    Require(!EligibleSceneDrawSample(true, true, 1, 0, false, 3, 1, 0), "a draw without a target identifier was selected");
+    Require(!EligibleSceneDrawSample(true, true, 1, 1, false, 0, 1, 0), "a zero-index direct draw was selected");
+    Require(!EligibleSceneDrawSample(true, true, 1, 1, false, 3, 0, 0), "a zero-instance direct draw was selected");
+    Require(!EligibleSceneDrawSample(true, true, 1, 1, true, 0, 0, 0), "an empty indirect draw was selected");
+    Require(EligibleSceneDrawSample(true, true, 1, 1, false, 3, 1, 0), "a populated depth-tested direct draw was rejected");
+    Require(EligibleSceneDrawSample(true, true, 1, 1, true, 0, 0, 2), "a populated indirect draw was rejected");
+    AgcDriver::GraphicsDiagnostics::PresentThresholds thresholds;
+    Require(AgcDriver::GraphicsDiagnostics::ParsePresentThresholds("0,100", thresholds), "scene sampler test thresholds were rejected");
+    std::size_t nextThreshold = 0;
+    std::uint64_t captured = 0;
+    std::uint64_t threshold = 0;
+    if (EligibleSceneDrawSample(true, false, 1, 1, false, 3, 1, 0)) AgcDriver::GraphicsDiagnostics::ClaimDuePresentThreshold(thresholds, false, 0, 2, nextThreshold, captured, threshold);
+    Require(nextThreshold == 0 && captured == 0, "an ineligible draw consumed a present threshold");
+    Require(EligibleSceneDrawSample(true, true, 1, 1, false, 3, 1, 0) && AgcDriver::GraphicsDiagnostics::ClaimDuePresentThreshold(thresholds, false, 0, 2, nextThreshold, captured, threshold), "a later eligible scene draw could not claim the pending threshold");
+}
+
 alignas(256) std::array<std::byte, 1024> colorMemory{};
 alignas(256) std::array<std::byte, 2048> sliceMemory{};
 alignas(256) std::array<std::uint8_t, 4> volumeKeyMemory{};
@@ -17167,6 +17188,7 @@ int main(int argc, char** argv) {
         }
         if (argc == 2 && std::string_view(argv[1]) == "--graphics-diagnostic-thresholds") {
             graphicsDiagnosticThresholdTests();
+            graphicsDiagnosticSceneDrawSelectionTests();
             return 0;
         }
         if (argc == 2 && std::string_view(argv[1]) == "--push-constant-assembly") {

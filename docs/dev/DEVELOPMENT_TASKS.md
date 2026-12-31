@@ -1,5 +1,12 @@
 # Development tasks
 
+## PRAGMATA 1b0c01b0 follow-up
+
+- Keep the owner-aware in-flight byte accounting and its per-batch references. The matched 64 MiB persistent staging test moves three waits out of `BoundKeptBytes` and into the explicit final drain; it does not reduce total waits in this four-batch test and does not establish FPS improvement.
+- Do not combine `VulkanDevice::SubmitRecorded` flushes without evidence that the guest boundary is redundant. Do not raise byte limits or change texture eviction policy from the current extract alone.
+- On the next physical run, compare `kept-byte-limit` submissions and waits, batch count per present, texture image recreations, retained GPU bytes and gameplay/cutscene presentation against the same e26 reference conditions. Leave intrusive GPU cost sampling off.
+- The draw-state sample must be a populated depth-tested direct or indirect scene draw with valid target and submission identifiers. The new selector preserves thresholds after no-op or uncorrelated draws. No global Y flip is authorized by the current samples.
+
 ## Physical graphics diagnostics for the next iPhone run (2026-12-30)
 
 - `APS5_GRAPHICS_DIAGNOSTICS=1` now emits fixed-size ten-second aggregates for sampled-texture eviction reasons (budget admission, idle expiration, pressure reclamation), entries created as images versus views, entries reconstructed after eviction, dedicated descriptor pool create/reuse, capacity overflow by descriptor type, descriptor allocation time, recorder submission reasons, repeated retained-resource owner categories, and each color-target memo proof field that invalidated reuse.

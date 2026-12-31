@@ -6093,7 +6093,12 @@ void reportSelectedGraphicsDraw(const Graphics::State& graphics, const Pm4::Draw
     }();
     static const auto drawLimit = std::min<std::uint64_t>(graphicsDiagnosticUnsigned("APS5_GRAPHICS_DIAGNOSTICS_DRAW_LIMIT", 4), 8);
     const auto presents = Graphics::Recorder::Presents();
-    if (drawLimit == 0 || schedule.thresholds.count == 0) return;
+    const bool indirect = draw.indirect.has_value();
+    const auto indirectRecordLimit = indirect ? draw.indirect->count : 0u;
+    const auto submission = trace != nullptr ? trace->submission : 0;
+    const auto target = trace != nullptr ? trace->target : 0;
+    if (drawLimit == 0 || schedule.thresholds.count == 0 || !GraphicsDiagnostics::EligibleSceneDrawSample(graphics.hasColorTarget, graphics.depth.has_value(), submission, target,
+                                                                                                             indirect, draw.indexCount, draw.instanceCount, indirectRecordLimit)) return;
     static std::mutex captureMutex;
     static std::uint64_t captured = 0;
     static std::size_t nextThreshold = 0;
@@ -6106,8 +6111,9 @@ void reportSelectedGraphicsDraw(const Graphics::State& graphics, const Pm4::Draw
     }
     const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     char line[4096]{};
-    std::size_t used = static_cast<std::size_t>(std::snprintf(line, sizeof(line), "[graphics-diag] utc_ms=%lld commit=%s dirty=%d sample=%llu threshold_present=%llu presents=%llu indices=%u instances=%u index_size=%u index_address=0x%llx trace=%llu submission=%llu queue=0x%x packet_offset=%zu target=0x%llx render=%ux%u has_color=%u colors=%zu depth=%u cull=0x%x front_face=%u viewport_exports=0x%x viewport_count=%zu scissor_count=%zu",
+    std::size_t used = static_cast<std::size_t>(std::snprintf(line, sizeof(line), "[graphics-diag] utc_ms=%lld commit=%s dirty=%d sample=%llu threshold_present=%llu presents=%llu indirect=%u indirect_records=%u dynamic_count=%u indices=%u instances=%u index_size=%u index_address=0x%llx trace=%llu submission=%llu queue=0x%x packet_offset=%zu target=0x%llx render=%ux%u has_color=%u colors=%zu depth=%u cull=0x%x front_face=%u viewport_exports=0x%x viewport_count=%zu scissor_count=%zu",
         static_cast<long long>(now), APS5_TRACE_COMMIT, APS5_TRACE_DIRTY, static_cast<unsigned long long>(ordinal), static_cast<unsigned long long>(threshold), static_cast<unsigned long long>(presents),
+        indirect ? 1u : 0u, indirectRecordLimit, indirect && draw.indirect->countIndirect ? 1u : 0u,
         draw.indexCount, draw.instanceCount, draw.indexSize, static_cast<unsigned long long>(draw.indexAddress),
         static_cast<unsigned long long>(trace != nullptr ? trace->token : 0), static_cast<unsigned long long>(trace != nullptr ? trace->submission : 0),
         trace != nullptr ? trace->queue : 0u, trace != nullptr ? trace->offset : 0u,
@@ -6146,10 +6152,10 @@ Graphics::DrawResult VulkanDevice::Draw(const Graphics::State& graphics, const P
     // GPU mutex); APS5_TRACE_DRAWS=1 restores them.
     static const bool traceDraws = std::getenv("APS5_TRACE_DRAWS") != nullptr;
     if (traceDraws) APS5_LOG_OUT("VulkanDevice::Draw indices=%u instances=%u indexSize=%u address=0x%llx shaders=%zu colorTarget=%u", draw.indexCount, draw.instanceCount, draw.indexSize, static_cast<unsigned long long>(draw.indexAddress), shaders.size(), static_cast<unsigned>(graphics.hasColorTarget));
-    static const bool graphicsDiagnostics = std::getenv("APS5_GRAPHICS_DIAGNOSTICS") != nullptr;
-    if (graphicsDiagnostics) reportSelectedGraphicsDraw(graphics, draw, trace);
     const auto context = Graphics::WithBorderColorTable(graphicsContext(), borderColorTable);
     const auto result = Graphics::Draw(context, graphics, draw, shaders, snapshots, recipe, trace, shape, prepared);
+    static const bool graphicsDiagnostics = std::getenv("APS5_GRAPHICS_DIAGNOSTICS") != nullptr;
+    if (graphicsDiagnostics && result == Graphics::DrawResult::Handled) reportSelectedGraphicsDraw(graphics, draw, trace);
     if (traceDraws) APS5_LOG_CHARS_OUT("VulkanDevice::Draw complete");
     return result;
 }
@@ -6768,6 +6774,8 @@ RecipeOutcome VulkanDevice::DrawFromRecipe(const Graphics::State& graphics, cons
         }
         return RecipeOutcome::Rebuild;
     }
+    static const bool graphicsDiagnostics = std::getenv("APS5_GRAPHICS_DIAGNOSTICS") != nullptr;
+    if (graphicsDiagnostics) reportSelectedGraphicsDraw(graphics, draw, trace);
     counters.proofPaths[static_cast<std::size_t>(outcome.proof.path)].fetch_add(1, std::memory_order_relaxed);
     counters.hits.fetch_add(1, std::memory_order_relaxed);
     if (profile) {

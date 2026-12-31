@@ -4323,6 +4323,8 @@ void Recorder::Keep(std::shared_ptr<void> object, std::size_t bytes, KeptResourc
     ensureOpen();
     open->kept.push_back(std::move(object));
     open->keptBytes += bytes;
+    open->newKeptBytes += bytes;
+    open->unownedKeptBytes += bytes;
 }
 
 bool Recorder::KeepWithOutstanding(const std::shared_ptr<void>& object) noexcept {
@@ -4352,8 +4354,20 @@ void Recorder::dropStaleHoldKept() {
 void Recorder::KeepBytes(const void* owner, std::size_t bytes) {
     if (owner == nullptr || bytes == 0) return;
     ensureOpen();
-    if (open->keptOwners.insert(owner).second) {
-        open->keptBytes += bytes;
+    if (!open->keptOwners.contains(owner)) {
+        const auto inFlight = inFlightKeptOwners.find(owner);
+        const bool chargedOpen = inFlight == inFlightKeptOwners.end();
+        auto keptBytes = bytes;
+        if (inFlight != inFlightKeptOwners.end()) {
+            keptBytes = std::max(keptBytes, inFlight->second.bytes);
+            if (bytes > inFlight->second.bytes) {
+                inFlightKeptBytes += bytes - inFlight->second.bytes;
+                inFlight->second.bytes = bytes;
+            }
+        }
+        open->keptOwners.emplace(owner, KeptByteOwner{keptBytes, chargedOpen});
+        open->keptBytes += keptBytes;
+        if (chargedOpen) open->newKeptBytes += keptBytes;
     }
 }
 
@@ -4496,7 +4510,7 @@ void Recorder::BoundKeptBytes() {
     if (validationFailure != nullptr) DrainValidationFailure();
     if (open != nullptr && open->endsAlone) Submit(SubmissionReason::IsolatedWork);
     keepWorkingSetRoom();
-    const auto openBytes = open != nullptr ? open->keptBytes : 0;
+    const auto openBytes = open != nullptr ? open->newKeptBytes : 0;
     if (openBytes < KeptBytesFloor && inFlightKeptBytes + DeferredBytes() <= 2 * KeptBytesFloor) return;
     const auto limit = KeptBytesLimit();
     const bool full = openBytes >= limit;
@@ -4506,6 +4520,12 @@ void Recorder::BoundKeptBytes() {
     const auto inFlightBeforeWait = inFlightKeptBytes;
     std::uint64_t waited = 0;
     finishInFlight([&] { return inFlightKeptBytes > inFlightLimit; }, waited);
+    if (open != nullptr && open->newKeptBytes >= limit) {
+        Submit(SubmissionReason::KeptByteLimit);
+        finishInFlight([&] { return inFlightKeptBytes > inFlightLimit; }, waited);
+        reportKeptBytes(limit, openBytes, inFlightBeforeWait, inFlightLimit, true, waited);
+        return;
+    }
     reportKeptBytes(limit, openBytes, inFlightBeforeWait, inFlightLimit, full, waited);
 }
 
@@ -5979,13 +5999,51 @@ void Recorder::Submit(SubmissionReason reason) {
         reportSubmissionReasons();
     }
     batch->submitStarted.store(true, std::memory_order_release);
-    const auto result = function(queueSubmit, "vkQueueSubmit")(context.queue, 1, &submission, batch->fence);
-    if (result == VK_ERROR_DEVICE_LOST) {
-        if (pace != nullptr) reportLostDevice(*pace);
-        const auto idle = context.Function<PFN_vkDeviceWaitIdle>("vkDeviceWaitIdle")(context.device);
-        if (idle != VK_SUCCESS && idle != VK_ERROR_DEVICE_LOST) std::terminate();
+    std::size_t registeredKeptOwners = 0;
+    inFlightKeptOwners.reserve(inFlightKeptOwners.size() + batch->keptOwners.size());
+    try {
+        for (const auto& [owner, kept] : batch->keptOwners) {
+            const auto [entry, inserted] = inFlightKeptOwners.try_emplace(owner, InFlightKeptByteOwner{kept.bytes, 0});
+            static_cast<void>(inserted);
+            ++entry->second.batches;
+            ++registeredKeptOwners;
+        }
+    } catch (...) {
+        for (const auto& ownerKept : batch->keptOwners) {
+            if (registeredKeptOwners == 0) break;
+            --registeredKeptOwners;
+            auto entry = inFlightKeptOwners.find(ownerKept.first);
+            if (--entry->second.batches == 0) inFlightKeptOwners.erase(entry);
+        }
+        throw;
     }
-    Check(result, "vkQueueSubmit recorder");
+    try {
+        const auto result = function(queueSubmit, "vkQueueSubmit")(context.queue, 1, &submission, batch->fence);
+        if (result == VK_ERROR_DEVICE_LOST) {
+            if (pace != nullptr) reportLostDevice(*pace);
+            const auto idle = context.Function<PFN_vkDeviceWaitIdle>("vkDeviceWaitIdle")(context.device);
+            if (idle != VK_SUCCESS && idle != VK_ERROR_DEVICE_LOST) std::terminate();
+        }
+        Check(result, "vkQueueSubmit recorder");
+    } catch (...) {
+        for (const auto& ownerKept : batch->keptOwners) {
+            if (registeredKeptOwners == 0) break;
+            --registeredKeptOwners;
+            auto entry = inFlightKeptOwners.find(ownerKept.first);
+            if (--entry->second.batches == 0) inFlightKeptOwners.erase(entry);
+        }
+        throw;
+    }
+    for (const auto& [owner, kept] : batch->keptOwners) {
+        auto& entry = inFlightKeptOwners.at(owner);
+        if (entry.batches == 1) {
+            inFlightKeptBytes += entry.bytes;
+        } else if (kept.bytes > entry.bytes) {
+            inFlightKeptBytes += kept.bytes - entry.bytes;
+            entry.bytes = kept.bytes;
+        }
+    }
+    inFlightKeptBytes += batch->unownedKeptBytes;
     if (batch->guestWork) LibcRunReportMilestone_nid_no_patch(2);
     batch->submitted = true;
     batch->serial = ++submissions;
@@ -6016,7 +6074,6 @@ void Recorder::Submit(SubmissionReason reason) {
         progressWatcher->Submitted(batch->serial);
     }
     inFlight.push_back(std::move(batch));
-    inFlightKeptBytes += inFlight.back()->keptBytes;
     if (activeRecorder == this) pendingLabelSince.store(NoPendingLabel, std::memory_order_release);
 }
 
@@ -6496,7 +6553,24 @@ bool Recorder::Reap() {
 }
 
 void Recorder::finish(std::unique_ptr<Batch> batch, bool wait, int source, bool releaseNow, bool publishActions) {
-    inFlightKeptBytes -= batch->keptBytes;
+    inFlightKeptBytes -= batch->unownedKeptBytes;
+    for (const auto& [owner, kept] : batch->keptOwners) {
+        auto entry = inFlightKeptOwners.find(owner);
+        Require(entry != inFlightKeptOwners.end() && entry->second.batches != 0, "finished batch has no in-flight kept-byte owner");
+        if (--entry->second.batches != 0) continue;
+        inFlightKeptBytes -= entry->second.bytes;
+        if (open != nullptr) {
+            if (auto current = open->keptOwners.find(owner); current != open->keptOwners.end() && !current->second.chargedOpen) {
+                if (entry->second.bytes > current->second.bytes) {
+                    open->keptBytes += entry->second.bytes - current->second.bytes;
+                    current->second.bytes = entry->second.bytes;
+                }
+                open->newKeptBytes += current->second.bytes;
+                current->second.chargedOpen = true;
+            }
+        }
+        inFlightKeptOwners.erase(entry);
+    }
     // The batch's writes stay published until its completions ran, on every exit path.
     struct Finishing {
         Recorder& recorder;

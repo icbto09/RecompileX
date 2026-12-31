@@ -18,6 +18,12 @@ struct PresentThresholds {
     std::size_t count = 0;
 };
 
+inline bool EligibleSceneDrawSample(bool hasColorTarget, bool hasDepthTarget, std::uint64_t submission, std::uint64_t target, bool indirect, std::uint32_t indices,
+                                    std::uint32_t instances, std::uint32_t indirectRecordLimit) {
+    if (!hasColorTarget || !hasDepthTarget || submission == 0 || target == 0) return false;
+    return indirect ? indirectRecordLimit != 0 : indices != 0 && instances != 0;
+}
+
 inline bool ParsePresentThresholds(std::string_view text, PresentThresholds& result) {
     result = {};
     if (text.empty()) return false;

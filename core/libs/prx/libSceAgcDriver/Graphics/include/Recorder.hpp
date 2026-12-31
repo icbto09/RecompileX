@@ -261,7 +261,7 @@ public:
     enum class UploadScratch : std::uint8_t { Tiled = 0, Linear, Count };
     std::shared_ptr<DeviceBuffer> UploadScratchBuffer(UploadScratch kind, std::size_t bytes);
     static constexpr VkPipelineStageFlags UploadScratchReuseStages = VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
-    std::size_t OpenKeptBytes() const { return open != nullptr ? open->keptBytes : 0; }
+    std::size_t OpenKeptBytes() const { return open != nullptr ? open->newKeptBytes : 0; }
     void FlushDeferredReleases();
     static constexpr std::size_t KeptBytesBudget = std::size_t{512} << 20u;
     static constexpr std::size_t KeptBytesFloor = std::size_t{32} << 20u;
@@ -898,6 +898,14 @@ private:
         std::uint32_t slot = 0;
         std::uint64_t batch = 0;
     };
+    struct KeptByteOwner {
+        std::size_t bytes = 0;
+        bool chargedOpen = false;
+    };
+    struct InFlightKeptByteOwner {
+        std::size_t bytes = 0;
+        std::size_t batches = 0;
+    };
     static_assert(std::is_nothrow_move_constructible_v<SampleSegment> && std::is_nothrow_move_assignable_v<SampleSegment>);
     struct Batch {
         std::uint64_t sampleBatch = 0;
@@ -907,7 +915,9 @@ private:
         VkFence fence = VK_NULL_HANDLE;
         std::vector<std::shared_ptr<void>> kept;
         std::size_t keptBytes = 0;
-        std::unordered_set<const void*> keptOwners;
+        std::size_t newKeptBytes = 0;
+        std::size_t unownedKeptBytes = 0;
+        std::unordered_map<const void*, KeptByteOwner> keptOwners;
         std::vector<GpuWork> work;
         std::uint32_t draws = 0;
         bool endsAlone = false;
@@ -1276,6 +1286,7 @@ private:
     std::vector<std::shared_ptr<void>> holdKept;
     std::uint64_t holdKeptSerial = 0;
     std::deque<std::unique_ptr<Batch>> inFlight;
+    std::unordered_map<const void*, InFlightKeptByteOwner> inFlightKeptOwners;
     std::exception_ptr validationFailure;
     // Batches popped from inFlight whose completions have not run yet: their writes stay in the
     // snapshot (a rebuild from inside a completion must not drop them) until finish returns.

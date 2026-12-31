@@ -3158,7 +3158,7 @@ bool recordDrawCommandsImpl(const Context& context, VkCommandBuffer commands, co
     bool emitted = false;
     if (context.recorder != nullptr) context.recorder->NoteSampledDraw(commands);
     const auto recorded = [&](std::uint32_t index) {
-        if (trace != nullptr && context.recorder != nullptr) {
+        if (trace != nullptr && trace->token != 0 && context.recorder != nullptr) {
             context.recorder->NoteDrawTraceToken(trace->token);
             CaptureTrace::Log("draw-recorded token=%llu batch=%llu submission=%llu queue=%u offset=%zu target=%llx subdraw=%u", static_cast<unsigned long long>(trace->token), static_cast<unsigned long long>(context.recorder->OpenBatchSerial()), static_cast<unsigned long long>(trace->submission), trace->queue, trace->offset, static_cast<unsigned long long>(trace->target), index);
         }
