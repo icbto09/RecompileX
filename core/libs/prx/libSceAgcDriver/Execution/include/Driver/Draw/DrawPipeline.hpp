@@ -105,6 +105,7 @@ private:
         bool draw = false;
         bool store = false;
         CommitKind kind = CommitKind::Other;
+        std::uint64_t program = 0;
     };
     DrawPipeline() = default;
     void enqueue(Item item);

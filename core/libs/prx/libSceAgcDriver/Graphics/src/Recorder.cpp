@@ -1,6 +1,7 @@
 #include <stdexcept>
 #include "prx/libSceAgcDriver/Execution/include/AsyncLog.hpp"
 #include "prx/libc/include/HostThread.hpp"
+#include "prx/libSceAgcDriver/Execution/include/PictureTimeline.hpp"
 #include "prx/libSceAgcDriver/Execution/include/ProfileOutput.hpp"
 #include "prx/libSceAgcDriver/Execution/include/CaptureTrace.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Mutex.hpp"
@@ -129,6 +130,8 @@ std::size_t BeginSyncSite(int source, const void* site) {
     return previous;
 }
 
+constexpr std::array<const char*, 5> SyncSourceNames{"idle", "pending-write", "recorded-store", "address-based", "other"};
+
 void CountSiteWait(double ms) {
     if (activeSyncSite == NoSyncSite || activeSyncSite >= syncSites.size()) return;
     auto& entry = syncSites[activeSyncSite];
@@ -139,14 +142,13 @@ void CountSiteWait(double ms) {
 // The sites by wait, longest first, as "source@+offset syncs/batches/wait" (offsets symbolize with
 // nm against the driver's image like the [guestmem] callers; +0x0 is the overflow entry).
 std::string SyncSiteReport() {
-    static const char* const names[5] = {"idle", "pending-write", "recorded-store", "address-based", "other"};
     std::vector<const SyncSiteWaits*> order;
     for (const auto& entry : syncSites) order.push_back(&entry);
     std::sort(order.begin(), order.end(), [](const SyncSiteWaits* a, const SyncSiteWaits* b) { return a->waitedMs > b->waitedMs; });
     std::string report;
     for (std::size_t i = 0; i < order.size() && i < 8; ++i) {
         char text[96];
-        std::snprintf(text, sizeof(text), " %s@+0x%llx %llu/%llu/%.1fs", names[order[i]->source], order[i]->site != nullptr ? GuestMemory::CodeOffset(order[i]->site) : 0ull, static_cast<unsigned long long>(order[i]->syncs), static_cast<unsigned long long>(order[i]->batches), order[i]->waitedMs / 1000);
+        std::snprintf(text, sizeof(text), " %s@+0x%llx %llu/%llu/%.1fs", SyncSourceNames[order[i]->source], order[i]->site != nullptr ? GuestMemory::CodeOffset(order[i]->site) : 0ull, static_cast<unsigned long long>(order[i]->syncs), static_cast<unsigned long long>(order[i]->batches), order[i]->waitedMs / 1000);
         report += text;
     }
     return report;
@@ -6447,6 +6449,7 @@ bool Recorder::syncThroughUnlocked(std::uint64_t address, std::uint64_t end, int
         // totals of the [recorder] line keep their meaning; the unlocked count says how many were
         // not held. The relock's wait for the mutex is kept apart (the [lock] line also counts it
         // under 'hook' waits, for a cross-check).
+        AgcDriver::PictureTimeline::Get().Add(AgcDriver::PictureTimeline::Cause::GpuResults, GuestMemory::ReadSiteName(readSite), address, end - address, start, waited);
         syncWaitedMs[source] += ms;
         CountThreadSync(source, ms);
         CountSiteWait(ms);
@@ -6633,6 +6636,7 @@ void Recorder::finish(std::unique_ptr<Batch> batch, bool wait, int source, bool 
                 if (!enabled) return;
                 const auto now = std::chrono::steady_clock::now();
                 const auto ms = std::chrono::duration<double, std::milli>(now - start).count();
+                AgcDriver::PictureTimeline::Get().Add(AgcDriver::PictureTimeline::Cause::GpuResults, SyncSourceNames[static_cast<std::size_t>(source)], 0, 0, start, now);
                 waitedMs += ms;
                 syncWaitedMs[source] += ms;
                 ++waits;

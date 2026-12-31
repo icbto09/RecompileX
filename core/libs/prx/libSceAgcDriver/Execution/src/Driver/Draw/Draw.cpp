@@ -9,6 +9,7 @@
 #include "prx/libSceAgcDriver/Execution/include/Driver/Memory/DrawWriteRanges.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Synchronization/DeferredLabels.hpp"
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
+#include "prx/libSceAgcDriver/Execution/include/PictureTimeline.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PerformanceTimer.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Pm4.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/State.hpp"
@@ -442,7 +443,9 @@ struct CpuIndirectProgram {
     std::uint64_t variant = 0;
     std::uint32_t recordWords = 0;
     bool meshRefused = false;
-    bool drew = false;
+    bool drewBefore = false;
+    bool drewNow = false;
+    bool emptyNow = false;
     bool leftToGpu = false;
     std::uint32_t uses = 0;
     std::uint32_t usesBefore = std::numeric_limits<std::uint32_t>::max();
@@ -455,12 +458,22 @@ struct CpuIndirectProgram {
             usesBefore = current - present <= recent ? uses : std::numeric_limits<std::uint32_t>::max();
             uses = 0;
             present = current;
+            if (drewNow || emptyNow) drewBefore = drewNow;
+            drewNow = false;
+            emptyNow = false;
         }
         ++uses;
     }
 
-    bool RarelyUsed() const {
-        constexpr std::uint32_t most = 4;
+    void NoteRead(bool drew, bool waited) {
+        drewNow |= drew;
+        emptyNow |= !drew && waited;
+    }
+
+    bool Drew() const { return drewBefore || drewNow; }
+
+    bool RarelyUsed(bool mesh) const {
+        const std::uint32_t most = mesh ? 4 : 8;
         return usesBefore <= most && uses <= most;
     }
 };
@@ -762,6 +775,7 @@ DrawVerdict Driver::draw(QueueState& queue, std::span<const std::uint32_t> packe
     tail.programs = writesPrograms ? &writablePrograms : &decode->programs;
     const auto& programs = *tail.programs;
     if (std::any_of(programs.begin(), programs.end(), [](const DrawProgram& program) { return SkippedShader(program.binary.codeAddress); })) return drawn();
+    if (!programs.empty()) PictureTimeline::Program(programs.front().binary.codeAddress);
     const bool emptyIndirectSkip = EmptyIndirectSkip();
     auto& cpuIndirectPrograms = CpuIndirectPrograms();
     const auto recordDraws = [&](const Pm4::DrawArguments& arguments) { return arguments.count != 0 && arguments.instances != 0 && (!drawParameters.indexed || !drawParameters.indirect->indexLimitKnown || arguments.firstVertexOrIndex < drawParameters.indexCount); };
@@ -782,9 +796,10 @@ DrawVerdict Driver::draw(QueueState& queue, std::span<const std::uint32_t> packe
         };
         const bool candidate = known != cpuIndirectPrograms.end() && !known->second.classified && ((graphics.stages.mesh && !Graphics::LeaseWritesMayBePending()) || known->second.leftToGpu || Graphics::IndirectRecordsReadOnCpu(known->second.variant));
         bool leftToGpu = false;
+        const bool argumentsPending = known != cpuIndirectPrograms.end() && (argumentRanges.Queued() || argumentRanges.OnGpu());
         if (known != cpuIndirectPrograms.end()) {
             known->second.NoteUse(Graphics::Recorder::Presents());
-            leftToGpu = candidate && argumentsLeftToGpu && pipelined && pipelinedIndirect && known->second.drew && known->second.RarelyUsed() && (argumentRanges.Queued() || argumentRanges.OnGpu());
+            leftToGpu = candidate && argumentsLeftToGpu && pipelined && pipelinedIndirect && known->second.Drew() && known->second.RarelyUsed(graphics.stages.mesh.has_value()) && argumentsPending;
             known->second.leftToGpu = leftToGpu;
             if (pipelined && !leftToGpu && (known->second.classified || candidate)) argumentRanges.WaitForQueuedWriters();
         }
@@ -797,7 +812,7 @@ DrawVerdict Driver::draw(QueueState& queue, std::span<const std::uint32_t> packe
             const auto records = ReadIndirectRecords(*localDevice, indirect);
             if (profile) Graphics::IndirectReads().Read(programs.front().binary.codeAddress, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - readStart).count());
             const bool any = std::any_of(records.begin(), records.end(), recordDraws);
-            known->second.drew = any;
+            known->second.NoteRead(any, argumentsPending);
             if (!any) {
                 if (profile) Graphics::CountEmptyIndirectDraw(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - readStart).count());
                 timing.Mark("empty_indirect_skipped");

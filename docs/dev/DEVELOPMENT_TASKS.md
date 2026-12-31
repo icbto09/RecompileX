@@ -1,19 +1,16 @@
 # Development tasks
 
-## After the three title waits (2026-12-31)
+## Make the title's stages overlap (2026-12-31)
 
-- Compare the next title log with `e001b1d5`: the address-based reuse line should no longer refuse for "writes", `[syncwait]` should lose the wait under the sampled lookup, and `[indirect-reads]` should list the programs used once per picture rarely or not at all. If frame time does not follow, the committer's own work per draw is the next target, not another wait.
-- Still waiting at the title: shader memory captures that need a pointer the GPU has just written (about 51 waits, 550 ms in ten seconds), and one wait per picture for the multi draw with about 20 uses. For the captures, find which program reads the pointer and whether the capture can follow the write on the GPU before changing anything.
-- Render passes break about 78 times per picture, mostly for write-backs, image transitions and new batches. Dispatches take about 55 ms of a picture. Both cost CPU and GPU time and are the largest remaining items after the waits.
-- Do not build the vertex module transformation proposed below unless `[indirect-reads]` still names a program that needs its base vertex or start instance on the CPU.
-- The orientation correction is confirmed at the title. Gameplay and cutscenes still need a look.
+- Read the `[picture]` lines of the next title log before changing anything. List every wait of the packet thread in one picture and remove them as one change. Judge a change by the picture time and by the packet thread's waiting total, not by the total of one cause.
+- Known waits per title picture: arguments of the counted multi draw (mesh, about 24 uses), arguments of the vertex program with about four uses, one shader memory read of a word the GPU writes every picture (inside the resource walk of an indirect draw; its writer is unknown), and waits for the whole queue before packets 0x93, 0x10 and the flip.
+- After that the committer limits the title. It needs about 79 ms per picture for about 520 items. About 65 storage uploads and 123 write-backs per picture, made because images share memory, are part of that and break render passes.
+- Lower resolution: look for a size the title itself takes from its settings or from the system before considering anything in the driver. A change of the title's own data would be an exception to the no-title-hacks rule and needs the user's approval.
+- Memory: find the owner of the 410 MB step, then lower the peak at the first film. `[working-set]` lines show when room is short.
 
 ## After the mesh orientation correction (2026-12-31)
 
-- Confirm on the phone that the title scene, gameplay and cutscenes are upright, with the interface still upright. `APS5_MESH_VIEWPORT_MIRROR=0` restores the previous picture for a comparison. Do not add a global flip, and do not change front-face or cull decoding for this symptom.
-- Take new performance numbers before choosing further work. The title's own culling and screen-space passes used mirrored depth until now, so earlier draw counts and transfer volumes may not hold.
-- Next performance target: indirect draws on the vertex path that read their base vertex or start instance as a value. Read the `[indirect-reads]` line first; it says for each program whether the word is read, shared or conflicting, and whether it has a draw index. For a single record without a draw index, a vertex module in which the load of that forwarded user word is replaced by `BaseVertex` or `BaseInstance`, and in which an unfolded `VertexIndex` or `InstanceIndex` has the same base subtracted, lets the GPU read the record in place. Do it as a module transformation in the driver, like `UnpackVertexInputs`, with its own variant identity, so that `core/shader/recompiler` and the shader caches stay as they are. Refuse it when the resource walk uses the word or a per-instance attribute would move. MSL has no draw index, so multi-record draws that need one have to be recorded one by one.
-- Read the refusing check on the address-based reuse line before changing `noteReusable`. About 580 of the 617 draw misses in ten seconds at the title come from there, and a rebuild costs roughly 1 ms more than a reuse.
+- The title is upright on the phone. Gameplay and cutscenes still need a look. Do not add a global flip, and do not change front-face or cull decoding.
 - Do not enable unit shadows on iOS for the storage image pairs, and do not start another change to kept-byte accounting, memory limits or texture eviction without new evidence.
 - When the MoltenVK or SPIRV-Cross pin changes, convert a mesh module with a position variable of its own and look for the negated `y`. If it is there, `LooseMeshPositionsInverted` must exclude that version.
 

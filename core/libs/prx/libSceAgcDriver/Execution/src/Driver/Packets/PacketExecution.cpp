@@ -1,3 +1,4 @@
+#include "prx/libSceAgcDriver/Execution/include/PictureTimeline.hpp"
 #include "prx/libSceAgcDriver/Execution/include/ProfileOutput.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Driver.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Dispatch/IndirectDispatch.hpp"
@@ -30,6 +31,12 @@
 namespace AgcDriver::DriverDetail {
 
 namespace {
+
+void reportPicture() {
+    static const bool profile = std::getenv("APS5_PROFILE_DRAW") != nullptr;
+    if (!profile) return;
+    for (const auto& line : PictureTimeline::Get().Picture(Graphics::Recorder::Presents(), PictureTimeline::Clock::now())) AgcDriver::ProfilePrint_nid_no_patch("%s\n", line.c_str());
+}
 
 
 struct RingOrder {
@@ -427,6 +434,8 @@ void Driver::execute(Submission& submission) {
 
         timing.Mark("device_lock");
         GuestMemory::SetCurrentPacket(header == FlipPacketHeader ? 0xffffu : opcode, submission.queue);
+        PictureTimeline::Program(0);
+        if (header == FlipPacketHeader && submission.queue == 0) reportPicture();
         CaptureTrace::Log("packet submission=%llu queue=%x offset=%zu header=%08x words=%zu", static_cast<unsigned long long>(submission.serial), submission.queue, cursor, header, packet.size());
         if (predicated) {
             landPendingWaits(submission.queue);

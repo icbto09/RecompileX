@@ -6,6 +6,7 @@
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
 #include "prx/libSceAgcDriver/Execution/include/HandoffSpin.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PerformanceTrace.hpp"
+#include "prx/libSceAgcDriver/Execution/include/PictureTimeline.hpp"
 #include "prx/libSceAgcDriver/Execution/include/ProfileCounter.hpp"
 #include "prx/libSceAgcDriver/Execution/include/ProfileOutput.hpp"
 #include "prx/libSceAgcDriver/Execution/include/ThreadPriority.hpp"
@@ -555,12 +556,17 @@ void DrawPipeline::enqueue(Item item) {
             idle.wait(lock);
         }
         fullWaitNs += elapsedNs(start);
+        PictureTimeline::Get().Add(PictureTimeline::Cause::QueuedWork, "room in the queue", 0, 0, start, std::chrono::steady_clock::now());
         rethrowFailure();
     }
     depthSum += items.size();
     ++enqueued;
     heldReadRanges.Add(item.reads.size());
     countWrites(item.writes, true);
+    item.program = PictureTimeline::Program();
+    if (auto& timeline = PictureTimeline::Get(); timeline.Sampling()) {
+        for (const auto& [begin, end] : item.writes) timeline.Wrote(KindNames[static_cast<std::size_t>(item.kind)], begin, end);
+    }
     items.push_back(std::move(item));
     outstanding.fetch_add(1, std::memory_order_release);
     if (!thread.joinable()) {
@@ -648,12 +654,16 @@ void DrawPipeline::run() {
         ~CommitterScope() { committerPipeline = nullptr; }
     } const committerScope{this};
     PerformanceTrace::BindThread("draw committer");
+    PictureTimeline::Bind(PictureTimeline::Track::Commits);
     ReserveCommitterCore();
     StartCommitterSampler();
     static const bool timed = std::getenv("APS5_PROFILE_DRAW") != nullptr || std::getenv("APS5_PIPELINE_STATS") != nullptr;
     for (;;) {
         Commit* commit = nullptr;
         bool isDraw = false;
+        const char* kindName = nullptr;
+        const bool sampled = PictureTimeline::Get().Sampling();
+        const auto idleSince = commitClock(sampled);
         SpinUntil(HandoffSpinWindow(), [&] { return outstanding.load(std::memory_order_acquire) != 0; });
         {
             std::unique_lock lock(mutex);
@@ -663,7 +673,10 @@ void DrawPipeline::run() {
             if (items.empty()) break;
             commit = stopped ? nullptr : &items.front().commit;
             isDraw = items.front().draw;
+            kindName = KindNames[static_cast<std::size_t>(items.front().kind)];
+            PictureTimeline::Program(items.front().program);
         }
+        if (sampled) PictureTimeline::Get().Add(PictureTimeline::Cause::NoWork, nullptr, 0, 0, idleSince, std::chrono::steady_clock::now());
         const auto start = commitClock(timed);
         std::exception_ptr fatal;
         bool failed = false;
@@ -681,6 +694,7 @@ void DrawPipeline::run() {
             fatal = std::current_exception();
         }
         const auto spent = timed ? static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(commitClock(timed) - start).count()) : 0u;
+        if (timed && spent >= 1000000) PictureTimeline::Get().Add(PictureTimeline::Cause::LongItem, kindName, 0, 0, start, start + std::chrono::nanoseconds(spent));
         if (fatal != nullptr && !stopped) {
             stopped = true;
             if (!shutdown) Driver::Get().ReportFailure(fatal);
@@ -755,6 +769,7 @@ void DrawPipeline::Drain(DrainReason reason, std::uint32_t opcode, const char* s
     rethrowFailure();
     lock.unlock();
     if (trace != nullptr) trace->Add(DrainScopes[index], site, start, std::chrono::steady_clock::now());
+    PictureTimeline::Get().Add(PictureTimeline::Cause::QueuedWork, site, 0, 0, start, std::chrono::steady_clock::now());
 }
 
 bool DrawPipeline::writersQueued(std::span<const Range> ranges) const {
@@ -798,6 +813,7 @@ void DrawPipeline::DrainWriters(DrainReason reason, std::span<const Range> range
     rethrowFailure();
     lock.unlock();
     if (trace != nullptr) trace->Add(DrainScopes[index], site, start, std::chrono::steady_clock::now());
+    if (!ranges.empty()) PictureTimeline::Get().Add(PictureTimeline::Cause::QueuedWork, site, ranges.front().first, ranges.front().second - ranges.front().first, start, std::chrono::steady_clock::now());
 }
 
 std::uint64_t DrawPipeline::DrainRequestsByOpcode(std::uint32_t opcode) {

@@ -1,0 +1,8 @@
+add_test_executable(agc_picture_timeline_tests EXCLUDE_FROM_ALL tests/PictureTimeline.cpp)
+target_include_directories(agc_picture_timeline_tests PRIVATE ${LIBS_INCLUDE_DIR})
+set_target_properties(agc_picture_timeline_tests PROPERTIES CXX_EXTENSIONS OFF)
+configure_windows_unwind(agc_picture_timeline_tests)
+
+if(BUILD_TESTING)
+    agc_add_default_test(agc_picture_timeline_tests)
+endif()

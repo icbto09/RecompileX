@@ -10,6 +10,7 @@
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
 #include "prx/libc/include/GuestAllocations.hpp"
 #include "prx/libSceAgcDriver/Execution/include/WorkerSampler.hpp"
+#include "prx/libSceAgcDriver/Execution/include/PictureTimeline.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PerformanceTimer.hpp"
 #include <algorithm>
 #include <chrono>
@@ -191,6 +192,7 @@ void Driver::run(std::uint32_t id) noexcept {
     auto& costs = submissionCosts(id);
     try {
         PerformanceTrace::BindThread(role);
+        PictureTimeline::Bind(id == 0 ? PictureTimeline::Track::Packets : PictureTimeline::Track::Compute);
         for (;;) {
             submission = Submission{};
             struct Running {
@@ -245,6 +247,8 @@ void Driver::run(std::uint32_t id) noexcept {
 #endif
                 };
 
+                PictureTimeline::Program(0);
+                const auto searchedSince = std::chrono::steady_clock::now();
                 bool resumeIdleStore = false;
                 while (!ready()) {
                     if (!completionsPending() || (id != 0 && Graphics::Recorder::PendingCompletionLabels() == 0)) {
@@ -360,6 +364,8 @@ void Driver::run(std::uint32_t id) noexcept {
                 }
                 submission = std::move(pending.front());
                 pending.pop_front();
+                const auto foundAt = std::chrono::steady_clock::now();
+                PictureTimeline::Get().Add(PictureTimeline::Cause::NoWork, nullptr, 0, 0, searchedSince, foundAt);
                 worker.executingPacket.store(0, std::memory_order_relaxed);
                 if (QueueCensusEnabled()) worker.census = censusSegment(submission);
                 if (APS5_ENABLE_TIMING_LOG) submission.dequeuedAt = std::chrono::steady_clock::now();
@@ -378,6 +384,7 @@ void Driver::run(std::uint32_t id) noexcept {
                         StallWatch stall(id);
                         while (!released() && !poll(released)) stall.Check("order behind other queues for event", submission.received, &lock);
                     }
+                    PictureTimeline::Get().Add(PictureTimeline::Cause::Label, "order behind other queues", 0, 0, foundAt, std::chrono::steady_clock::now());
                     rethrowFailure();
                 }
                 if (id != 0) {

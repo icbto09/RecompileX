@@ -1,5 +1,27 @@
 # RecompileX development status
 
+## Why the last three title changes did not show, and the picture timeline (2026-12-31)
+
+Player `76fa656b` presents 55 and 59 title pictures in ten seconds, against 47 to 53 before. That is within the spread of earlier runs. The changes did what they were built for in part only, and the estimate in the entry below was wrong:
+
+- **Draws that write are reused.** Rebuilt address-based draws fell from about 560 to 34 in ten seconds, and a commit from about 210 to 179 µs.
+- **The sampled image wait was misread.** The 1,120 ms under "unknown" in `[syncwait]` belong to the presenter, which waits for the picture it is about to show. The same count and time stand in the `[present]` line. That wait is normal and holds nothing up. The committer's own wait in the sampled lookup was about 4 to 6 % of its samples and is gone.
+- **The rare indirect draws no longer wait, but the next program does.** Arguments waited 1,436 ms before and 1,471 ms after. A vertex program with just over four uses per picture was above the limit and now waits where the three others did, for the same GPU work.
+
+The general reason matters more. The packet thread has work queued all the time (a submission waits 142 ms before it starts), so its time is the picture time. It computes for about 27 ms of 164. The committer needs 79 ms and the GPU 68 ms. These three add up to the picture time, so the stages run one after the other instead of side by side. Every wait on the packet thread waits for the same committer and GPU work, and removing one gives its time to the next. Only the removal of all of them lets the stages overlap. The committer would then limit the title to about 10 to 12 FPS and the GPU to about 15. Reports that add waits up by cause cannot show this.
+
+`[picture]` lines, printed with `APS5_PROFILE_DRAW`, lay out one picture every ten seconds. The first line gives the working and waiting time of the packet thread, the commit thread and the compute queues. Up to 40 lines follow in time order with the longest waits: when, how long, for what, which program and address, and which queued item wrote it. Outside the sampled picture the cost is one relaxed load per hook.
+
+The limit for leaving indirect arguments to the GPU is now eight uses per picture for vertex programs. Mesh programs keep four.
+
+### The run's end
+
+After the title, with the first film and the new scene loading, the GPU holds 7.3 to 7.6 GB against a budget of 6.8 to 7.2 GB. Pictures then take 183 to 608 ms on the GPU, and the log ends without an error. This looks like the system ending the app for memory. About 410 MB that no allocation explains appeared at once at about 72 s. An earlier log shows the same step, others do not, so it comes from neither this change nor the last one. Its owner is unknown.
+
+### Rendering at a lower resolution
+
+The title renders its scene at 1920x1080 and scales to 3840x2160 by itself, while the phone shows 2670x1502. It does so although the library reports a 1080p screen, and no size other than these and their halves appears, so it does not adapt its resolution. The driver can already upscale a smaller output with FSR. Forcing a smaller scene from the driver is a different matter: the title's compute programs address pixels by absolute position with sizes from their own constants, and its images share memory that the driver keeps in the console's layout. Every such program would need changing. At present the GPU's share of the picture that anything waits for is about a quarter, so a lower resolution would bring about one more picture per second. It becomes the main lever once the stages overlap.
+
 ## Title frame time: three waits removed (2026-12-31)
 
 Player `e001b1d5` shows PRAGMATA's 3D scenes upright on the iPhone, so the mesh orientation correction is confirmed there. Mesh draws at the title fell from about 2,120 to 153 in ten seconds, which fits occlusion culling that now compares the right rows. The title still presents only 47 to 53 pictures in ten seconds. Of the roughly 190 ms of a picture, the draw committer works for about 101 ms, the packet thread computes for about 40 ms, and waits for the GPU take about 50 ms.
@@ -7,12 +29,12 @@ Player `e001b1d5` shows PRAGMATA's 3D scenes upright on the iPhone, so the mesh 
 The log names three waits that repeat in every picture and that nothing in the title requires:
 
 - **Address-based draws that write were never reused.** About 560 draws in ten seconds were refused reuse, all for the reason "writes", and each was built again at 2.1 to 2.5 ms, about 23 ms per picture. The refusal predates the write tracking that `SpacePartsInPlace` already checks for draws that only read. A draw that writes is now reused under the same conditions.
-- **A sampled image flushed pending storage results by waiting for the GPU.** The committer waited 1,120 ms in ten seconds in `StorageTexture::FlushPending` under the sampled lookup, about 25 ms per picture. When the lookup uploads from the host import, the upload is itself GPU work, so a recorded barrier behind the write-back is enough. Lookups that read guest memory on the CPU still wait. `APS5_NO_SAMPLED_FLUSH_GPU_ORDERED` restores the wait.
+- **A sampled image flushed pending storage results by waiting for the GPU.** The committer waited in `StorageTexture::FlushPending` under the sampled lookup in 4 to 6 % of its samples. (This entry first gave 1,120 ms in ten seconds; the entry above corrects that.) When the lookup uploads from the host import, the upload is itself GPU work, so a recorded barrier behind the write-back is enough. Lookups that read guest memory on the CPU still wait. `APS5_NO_SAMPLED_FLUSH_GPU_ORDERED` restores the wait.
 - **Rare indirect draws waited for their own arguments.** Three programs used once per picture and one multi draw waited about 200 times in ten seconds for the draw queue and as often for the GPU, about 30 ms per picture together. The entry below supposed that these programs need their base vertex on the CPU. They do not: a program is put on the CPU path when its records look settled at the first draw, and that check does not see in-place GPU writes, so the same programs were learned again and waited again. A program used at most four times per picture, whose last read drew something and whose arguments a queued or recorded write still changes, now leaves its arguments to the GPU. Programs with many uses keep the CPU read, because one wait there skips hundreds of empty draws. `APS5_NO_INDIRECT_LEFT_TO_GPU` restores the previous behaviour.
 
 The packet thread also waited for the whole draw queue when it only needed the writers of one range. `DrawPipeline::DrainWriters` ends once no queued item writes the range any more. It serves indirect arguments, vertex decoding and shader memory captures. `APS5_DRAIN_WHOLE_QUEUE` restores the full wait.
 
-The three waits add up to about 78 ms per picture on paper. The gain will be smaller, because the committer and the packet thread partly overlap, and it is not measured. The GPU needs about 62 ms for a title picture when the phone is cool, so without less GPU work the title cannot pass about 16 FPS.
+The run described above shows that the waits did not add up as this entry first assumed. The GPU needs about 62 ms for a title picture when the phone is cool, so without less GPU work the title cannot pass about 16 FPS.
 
 New coverage: `agc_driver_draw_pipeline_writer_drain_tests` holds a later item and requires the wait to end without it; `agc_driver_indirect_draw_left_to_gpu` compares pictures whose arguments a dispatch writes just before; the storage flush test samples an image with a pending result and fails when the wait is restored; the address reuse test gained a draw that writes across two imports. The 62 driver test programs give the same results as before in the default, the pipelined and the phone-like configuration. These runs used a software Vulkan device. No Apple object was compiled and no player was built; shader sources, cache keys, MoltenVK and compiler flags are unchanged.
 
