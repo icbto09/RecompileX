@@ -183,7 +183,16 @@ public:
         std::uint64_t keptSets = 0;
         std::uint64_t reusedSets = 0;
     };
+    struct DiagnosticCounters {
+        std::uint64_t dedicatedCreated = 0;
+        std::uint64_t dedicatedReused = 0;
+        std::array<std::uint64_t, 5> capacityOverflow{};
+        std::uint64_t allocationCalls = 0;
+        std::uint64_t allocationNanoseconds = 0;
+        std::uint64_t allocationMaxNanoseconds = 0;
+    };
     Stats Counters() const;
+    DiagnosticCounters TakeDiagnosticCounters();
 
 private:
     Context context;
@@ -205,6 +214,7 @@ private:
     std::map<std::pair<VkDescriptorSetLayout, std::uint32_t>, std::vector<SetAllocation>> recycled;
     std::vector<SetAllocation> kept;
     Stats stats;
+    DiagnosticCounters diagnosticCounters;
 };
 
 enum class ContentKeyComponent : std::size_t { Layout, BufferWord0, BufferWord1, BufferWord2, BufferWord3, Image, Sampler, ShaderData, Other, DrawTarget, Count };

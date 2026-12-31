@@ -1991,7 +1991,7 @@ bool Recorder::RecordQueuedLabelsOver(std::uint64_t address, std::size_t bytes) 
 void Recorder::SubmitActiveBatch() {
     GuestMemory::TagGpuLockSite(GuestMemory::GpuLockSite::Label);
     std::lock_guard gpu(GuestMemory::GpuMutex());
-    if (auto* recorder = Active(); recorder != nullptr) recorder->Submit();
+    if (auto* recorder = Active(); recorder != nullptr) recorder->Submit(SubmissionReason::LabelBoundary);
 }
 
 Recorder::OwnLabelLookup Recorder::LookupOwnLabelBytes(std::uint64_t address, std::span<std::byte> bytes, std::uint32_t queue) {
@@ -4246,6 +4246,33 @@ constexpr std::array<const char*, static_cast<std::size_t>(KeptResourceCategory:
     "other", "upload-scratch", "texture-upload", "texture-transfer", "texture-writeback", "depth-transfer", "guest-buffer-transfer", "multisample-conversion"
 };
 
+constexpr std::array<const char*, static_cast<std::size_t>(SubmissionReason::Count)> SubmissionReasonNames{
+    "explicit", "isolated-work", "kept-byte-limit", "working-set-reclaim", "epoch-boundary", "synchronization", "pending-write", "validation-failure", "flush", "early-label", "forced-label", "label-boundary", "presentation-boundary"
+};
+
+std::array<std::atomic<std::uint64_t>, static_cast<std::size_t>(SubmissionReason::Count)> submissionReasonCounts{};
+
+void reportSubmissionReasons() {
+    static std::atomic<std::uint64_t> events{0};
+    if ((events.fetch_add(1, std::memory_order_relaxed) & 0x7fu) != 0) return;
+    const auto now = std::chrono::steady_clock::now();
+    const auto nowTicks = std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count();
+    static std::atomic<std::int64_t> lastReportTicks{0};
+    auto last = lastReportTicks.load(std::memory_order_relaxed);
+    if (nowTicks - last < std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::seconds(10)).count() || !lastReportTicks.compare_exchange_strong(last, nowTicks, std::memory_order_relaxed)) return;
+    char line[768]{};
+    const auto utcMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    std::size_t used = static_cast<std::size_t>(std::snprintf(line, sizeof(line), "[graphics-diag] utc_ms=%lld commit=%s dirty=%d recorder submissions (10 s):", static_cast<long long>(utcMs), APS5_TRACE_COMMIT, APS5_TRACE_DIRTY));
+    for (std::size_t index = 0; index < submissionReasonCounts.size() && used < sizeof(line); ++index) {
+        const auto count = submissionReasonCounts[index].exchange(0, std::memory_order_relaxed);
+        if (count == 0) continue;
+        const auto written = std::snprintf(line + used, sizeof(line) - used, " %s=%llu", SubmissionReasonNames[index], static_cast<unsigned long long>(count));
+        if (written > 0) used += std::min(static_cast<std::size_t>(written), sizeof(line) - used);
+    }
+    if (used < sizeof(line) - 1) std::snprintf(line + used, sizeof(line) - used, "\n");
+    std::fputs(line, stderr);
+}
+
 void reportRepeatedKeptCategories() {
     if (!graphicsDiagnosticsEnabled()) return;
     static std::atomic<std::uint64_t> events{0};
@@ -4429,11 +4456,11 @@ void Recorder::NoteDispatch(const GpuWork& work) {
 void Recorder::SeparateSlowDispatch(const GpuWork& work) {
     if (pace == nullptr || open == nullptr || !GuestMemory::GpuMutex().HeldByThisThread()) return;
     if (costsCommands()) {
-        Submit();
+        Submit(SubmissionReason::IsolatedWork);
         return;
     }
     if (open->work.empty() && open->draws == 0) return;
-    if (pace->Alone(work) || pace->Untried(work.program)) Submit();
+    if (pace->Alone(work) || pace->Untried(work.program)) Submit(SubmissionReason::IsolatedWork);
 }
 
 std::uint32_t Recorder::DispatchParts(const GpuWork& work) const {
@@ -4467,13 +4494,13 @@ void Recorder::ReportProgramCode(std::uint64_t program) {
 void Recorder::BoundKeptBytes() {
     if (!GuestMemory::GpuMutex().HeldByThisThread()) return;
     if (validationFailure != nullptr) DrainValidationFailure();
-    if (open != nullptr && open->endsAlone) Submit();
+    if (open != nullptr && open->endsAlone) Submit(SubmissionReason::IsolatedWork);
     keepWorkingSetRoom();
     const auto openBytes = open != nullptr ? open->keptBytes : 0;
     if (openBytes < KeptBytesFloor && inFlightKeptBytes + DeferredBytes() <= 2 * KeptBytesFloor) return;
     const auto limit = KeptBytesLimit();
     const bool full = openBytes >= limit;
-    if (full) Submit();
+    if (full) Submit(SubmissionReason::KeptByteLimit);
     const auto inFlightLimit = InFlightKeptBytesLimit();
     if (DeferredBytes() != 0 && inFlightKeptBytes + DeferredBytes() > inFlightLimit) DestroyDeferred(TakeDeferred(), false);
     const auto inFlightBeforeWait = inFlightKeptBytes;
@@ -4526,7 +4553,7 @@ void Recorder::keepWorkingSetRoom() {
         [&] {
             std::uint64_t waited = 0;
             finished = true;
-            Submit();
+            Submit(SubmissionReason::WorkingSetReclaim);
             finishInFlight([] { return true; }, waited);
             if (DeferredBytes() != 0) DestroyDeferred(TakeDeferred(), false);
         },
@@ -5854,6 +5881,10 @@ void Recorder::FailNextSubmitsForTest(unsigned count) {
 }
 
 void Recorder::Submit() {
+    Submit(SubmissionReason::Explicit);
+}
+
+void Recorder::Submit(SubmissionReason reason) {
     PerformanceTimer frameTiming("Recorder.Submit");
     // The work count is cleared even when nothing is open: the driver counts a dispatch after its
     // call returns (outside the mutex), so a submit by another thread in between leaves a stale
@@ -5942,6 +5973,11 @@ void Recorder::Submit() {
     if (context.queryBatchesNeedFence && batch->fence == VK_NULL_HANDLE && holdsQueries) batch->fence = takeFence();
     DestroyDeferredAtIdle(context);
     const auto submitStart = std::chrono::steady_clock::now();
+    const auto reasonIndex = static_cast<std::size_t>(reason);
+    if (graphicsDiagnosticsEnabled() && reasonIndex < submissionReasonCounts.size()) {
+        submissionReasonCounts[reasonIndex].fetch_add(1, std::memory_order_relaxed);
+        reportSubmissionReasons();
+    }
     batch->submitStarted.store(true, std::memory_order_release);
     const auto result = function(queueSubmit, "vkQueueSubmit")(context.queue, 1, &submission, batch->fence);
     if (result == VK_ERROR_DEVICE_LOST) {
@@ -5985,7 +6021,7 @@ void Recorder::Submit() {
 }
 
 std::uint64_t Recorder::SubmitAndEpoch() {
-    Submit();
+    Submit(SubmissionReason::EpochBoundary);
     return inFlight.empty() ? 0 : submissions;
 }
 
@@ -6090,7 +6126,7 @@ void Recorder::Sync() {
     PerformanceTimer frameTiming("Recorder.Sync");
     const auto source = std::exchange(announcedSource, 4);
     const void* site = std::exchange(announcedSite, nullptr);
-    Submit();
+    Submit(SubmissionReason::Synchronization);
     // Counted only when something is waited for: an idle recorder's Sync is free and would only
     // swamp the site table with the callers that check nothing first.
     const auto previousSite = inFlight.empty() ? activeSyncSite : BeginSyncSite(source, site != nullptr ? site : __builtin_return_address(0));
@@ -6266,7 +6302,7 @@ bool Recorder::syncThroughUnlocked(std::uint64_t address, std::uint64_t end, int
     // SyncThrough disabled everything is the target as well.
     std::uint64_t targetSerial = 0;
     if (!SyncThroughEnabled() || (open != nullptr && overlaps(*open, address, end))) {
-        Submit();
+        Submit(SubmissionReason::PendingWrite);
         targetSerial = submissions;
     } else {
         for (auto it = inFlight.rbegin(); it != inFlight.rend(); ++it) {
@@ -6406,7 +6442,7 @@ void Recorder::DrainValidationFailure() {
     if (validationFailure == nullptr) return;
     if (open != nullptr) {
         try {
-            Submit();
+            Submit(SubmissionReason::ValidationFailure);
         } catch (...) {
         }
     }

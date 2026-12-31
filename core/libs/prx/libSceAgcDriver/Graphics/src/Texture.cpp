@@ -6886,7 +6886,7 @@ void StorageTexture::FlushDumpSelected(const char* reason) {
             }
         }
         if (!selected.empty()) {
-            if (auto* recorder = Recorder::Active(); recorder != nullptr && recorder->Recording()) recorder->Submit();
+            if (auto* recorder = Recorder::Active(); recorder != nullptr && recorder->Recording()) recorder->Submit(SubmissionReason::IsolatedWork);
             for (const auto& texture : selected) {
                 const auto& context = texture->context;
                 Check(context.Function<PFN_vkDeviceWaitIdle>("vkDeviceWaitIdle")(context.device), "private image readback wait");
@@ -7416,7 +7416,7 @@ bool FlushTableKeys(std::span<const std::pair<std::uint64_t, std::uint64_t>> key
     if (!flushed) return false;
     auto* recorder = Recorder::Active();
     if (recorder == nullptr) return false;
-    recorder->Submit();
+    recorder->Submit(SubmissionReason::PendingWrite);
     return true;
 }
 

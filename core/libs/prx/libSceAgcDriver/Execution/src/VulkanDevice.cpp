@@ -1,6 +1,7 @@
 #include "prx/libSceAgcDriver/Execution/include/MeshWorkGroupLimits.hpp"
 #include "prx/libSceAgcDriver/Graphics/shaders/SplitSelect_spv.h"
 #include "prx/libSceAgcDriver/Execution/include/HostStall.hpp"
+#include "prx/libSceAgcDriver/Execution/include/GraphicsDiagnosticThresholds.hpp"
 #include "prx/libSceAgcDriver/Execution/include/ProfileOutput.hpp"
 #include "prx/libc/include/HostThread.hpp"
 #include "prx/libc/include/PreciseWait.hpp"
@@ -3751,7 +3752,7 @@ void VulkanDevice::SubmitRecorded(bool reapFirst) {
     // Not for cross-queue submitters: a retired batch's write-back may sync a later batch under the
     // mutex (see the header), which a poller or compute worker must never do for queue 0.
     if (reapFirst && OpportunisticReap()) state->recorder->Reap();
-    state->recorder->Submit();
+    state->recorder->Submit(Graphics::SubmissionReason::Flush);
 }
 
 bool VulkanDevice::SubmittedWorkRunning() const {
@@ -3862,7 +3863,7 @@ int VulkanDevice::WriteLabelOnGpu(std::uint64_t address, std::span<const std::by
     };
     const auto submitForEarlyLabel = [&](bool reapAfter) {
         if (recorder.Recording()) {
-            recorder.Submit();
+            recorder.Submit(Graphics::SubmissionReason::EarlyLabel);
             reapAfter |= OpportunisticReap();
         }
         state->earlyLabelReapOwed |= reapAfter;
@@ -3970,7 +3971,7 @@ int VulkanDevice::WriteLabelOnGpu(std::uint64_t address, std::span<const std::by
     GuestMemory::MarkWritten(address, bytes.size());
     // Debug aid: APS5_LABEL_SUBMIT_NOW=1 submits every label at once, as before.
     static const bool submitNow = std::getenv("APS5_LABEL_SUBMIT_NOW") != nullptr;
-    if (submitNow) recorder.Submit();
+    if (submitNow) recorder.Submit(Graphics::SubmissionReason::ForcedLabel);
     return 0;
 }
 
@@ -6078,18 +6079,35 @@ std::size_t appendGraphicsDiagnosticColor(char* line, std::size_t used, std::siz
 }
 
 void reportSelectedGraphicsDraw(const Graphics::State& graphics, const Pm4::DrawParameters& draw, const Graphics::DrawTraceContext* trace) {
-    static const auto afterPresents = graphicsDiagnosticUnsigned("APS5_GRAPHICS_DIAGNOSTICS_AFTER_PRESENTS", 0);
+    struct Schedule {
+        GraphicsDiagnostics::PresentThresholds thresholds;
+        bool repeatAtThreshold = false;
+    };
+    static const auto schedule = [] {
+        Schedule value;
+        if (const char* text = std::getenv("APS5_GRAPHICS_DIAGNOSTICS_PRESENT_THRESHOLDS"); text != nullptr && GraphicsDiagnostics::ParsePresentThresholds(text, value.thresholds)) return value;
+        value.thresholds.values[0] = graphicsDiagnosticUnsigned("APS5_GRAPHICS_DIAGNOSTICS_AFTER_PRESENTS", 0);
+        value.thresholds.count = 1;
+        value.repeatAtThreshold = true;
+        return value;
+    }();
     static const auto drawLimit = std::min<std::uint64_t>(graphicsDiagnosticUnsigned("APS5_GRAPHICS_DIAGNOSTICS_DRAW_LIMIT", 4), 8);
     const auto presents = Graphics::Recorder::Presents();
-    if (presents < afterPresents || drawLimit == 0) return;
-    static std::atomic<std::uint64_t> captured{0};
-    auto ordinal = captured.load(std::memory_order_relaxed);
-    while (ordinal < drawLimit && !captured.compare_exchange_weak(ordinal, ordinal + 1, std::memory_order_relaxed)) {}
-    if (ordinal >= drawLimit) return;
+    if (drawLimit == 0 || schedule.thresholds.count == 0) return;
+    static std::mutex captureMutex;
+    static std::uint64_t captured = 0;
+    static std::size_t nextThreshold = 0;
+    std::uint64_t ordinal = 0;
+    std::uint64_t threshold = 0;
+    {
+        std::lock_guard lock(captureMutex);
+        if (!GraphicsDiagnostics::ClaimDuePresentThreshold(schedule.thresholds, schedule.repeatAtThreshold, presents, drawLimit, nextThreshold, captured, threshold)) return;
+        ordinal = captured - 1;
+    }
     const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     char line[4096]{};
-    std::size_t used = static_cast<std::size_t>(std::snprintf(line, sizeof(line), "[graphics-diag] utc_ms=%lld commit=%s dirty=%d draw=%llu presents=%llu indices=%u instances=%u index_size=%u index_address=0x%llx trace=%llu submission=%llu queue=0x%x packet_offset=%zu target=0x%llx render=%ux%u has_color=%u colors=%zu depth=%u cull=0x%x front_face=%u viewport_exports=0x%x viewport_count=%zu scissor_count=%zu",
-        static_cast<long long>(now), APS5_TRACE_COMMIT, APS5_TRACE_DIRTY, static_cast<unsigned long long>(ordinal), static_cast<unsigned long long>(presents),
+    std::size_t used = static_cast<std::size_t>(std::snprintf(line, sizeof(line), "[graphics-diag] utc_ms=%lld commit=%s dirty=%d sample=%llu threshold_present=%llu presents=%llu indices=%u instances=%u index_size=%u index_address=0x%llx trace=%llu submission=%llu queue=0x%x packet_offset=%zu target=0x%llx render=%ux%u has_color=%u colors=%zu depth=%u cull=0x%x front_face=%u viewport_exports=0x%x viewport_count=%zu scissor_count=%zu",
+        static_cast<long long>(now), APS5_TRACE_COMMIT, APS5_TRACE_DIRTY, static_cast<unsigned long long>(ordinal), static_cast<unsigned long long>(threshold), static_cast<unsigned long long>(presents),
         draw.indexCount, draw.instanceCount, draw.indexSize, static_cast<unsigned long long>(draw.indexAddress),
         static_cast<unsigned long long>(trace != nullptr ? trace->token : 0), static_cast<unsigned long long>(trace != nullptr ? trace->submission : 0),
         trace != nullptr ? trace->queue : 0u, trace != nullptr ? trace->offset : 0u,

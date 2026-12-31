@@ -244,6 +244,11 @@ struct TextureCache {
         std::uint64_t evicted = 0;
         std::uint64_t passed = 0;
         std::uint64_t stale = 0;
+        std::array<std::uint64_t, 3> evictedByReason{};
+        std::uint64_t createdImages = 0;
+        std::uint64_t createdViews = 0;
+        std::uint64_t remadeImages = 0;
+        std::uint64_t remadeViews = 0;
     } counts;
     std::chrono::steady_clock::time_point countsReported = std::chrono::steady_clock::now();
     VkPhysicalDevice budgetDevice = VK_NULL_HANDLE;
@@ -325,6 +330,15 @@ bool SamplerCacheDisabled() {
 bool TextureHashEnabled() {
     static const bool disabled = std::getenv("APS5_NO_TEXTURE_HASH") != nullptr;
     return !disabled;
+}
+
+bool GraphicsDiagnosticsEnabled() {
+    static const bool enabled = std::getenv("APS5_GRAPHICS_DIAGNOSTICS") != nullptr;
+    return enabled;
+}
+
+bool DescriptorDiagnosticsEnabled() {
+    return GraphicsDiagnosticsEnabled();
 }
 
 std::list<CachedTexture>::iterator findTexture(TextureCache& cache, const TextureKey& key) {
@@ -454,6 +468,7 @@ bool admitTexture(TextureCache& cache, const TextureKey& key, std::uint64_t inco
             cache.evictedUses.Remember(back->key, back->use);
             eraseTexture(cache, back);
             ++cache.counts.evicted;
+            if (GraphicsDiagnosticsEnabled()) ++cache.counts.evictedByReason[0];
         }
     }
     return true;
@@ -479,13 +494,15 @@ SnapshotsHeld snapshotsHeld(const TextureCache& cache) {
 
 void reportCacheCounts(TextureCache& cache, std::uint64_t budget) {
     static const bool profile = std::getenv("APS5_PROFILE_DRAW") != nullptr;
-    if (!profile) return;
+    static const bool diagnostics = GraphicsDiagnosticsEnabled();
+    if (!profile && !diagnostics) return;
     const auto now = std::chrono::steady_clock::now();
     if (now - cache.countsReported < std::chrono::seconds(10)) return;
     cache.countsReported = now;
     const auto held = snapshotsHeld(cache);
     const auto counts = std::exchange(cache.counts, {});
-    AgcDriver::ProfilePrint_nid_no_patch("[texture-cache] (10 s): %llu textures cached, %llu of them made again after an eviction, %llu used uncached (first use this frame with the least recently used entry used this frame or the last, or a later use with it used this frame), %llu evicted, %llu held ones passed over, %llu found changed; %llu MiB in %zu entries, budget %llu MiB, frame %llu; host copies of guest bytes kept to compare: %llu MiB in %llu entries + %llu MiB spare, %llu more entries keep %llu KiB of page digests instead (none in the budget)\n", static_cast<unsigned long long>(counts.inserted), static_cast<unsigned long long>(counts.remade), static_cast<unsigned long long>(counts.uncached), static_cast<unsigned long long>(counts.evicted), static_cast<unsigned long long>(counts.passed), static_cast<unsigned long long>(counts.stale), static_cast<unsigned long long>(cache.bytes >> 20u), cache.entries.size(), static_cast<unsigned long long>(budget >> 20u), static_cast<unsigned long long>(Recorder::Presents()), static_cast<unsigned long long>(held.copyBytes >> 20u), static_cast<unsigned long long>(held.copyEntries), static_cast<unsigned long long>(cache.spareBytes >> 20u), static_cast<unsigned long long>(held.digestEntries), static_cast<unsigned long long>(held.digestBytes >> 10u));
+    if (profile) AgcDriver::ProfilePrint_nid_no_patch("[texture-cache] (10 s): %llu textures cached, %llu of them made again after an eviction, %llu used uncached (first use this frame with the least recently used entry used this frame or the last, or a later use with it used this frame), %llu evicted, %llu held ones passed over, %llu found changed; %llu MiB in %zu entries, budget %llu MiB, frame %llu; host copies of guest bytes kept to compare: %llu MiB in %llu entries + %llu MiB spare, %llu more entries keep %llu KiB of page digests instead (none in the budget)\n", static_cast<unsigned long long>(counts.inserted), static_cast<unsigned long long>(counts.remade), static_cast<unsigned long long>(counts.uncached), static_cast<unsigned long long>(counts.evicted), static_cast<unsigned long long>(counts.passed), static_cast<unsigned long long>(counts.stale), static_cast<unsigned long long>(cache.bytes >> 20u), cache.entries.size(), static_cast<unsigned long long>(budget >> 20u), static_cast<unsigned long long>(Recorder::Presents()), static_cast<unsigned long long>(held.copyBytes >> 20u), static_cast<unsigned long long>(held.copyEntries), static_cast<unsigned long long>(cache.spareBytes >> 20u), static_cast<unsigned long long>(held.digestEntries), static_cast<unsigned long long>(held.digestBytes >> 10u));
+    if (diagnostics) std::fprintf(stderr, "[graphics-diag] texture-cache (10 s): evicted budget=%llu idle=%llu pressure=%llu; entries created image=%llu view=%llu; recreated after eviction image=%llu view=%llu; content-changed=%llu\n", static_cast<unsigned long long>(counts.evictedByReason[0]), static_cast<unsigned long long>(counts.evictedByReason[1]), static_cast<unsigned long long>(counts.evictedByReason[2]), static_cast<unsigned long long>(counts.createdImages), static_cast<unsigned long long>(counts.createdViews), static_cast<unsigned long long>(counts.remadeImages), static_cast<unsigned long long>(counts.remadeViews), static_cast<unsigned long long>(counts.stale));
 }
 
 struct ImageMemoEntry {
@@ -1446,6 +1463,7 @@ std::shared_ptr<Texture> lookupSampledTexture(const Context& context, std::span<
         const CacheHold reclaimable(sampledCacheReclaimable);
         return std::make_shared<Texture>(context, std::forward<decltype(args)>(args)...);
     };
+    bool viewReconstruction = false;
     if (source != nullptr) {
         entry.source = source;
         entry.sourceVersion = source->Version();
@@ -1462,6 +1480,7 @@ std::shared_ptr<Texture> lookupSampledTexture(const Context& context, std::span<
             entry.texture = createTexture(source, resource, components, Texture::SrgbExpandTag{});
             entry.texture->RefreshDepthCopy();
         } else {
+            viewReconstruction = true;
             entry.texture = createTexture(source, resource, components);
         }
         entry.accounted = entry.texture->AllocationBytes();
@@ -1506,6 +1525,10 @@ std::shared_ptr<Texture> lookupSampledTexture(const Context& context, std::span<
         counters.snapshots.fetch_add(1, std::memory_order_relaxed);
         if (*keys == DccKeys::Uncompressed && !pending && !entry.slabs.has_value() && !entry.committed.has_value() && entry.generation != 0 && bytes == guestBytes) noteSampledMemory(address, guestBytes, entry.generation);
     }
+    if (GraphicsDiagnosticsEnabled()) {
+        if (viewReconstruction) ++cache.counts.createdViews;
+        else ++cache.counts.createdImages;
+    }
     const auto budget = sampledBudget(context, cache);
     auto texture = entry.texture;
     const auto madeRecord = [&] {
@@ -1535,6 +1558,10 @@ std::shared_ptr<Texture> lookupSampledTexture(const Context& context, std::span<
     if (const auto evicted = cache.evictedUses.Take(key); evicted.Seen()) {
         lastUse = evicted;
         ++cache.counts.remade;
+        if (GraphicsDiagnosticsEnabled()) {
+            if (viewReconstruction) ++cache.counts.remadeViews;
+            else ++cache.counts.remadeImages;
+        }
     }
     entry.use = lastUse;
     entry.use.Note(Recorder::SubmittedBatches(), entry.present);
@@ -2497,6 +2524,7 @@ static std::uint64_t releaseTextureCaches(std::uint64_t bytes, bool newImage, bo
                 cache.evictedUses.Remember(it->key, it->use);
                 eraseTexture(cache, it);
                 ++cache.counts.evicted;
+                if (GraphicsDiagnosticsEnabled()) ++cache.counts.evictedByReason[2];
                 ++sampledEntries;
                 freed = ImageMemoryReleasedBytes() - releasedBefore;
             };
@@ -2678,6 +2706,7 @@ std::uint64_t ReleaseIdleSampledTextures(std::uint64_t idlePresents) {
         const auto next = std::next(it);
         eraseTexture(cache, it);
         ++cache.counts.evicted;
+        if (GraphicsDiagnosticsEnabled()) ++cache.counts.evictedByReason[1];
         it = next;
     }
     return ImageMemoryReleasedBytes() - releasedBefore;
@@ -3973,6 +4002,8 @@ void ShaderResources::buildComplete() {
         if (BuildProfiled()) {
             timing.completeMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - stageStart).count();
             addBuildPhase(BuildPhase::StageB, timing.completeMs);
+        }
+        if (BuildProfiled() || DescriptorDiagnosticsEnabled()) {
             reportDescriptorCaches();
         }
     } catch (...) {
@@ -4167,7 +4198,11 @@ void ShaderResources::reportDescriptorCaches() const {
     const auto descriptors = context.descriptorCache != nullptr ? context.descriptorCache->Counters() : DescriptorCache::Stats{};
     const auto samplerHits = context.samplerCache != nullptr ? context.samplerCache->Hits() : 0;
     const auto samplerMisses = context.samplerCache != nullptr ? context.samplerCache->Misses() : 0;
-    AgcDriver::ProfilePrint_nid_no_patch("[descriptors] layouts %llu hits / %llu created, sets %llu from %llu pools and %llu dedicated pools, samplers %llu hits / %llu created\n", static_cast<unsigned long long>(descriptors.layoutHits), static_cast<unsigned long long>(descriptors.layoutMisses), static_cast<unsigned long long>(descriptors.sets), static_cast<unsigned long long>(descriptors.pools), static_cast<unsigned long long>(descriptors.dedicatedPools), static_cast<unsigned long long>(samplerHits), static_cast<unsigned long long>(samplerMisses));
+    if (BuildProfiled()) AgcDriver::ProfilePrint_nid_no_patch("[descriptors] layouts %llu hits / %llu created, sets %llu from %llu pools and %llu dedicated pools, samplers %llu hits / %llu created\n", static_cast<unsigned long long>(descriptors.layoutHits), static_cast<unsigned long long>(descriptors.layoutMisses), static_cast<unsigned long long>(descriptors.sets), static_cast<unsigned long long>(descriptors.pools), static_cast<unsigned long long>(descriptors.dedicatedPools), static_cast<unsigned long long>(samplerHits), static_cast<unsigned long long>(samplerMisses));
+    if (DescriptorDiagnosticsEnabled() && context.descriptorCache != nullptr) {
+        const auto diagnostic = context.descriptorCache->TakeDiagnosticCounters();
+        std::fprintf(stderr, "[graphics-diag] descriptors (10 s): dedicated created=%llu reused=%llu; capacity overflow storage-buffer=%llu sampled-image=%llu storage-image=%llu sampler=%llu other=%llu; allocation calls=%llu total=%.3fms max=%.3fms\n", static_cast<unsigned long long>(diagnostic.dedicatedCreated), static_cast<unsigned long long>(diagnostic.dedicatedReused), static_cast<unsigned long long>(diagnostic.capacityOverflow[0]), static_cast<unsigned long long>(diagnostic.capacityOverflow[1]), static_cast<unsigned long long>(diagnostic.capacityOverflow[2]), static_cast<unsigned long long>(diagnostic.capacityOverflow[3]), static_cast<unsigned long long>(diagnostic.capacityOverflow[4]), static_cast<unsigned long long>(diagnostic.allocationCalls), static_cast<double>(diagnostic.allocationNanoseconds) / 1'000'000.0, static_cast<double>(diagnostic.allocationMaxNanoseconds) / 1'000'000.0);
+    }
 }
 
 constexpr std::size_t CompactTableKeyWords = 8192;
@@ -6576,17 +6611,38 @@ std::uint32_t SetDescriptorLimit(const Context& context, VkDescriptorType type, 
 constexpr std::uint32_t ChainPoolSets = 1024;
 constexpr std::array<VkDescriptorPoolSize, 4> ChainPoolSizes{{{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4096}, {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1024}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1024}, {VK_DESCRIPTOR_TYPE_SAMPLER, 512}}};
 constexpr std::array<VkDescriptorPoolSize, 4> ChainPoolCreateSizes{{{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4096 + 2}, {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1024}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1024}, {VK_DESCRIPTOR_TYPE_SAMPLER, 512}}};
+
 }
 
 DescriptorCache::SetAllocation DescriptorCache::Allocate(VkDescriptorSetLayout layout, std::span<const VkDescriptorPoolSize> sizes, bool updateAfterBind, std::optional<std::uint32_t> variableCount) {
+    const bool diagnostics = DescriptorDiagnosticsEnabled();
+    const auto allocationStart = diagnostics ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    std::array<std::uint64_t, ChainPoolSizes.size()> overflow{};
     bool fits = true;
     for (const auto& size : sizes) {
         const auto limit = SetDescriptorLimit(context, size.type, updateAfterBind);
         Require(size.descriptorCount <= limit, "descriptor set exceeds the device's per-set descriptor limit");
         const auto capacity = std::find_if(ChainPoolSizes.begin(), ChainPoolSizes.end(), [&](const auto& item) { return item.type == size.type; });
-        if (capacity == ChainPoolSizes.end() || size.descriptorCount > capacity->descriptorCount) fits = false;
+        if (capacity == ChainPoolSizes.end()) {
+            fits = false;
+            if (diagnostics) ++overflow.back();
+        }
+        else if (size.descriptorCount > capacity->descriptorCount) {
+            fits = false;
+            if (diagnostics) ++overflow[static_cast<std::size_t>(capacity - ChainPoolSizes.begin())];
+        }
     }
     std::lock_guard lock(mutex);
+    if (diagnostics) {
+        for (std::size_t index = 0; index < overflow.size(); ++index) diagnosticCounters.capacityOverflow[index] += overflow[index];
+    }
+    const auto recordAllocationTime = [&] {
+        if (!diagnostics) return;
+        const auto elapsed = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - allocationStart).count());
+        ++diagnosticCounters.allocationCalls;
+        diagnosticCounters.allocationNanoseconds += elapsed;
+        diagnosticCounters.allocationMaxNanoseconds = std::max(diagnosticCounters.allocationMaxNanoseconds, elapsed);
+    };
     const auto allocate = context.Resolved(&DeviceFunctions::allocateDescriptorSets, "vkAllocateDescriptorSets");
     const std::uint32_t variable = variableCount.value_or(0u);
     VkDescriptorSetVariableDescriptorCountAllocateInfoEXT variableInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_VARIABLE_DESCRIPTOR_COUNT_ALLOCATE_INFO_EXT};
@@ -6607,6 +6663,8 @@ DescriptorCache::SetAllocation DescriptorCache::Allocate(VkDescriptorSetLayout l
             dedicated.push_back(reused.pool);
             ++stats.reusedSets;
             ++stats.sets;
+            if (diagnostics) ++diagnosticCounters.dedicatedReused;
+            recordAllocationTime();
             return reused;
         }
         const auto pool = CreateSetPool(context, sizes, updateAfterBind);
@@ -6620,6 +6678,8 @@ DescriptorCache::SetAllocation DescriptorCache::Allocate(VkDescriptorSetLayout l
         dedicated.push_back(pool);
         ++stats.dedicatedPools;
         ++stats.sets;
+        if (diagnostics) ++diagnosticCounters.dedicatedCreated;
+        recordAllocationTime();
         return {set, pool, 0, updateAfterBind, layout, std::vector<VkDescriptorPoolSize>(sizes.begin(), sizes.end()), variableCount, {}};
     }
     auto& chain = updateAfterBind ? updateAfterBindPools : pools;
@@ -6632,6 +6692,7 @@ DescriptorCache::SetAllocation DescriptorCache::Allocate(VkDescriptorSetLayout l
         if (result == VK_SUCCESS) {
             ++stats.sets;
             ++pool.liveSets;
+            recordAllocationTime();
             return {set, pool.handle, index - 1, updateAfterBind, VK_NULL_HANDLE, {}, variableCount, {}};
         }
         if (result != VK_ERROR_OUT_OF_POOL_MEMORY && result != VK_ERROR_FRAGMENTED_POOL) Check(result, "vkAllocateDescriptorSets");
@@ -6653,6 +6714,7 @@ DescriptorCache::SetAllocation DescriptorCache::Allocate(VkDescriptorSetLayout l
     Check(allocate(context.device, &allocation, &set), "vkAllocateDescriptorSets");
     chain.back().liveSets = 1;
     ++stats.sets;
+    recordAllocationTime();
     return {set, pool, chain.size() - 1, updateAfterBind, VK_NULL_HANDLE, {}, variableCount, {}};
 }
 
@@ -6662,6 +6724,7 @@ bool DescriptorCache::TakeRewritten(VkDescriptorSetLayout layout, std::optional<
     if (found == recycled.end() || found->second.empty()) return false;
     taken = std::move(found->second.back());
     found->second.pop_back();
+    if (DescriptorDiagnosticsEnabled() && std::find(dedicated.begin(), dedicated.end(), taken.pool) != dedicated.end()) ++diagnosticCounters.dedicatedReused;
     return true;
 }
 
@@ -6724,6 +6787,11 @@ void DescriptorCache::Free(const SetAllocation& allocation, std::shared_ptr<cons
 DescriptorCache::Stats DescriptorCache::Counters() const {
     std::lock_guard lock(mutex);
     return stats;
+}
+
+DescriptorCache::DiagnosticCounters DescriptorCache::TakeDiagnosticCounters() {
+    std::lock_guard lock(mutex);
+    return std::exchange(diagnosticCounters, DiagnosticCounters{});
 }
 
 std::uint64_t ShaderResources::guestBufferBytes(std::span<const std::uint32_t> words) const {

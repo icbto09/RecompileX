@@ -57,6 +57,7 @@ if(BUILD_TESTING AND MINGW)
 endif()
 
 if(BUILD_TESTING)
+    add_test(NAME agc_driver_graphics_diagnostic_thresholds COMMAND agc_driver_graphics_tests --graphics-diagnostic-thresholds)
     add_test(NAME agc_driver_stencil_ref_export_push_budget COMMAND agc_driver_graphics_tests --stencil-ref-export)
     set_tests_properties(agc_driver_stencil_ref_export_push_budget PROPERTIES ENVIRONMENT "ANYPS5_NO_SHADER_CACHE=1" TIMEOUT 30)
     if(WIN32)

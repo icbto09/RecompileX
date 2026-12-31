@@ -1,4 +1,5 @@
 #include "prx/libSceAgcDriver/Execution/include/MeshWorkGroupLimits.hpp"
+#include "prx/libSceAgcDriver/Execution/include/GraphicsDiagnosticThresholds.hpp"
 #include "prx/libc/include/Api.hpp"
 #include "RdnaDecoder/RdnaInstructionDecoder.hpp"
 #include "BdaTests.hpp"
@@ -86,6 +87,37 @@
 namespace {
 
 using AgcDriver::Graphics::Require;
+
+void graphicsDiagnosticThresholdTests() {
+    AgcDriver::GraphicsDiagnostics::PresentThresholds thresholds;
+    Require(AgcDriver::GraphicsDiagnostics::ParsePresentThresholds("1200,0,400,400", thresholds), "valid present thresholds were rejected");
+    Require(thresholds.count == 3 && thresholds.values[0] == 0 && thresholds.values[1] == 400 && thresholds.values[2] == 1200, "present thresholds were not sorted and deduplicated");
+    Require(AgcDriver::GraphicsDiagnostics::ParsePresentThresholds("7,6,5,4,3,2,1,0", thresholds), "the maximum supported threshold list was rejected");
+    Require(thresholds.count == 8 && thresholds.values.front() == 0 && thresholds.values.back() == 7, "the maximum threshold list was not retained in order");
+    Require(!AgcDriver::GraphicsDiagnostics::ParsePresentThresholds("", thresholds), "an empty threshold list was accepted");
+    Require(!AgcDriver::GraphicsDiagnostics::ParsePresentThresholds("0,,2", thresholds), "an empty threshold token was accepted");
+    Require(!AgcDriver::GraphicsDiagnostics::ParsePresentThresholds("-1,2", thresholds), "a negative threshold was accepted");
+    Require(!AgcDriver::GraphicsDiagnostics::ParsePresentThresholds("2x,4", thresholds), "a malformed threshold token was accepted");
+    Require(!AgcDriver::GraphicsDiagnostics::ParsePresentThresholds("0,1,2,3,4,5,6,7,8", thresholds), "an overlong threshold list was accepted");
+    Require(AgcDriver::GraphicsDiagnostics::ParsePresentThresholds("0,100,400,1000", thresholds), "the startup/title/loading schedule was rejected");
+    std::size_t nextThreshold = 0;
+    std::uint64_t captured = 0;
+    std::uint64_t threshold = 0;
+    Require(AgcDriver::GraphicsDiagnostics::ClaimDuePresentThreshold(thresholds, false, 0, 4, nextThreshold, captured, threshold) && threshold == 0 && captured == 1, "the first selected draw was not eligible at startup");
+    Require(!AgcDriver::GraphicsDiagnostics::ClaimDuePresentThreshold(thresholds, false, 99, 4, nextThreshold, captured, threshold), "a later threshold was claimed early");
+    Require(AgcDriver::GraphicsDiagnostics::ClaimDuePresentThreshold(thresholds, false, 100, 4, nextThreshold, captured, threshold) && threshold == 100 && captured == 2, "the title threshold was not selected");
+    Require(AgcDriver::GraphicsDiagnostics::ClaimDuePresentThreshold(thresholds, false, 700, 4, nextThreshold, captured, threshold) && threshold == 400 && captured == 3, "a loading threshold crossed between draws was skipped");
+    Require(AgcDriver::GraphicsDiagnostics::ClaimDuePresentThreshold(thresholds, false, 1000, 4, nextThreshold, captured, threshold) && threshold == 1000 && captured == 4, "the final selected threshold was not captured");
+    Require(!AgcDriver::GraphicsDiagnostics::ClaimDuePresentThreshold(thresholds, false, 3000, 5, nextThreshold, captured, threshold), "the sampler claimed beyond its threshold list");
+    AgcDriver::GraphicsDiagnostics::PresentThresholds legacy;
+    Require(AgcDriver::GraphicsDiagnostics::ParsePresentThresholds("400", legacy), "the legacy single threshold was rejected");
+    nextThreshold = 0;
+    captured = 0;
+    Require(!AgcDriver::GraphicsDiagnostics::ClaimDuePresentThreshold(legacy, true, 399, 2, nextThreshold, captured, threshold), "the legacy threshold was claimed early");
+    Require(AgcDriver::GraphicsDiagnostics::ClaimDuePresentThreshold(legacy, true, 400, 2, nextThreshold, captured, threshold) && threshold == 400 && captured == 1, "the legacy repeated threshold did not preserve its threshold value");
+    Require(AgcDriver::GraphicsDiagnostics::ClaimDuePresentThreshold(legacy, true, 401, 2, nextThreshold, captured, threshold) && captured == 2, "the legacy threshold no longer repeats up to its draw limit");
+    Require(!AgcDriver::GraphicsDiagnostics::ClaimDuePresentThreshold(legacy, true, 402, 2, nextThreshold, captured, threshold), "the legacy sampler exceeded its draw limit");
+}
 
 alignas(256) std::array<std::byte, 1024> colorMemory{};
 alignas(256) std::array<std::byte, 2048> sliceMemory{};
@@ -8871,6 +8903,12 @@ void descriptorCacheTests() {
         Require(mock.live == keptBefore + 10, "ten oversized sets of new sizes did not get ten pools");
         for (const auto& set : spread) cache.Free(set);
         Require(mock.live == keptBefore - 2 + 8, "freeing more oversized sets than the cache keeps did not destroy the oldest pools");
+        if (std::getenv("APS5_GRAPHICS_DIAGNOSTICS") != nullptr) {
+            const auto diagnostic = cache.TakeDiagnosticCounters();
+            Require(diagnostic.dedicatedCreated >= 12 && diagnostic.dedicatedReused >= 2, "dedicated descriptor-pool creation or reuse diagnostics missed exercised paths");
+            Require(diagnostic.capacityOverflow[0] >= 12, "storage-buffer descriptor capacity overflows were not counted");
+            Require(diagnostic.allocationCalls != 0 && diagnostic.allocationNanoseconds != 0 && diagnostic.allocationMaxNanoseconds != 0, "descriptor allocation timing diagnostics were not populated");
+        }
     }
     Require(mock.live == 0, "the descriptor cache leaked a pool or layout");
     mock = MockVulkan{};
@@ -17125,6 +17163,10 @@ int main(int argc, char** argv) {
     try {
         if (argc == 2 && std::string_view(argv[1]) == "--table-vram-summary") {
             tableVramSummaryTests();
+            return 0;
+        }
+        if (argc == 2 && std::string_view(argv[1]) == "--graphics-diagnostic-thresholds") {
+            graphicsDiagnosticThresholdTests();
             return 0;
         }
         if (argc == 2 && std::string_view(argv[1]) == "--push-constant-assembly") {

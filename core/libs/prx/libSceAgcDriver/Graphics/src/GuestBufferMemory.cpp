@@ -4783,7 +4783,7 @@ bool WaitForLeasesAndImports(std::uintptr_t address, std::size_t bytes) {
         const auto target = state.newestLeaseSerial;
         if (recorder != nullptr && recorder == state.leaseRecorder && target > state.finishedLeaseSerial) {
             Recorder::CountSync(4);
-            recorder->Submit();
+            recorder->Submit(SubmissionReason::Synchronization);
             recorder->FinishUpTo(target);
             state.finishedLeaseSerial = target;
             synced = true;
@@ -4852,7 +4852,7 @@ void finishLeaseBatches(std::uint64_t target, const void* site) {
     const auto& state = Leases();
     auto* recorder = Recorder::Active();
     if (recorder == nullptr || recorder != state.leaseRecorder || target <= recorder->CompletedThrough()) return;
-    if (target >= recorder->OpenSerial()) recorder->Submit();
+    if (target >= recorder->OpenSerial()) recorder->Submit(SubmissionReason::Synchronization);
     Recorder::AnnounceSyncSite(site);
     recorder->FinishUpTo(target);
 }

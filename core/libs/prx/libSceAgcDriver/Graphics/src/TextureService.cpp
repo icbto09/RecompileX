@@ -1071,7 +1071,7 @@ std::uint64_t TextureService::PresentSerial(Recorder& recorder) {
     std::lock_guard lock(mutex);
     if (counts.rings == lastRings) return 0u;
     lastRings = counts.rings;
-    recorder.Submit();
+    recorder.Submit(SubmissionReason::PresentationBoundary);
     return recorder.Submissions();
 }
 

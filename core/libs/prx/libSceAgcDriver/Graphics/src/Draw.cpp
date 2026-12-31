@@ -4755,7 +4755,7 @@ std::array<ProfileCounter, static_cast<std::size_t>(TargetMemoEvent::Count)>& ta
     return events;
 }
 
-const bool targetMemoProfiled = std::getenv("APS5_PROFILE_TARGET_MEMO") != nullptr || std::getenv("APS5_PROFILE_DRAW") != nullptr;
+const bool targetMemoProfiled = std::getenv("APS5_PROFILE_TARGET_MEMO") != nullptr || std::getenv("APS5_PROFILE_DRAW") != nullptr || std::getenv("APS5_GRAPHICS_DIAGNOSTICS") != nullptr;
 
 void noteTargetMemo(TargetMemoEvent event, std::uint64_t count = 1) {
     if (targetMemoProfiled) targetMemoEvents()[static_cast<std::size_t>(event)].Add(count);
@@ -4781,7 +4781,7 @@ void reportTargetMemo() {
         if (count == 0) continue;
         line += (line.empty() ? " " : ", ") + std::string(TargetMemoEventNames[index]) + " " + std::to_string(count);
     }
-    AgcDriver::ProfilePrint_nid_no_patch("[target-memo] (10 s, all threads):%s\n", line.empty() ? " none" : line.c_str());
+    AgcDriver::ProfilePrint_nid_no_patch("%s (10 s, all threads):%s\n", std::getenv("APS5_GRAPHICS_DIAGNOSTICS") != nullptr ? "[graphics-diag] target-memo" : "[target-memo]", line.empty() ? " none" : line.c_str());
 }
 
 bool colorProofMatches(const TargetProof& before, const TargetProof& after) {

@@ -1714,6 +1714,23 @@ A failed shader's source is written as lines `shader part <number> <text>`. Join
 
 `STOP_REPORT_SETTINGS='NAME=value OTHER=value' build.sh <folder>` makes a tweak that also sets these environment variables, for driver switches from [ENVIRONMENT.md](ENVIRONMENT.md) that an app on the phone cannot get otherwise. Values cannot contain spaces.
 
+#### Bounded graphics diagnostics for the next PRAGMATA run
+
+The physical e4 run used `APS5_PROFILE_GPU_EVERY=5 APS5_PROFILE_DRAW=1 APS5_THREAD_PRIORITY=high APS5_TRACE_MEMORY_BUDGET=1`. Preserve the complete settings string from the currently installed StopReport build and append the bounded sampler settings. Do not reconstruct it from this example if the installed build has other settings. The current workstation shell has no `STOP_REPORT_CERTIFICATES` value and no PEM under `~/RecompileX-Artifacts`, so it cannot establish whether the installed tweak embeds a certificate bundle. Resolve the exact setting string and certificate source from the existing build provenance before building or replacing the installed tweak; if the certificate state cannot be confirmed, keep the current tweak installed.
+
+```
+: "${RX_STOP_REPORT_EXISTING_SETTINGS:?load the complete setting string from the currently installed StopReport build}"
+export STOP_REPORT_SETTINGS="$RX_STOP_REPORT_EXISTING_SETTINGS APS5_GRAPHICS_DIAGNOSTICS=1 APS5_GRAPHICS_DIAGNOSTICS_PRESENT_THRESHOLDS=0,100,400,1000 APS5_GRAPHICS_DIAGNOSTICS_DRAW_LIMIT=4"
+if [ -n "${RX_STOP_REPORT_EXISTING_CERTIFICATES:-}" ]; then
+  export STOP_REPORT_CERTIFICATES="$RX_STOP_REPORT_EXISTING_CERTIFICATES"
+else
+  unset STOP_REPORT_CERTIFICATES
+fi
+tools/ios/stop-report/build.sh "$HOME/RecompileX-Artifacts/stop-report-graphics-diagnostics"
+```
+
+Set `RX_STOP_REPORT_EXISTING_CERTIFICATES` to the exact PEM path used by the installed tweak when a bundle was embedded. Leave it unset only after confirming the installed tweak has no embedded bundle. Build into this separate output folder; the command below adds only the three diagnostic settings to the complete existing settings string. After confirming the built dylib and certificate match the provenance, import it through the existing LiveContainer Tweaks flow and sign it with the existing certificate. Keep StopReport enabled and only one active StopReport instance. Do not set `APS5_PROFILE_GPU_COSTS`; its command-isolated timing changes submission behavior. The output lines include both `threshold_present` and actual `presents`, so a missed scene boundary is visible.
+
 To find what the compiler accepts, build the tweak with versions of one shader. `shader_trials.py <output> <words>:<name>=<Metal source> ...` packs them, the first being the unchanged source, and `STOP_REPORT_TRIALS=<output> build.sh <folder>` adds them to the tweak. The words, joined with `+`, are `before` (compile it before the game starts), `during` (compile it when the game's own compile of the unchanged source has failed), `fresh` (add a new comment, so that no cache answers) and `use` (the game may get it). For each version the tweak compiles the source, builds a pipeline and logs `shader trial` lines with the time and the memory of the app and the phone. It gives up after 3 minutes before the game and 2.5 minutes during it, even while a version is still compiling. The game then gets the first `use` version that worked. Such a tweak holds parts of the game: do not share it or add it to the repository.
 
 The tweak exports nothing and replaces no function of the game. Before the game starts, it writes over entries in the import tables of the app's libraries. An entry it cannot find is logged as `not redirected` and leaves the game as it is. The tweak:
@@ -1740,7 +1757,7 @@ The tweak exports nothing and replaces no function of the game. Before the game 
 
 If the log ends without any report, something outside the app closed it. iOS usually files a report in Analytics Data then, but not always: of two identical PRAGMATA aborts on 24 December 2026, it filed only the first.
 
-`tools/ios/stop-report/build.sh <folder>` builds `RecompileX-StopReport.dylib` on Linux with clang and lld 18, without an iOS SDK, like the game libraries of `convert_game.py`. `STOP_REPORT_THOROUGH=1` makes the thorough build, for a stop that leaves no report; it delays the start by several seconds and writes megabytes. `tools/ios/stop-report/test.sh` checks the report on the host. To use it, import the library in LiveContainer's Tweaks tab, tap the signing button and start the game. Switch it off afterwards: it loads into every app, and the memory log slows games down.
+`tools/ios/stop-report/build.sh <folder>` builds `RecompileX-StopReport.dylib` on Linux with clang and lld 18, without an iOS SDK, like the game libraries of `convert_game.py`. `STOP_REPORT_THOROUGH=1` makes the thorough build, for a stop that leaves no report; it delays the start by several seconds and writes megabytes. `tools/ios/stop-report/test.sh` checks the report on the host. To use it, import the library in LiveContainer's Tweaks tab, tap the signing button and start the game. Keep StopReport enabled for the PRAGMATA measurements; use the same StopReport settings in compared runs because its monitoring adds overhead. It loads into every app, so avoid using it for unrelated apps.
 
 ### Converting a game on a PC
 

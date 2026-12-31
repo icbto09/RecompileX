@@ -223,7 +223,7 @@ bool memoServes() {
 }
 
 bool memoCounted() {
-    static const bool counted = std::getenv("APS5_PROFILE_TARGET_MEMO") != nullptr || std::getenv("APS5_PROFILE_DRAW") != nullptr;
+    static const bool counted = std::getenv("APS5_PROFILE_TARGET_MEMO") != nullptr || std::getenv("APS5_PROFILE_DRAW") != nullptr || std::getenv("APS5_GRAPHICS_DIAGNOSTICS") != nullptr;
     return counted;
 }
 

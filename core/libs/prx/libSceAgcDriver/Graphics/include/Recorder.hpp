@@ -36,6 +36,7 @@
 namespace AgcDriver::Graphics {
 
 enum class KeptResourceCategory : std::uint8_t { Other, UploadScratch, TextureUpload, TextureTransfer, TextureWriteback, DepthTransfer, GuestBufferTransfer, MultisampleConversion, Count };
+enum class SubmissionReason : std::uint8_t { Explicit, IsolatedWork, KeptByteLimit, WorkingSetReclaim, EpochBoundary, Synchronization, PendingWrite, ValidationFailure, Flush, EarlyLabel, ForcedLabel, LabelBoundary, PresentationBoundary, Count };
 
 inline bool QueryBatchesNeedFence(VkDriverId driver) {
     return driver == VK_DRIVER_ID_MOLTENVK;
@@ -438,6 +439,7 @@ public:
     std::optional<PendingWriteInfo> DescribePendingWrite(std::uint64_t address, std::size_t bytes, bool classifyReach = false) const;
     // Ends and submits the open batch without waiting.
     void Submit();
+    void Submit(SubmissionReason reason);
     void HoldNextSubmit(VkSemaphore semaphore, std::uint64_t value);
     bool SubmitHeld() const;
     // Submits the open batch and returns the serial of the newest submitted batch (0 when nothing was

@@ -426,7 +426,7 @@ CommandBatch::CommandBatch(const Context& context) : context(context) {
         Check(context.Function<PFN_vkBeginCommandBuffer>("vkBeginCommandBuffer")(commands, &begin), "vkBeginCommandBuffer");
         WriteCheckpointSentinel(context, commands);
         // Work recorded so far goes first in queue order, so this batch sees its results.
-        if (auto* recorder = Recorder::Active(); recorder != nullptr && recorder->Recording()) recorder->Submit();
+        if (auto* recorder = Recorder::Active(); recorder != nullptr && recorder->Recording()) recorder->Submit(SubmissionReason::IsolatedWork);
         if (context.detiler != nullptr) {
             detiler = context.detiler;
             detiler->BeginStandaloneBatch();
