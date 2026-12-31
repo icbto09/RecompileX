@@ -342,6 +342,126 @@ void PersistentOwnerAcrossBatchesCountsOnceInFlight() {
     Expect(stagingWeak.expired(), "persistent depth staging references survived the final fence and GPU unlock");
 }
 
+void RawStorageAndSnapshotOwnersOverlapThroughDeferredRelease() {
+    mock = MockDevice{};
+    std::weak_ptr<int> storageImageWeak;
+    std::weak_ptr<int> snapshotBufferWeak;
+    {
+        std::lock_guard gpu(AgcDriver::GuestMemory::GpuMutex());
+        {
+            Recorder recorder(mockContext());
+            auto storageImage = std::make_shared<int>(0);
+            auto snapshotBuffer = std::make_shared<int>(1);
+            storageImageWeak = storageImage;
+            snapshotBufferWeak = snapshotBuffer;
+            constexpr auto imageBytes = std::size_t{64} << 20u;
+            constexpr auto snapshotBytes = std::size_t{32} << 20u;
+            std::array<VkFence, 2> fences{};
+            for (std::size_t batch = 0; batch < fences.size(); ++batch) {
+                recorder.Retain(storageImage);
+                recorder.KeepBytes(storageImage.get(), imageBytes);
+                recorder.Retain(snapshotBuffer);
+                recorder.KeepBytes(snapshotBuffer.get(), snapshotBytes);
+                recorder.Submit();
+                const auto fence = std::find_if(mock.signaled.begin(), mock.signaled.end(), [&](const auto& item) {
+                    return std::find(fences.begin(), fences.begin() + static_cast<std::ptrdiff_t>(batch), item.first) == fences.begin() + static_cast<std::ptrdiff_t>(batch);
+                });
+                Expect(fence != mock.signaled.end(), "raw-owner batch did not create a new fence");
+                if (fence != mock.signaled.end()) fences[batch] = fence->first;
+                Expect(recorder.InFlightKeptBytes() == imageBytes + snapshotBytes, "raw storage-image or snapshot-buffer owners were double-counted across batches");
+            }
+            storageImage.reset();
+            snapshotBuffer.reset();
+            Expect(!storageImageWeak.expired() && !snapshotBufferWeak.expired(), "raw KeepBytes owners were not retained through submitted batches");
+            mock.signaled[fences[0]] = true;
+            Expect(!recorder.Reap() && recorder.InFlightKeptBytes() == imageBytes + snapshotBytes,
+                "finishing the first overlapping batch removed owners still used by the second batch");
+            Expect(!storageImageWeak.expired() && !snapshotBufferWeak.expired(), "the first deferred batch released a resource still used by the second batch");
+            mock.signaled[fences[1]] = true;
+            Expect(recorder.Reap() && recorder.InFlightKeptBytes() == 0, "the final raw-owner fence left bytes counted in flight");
+            Expect(!storageImageWeak.expired() && !snapshotBufferWeak.expired(), "completed resources were destroyed before deferred release at GPU unlock");
+        }
+    }
+    Expect(storageImageWeak.expired() && snapshotBufferWeak.expired(), "completed raw-owner resources survived deferred release at GPU unlock");
+}
+
+void OwnerGrowthTransfersBackToOpenBatch() {
+    mock = MockDevice{};
+    std::weak_ptr<int> ownerWeak;
+    {
+        std::lock_guard gpu(AgcDriver::GuestMemory::GpuMutex());
+        Recorder recorder(mockContext());
+        auto owner = std::make_shared<int>(0);
+        ownerWeak = owner;
+        constexpr auto initialBytes = Budget / 4;
+        constexpr auto grownBytes = Budget * 3 / 4;
+        constexpr auto finalBytes = Budget;
+        std::array<VkFence, 2> fences{};
+        for (std::size_t batch = 0; batch < fences.size(); ++batch) {
+            recorder.Retain(owner);
+            recorder.KeepBytes(owner.get(), batch == 0 ? initialBytes : grownBytes);
+            recorder.Submit();
+            const auto fence = std::find_if(mock.signaled.begin(), mock.signaled.end(), [&](const auto& item) {
+                return std::find(fences.begin(), fences.begin() + static_cast<std::ptrdiff_t>(batch), item.first) == fences.begin() + static_cast<std::ptrdiff_t>(batch);
+            });
+            Expect(fence != mock.signaled.end(), "owner-growth batch did not create a new fence");
+            if (fence != mock.signaled.end()) fences[batch] = fence->first;
+        }
+        Expect(recorder.InFlightKeptBytes() == grownBytes, "an owner size increase across batches did not raise its single in-flight charge");
+        recorder.Retain(owner);
+        recorder.KeepBytes(owner.get(), initialBytes);
+        recorder.KeepBytes(owner.get(), finalBytes);
+        Expect(recorder.InFlightKeptBytes() == finalBytes && recorder.OpenKeptBytes() == 0,
+            "an owner size increase in the open batch did not update its in-flight charge exactly once");
+        mock.signaled[fences[0]] = true;
+        mock.signaled[fences[1]] = true;
+        Expect(recorder.Reap() && recorder.InFlightKeptBytes() == 0 && recorder.OpenKeptBytes() == finalBytes,
+            "the final prior fence did not transfer the full owner charge back to the open batch");
+        recorder.Submit();
+        Expect(recorder.InFlightKeptBytes() == finalBytes, "submitting the transferred open owner lost its byte charge");
+        for (auto& [fence, signaled] : mock.signaled) signaled = true;
+        Expect(recorder.Reap() && recorder.InFlightKeptBytes() == 0, "the transferred owner's final submission did not release its charge");
+        owner.reset();
+    }
+    Expect(ownerWeak.expired(), "owner references survived all submitted fences and deferred release");
+}
+
+void FailedOverlappingOwnerSubmissionRollsBackRegistrations() {
+    mock = MockDevice{};
+    std::weak_ptr<int> failedOwnerWeak;
+    {
+        std::lock_guard gpu(AgcDriver::GuestMemory::GpuMutex());
+        Recorder recorder(mockContext());
+        auto shared = std::make_shared<int>(0);
+        recorder.Retain(shared);
+        recorder.KeepBytes(shared.get(), Budget / 4);
+        recorder.Submit();
+        const auto firstFence = mock.signaled.begin()->first;
+
+        auto failedOwner = std::make_shared<int>(1);
+        failedOwnerWeak = failedOwner;
+        recorder.Retain(shared);
+        recorder.KeepBytes(shared.get(), Budget / 2);
+        recorder.Retain(failedOwner);
+        recorder.KeepBytes(failedOwner.get(), Budget / 4);
+        failedOwner.reset();
+        mock.submitResult = VK_ERROR_OUT_OF_HOST_MEMORY;
+        bool failed = false;
+        try {
+            recorder.Submit();
+        } catch (const std::exception& error) {
+            failed = std::string_view(error.what()).find("vkQueueSubmit recorder") != std::string_view::npos;
+        }
+        Expect(failed, "the overlapping-owner submission did not report its queue-submit failure");
+        Expect(recorder.InFlightBatches() == 1 && recorder.InFlightKeptBytes() == Budget / 2,
+            "failed owner registration changed the earlier batch's grown in-flight charge");
+        Expect(failedOwnerWeak.expired(), "a failed batch retained its newly registered raw owner");
+        mock.submitResult = VK_SUCCESS;
+        mock.signaled[firstFence] = true;
+        Expect(recorder.Reap() && recorder.InFlightKeptBytes() == 0, "the preexisting owner registration did not survive rollback through its fence");
+    }
+}
+
 double sharedKeptResourceRun(std::uint64_t& submits, std::uint64_t& waits) {
     struct MemoryLeft {
         MemoryLeft() { OverrideProcessMemoryLeftForTest(std::uint64_t{256} << 20u); }
@@ -600,6 +720,9 @@ int main(int argc, char** argv) {
         CountFollowsEveryPath();
         SharedOwnerCountsOncePerBatch();
         PersistentOwnerAcrossBatchesCountsOnceInFlight();
+        RawStorageAndSnapshotOwnersOverlapThroughDeferredRelease();
+        OwnerGrowthTransfersBackToOpenBatch();
+        FailedOverlappingOwnerSubmissionRollsBackRegistrations();
         RetentionGrowsWithoutDuplicates();
         RetentionAfterFailedSubmission();
         SubmittedWorkRunningFollowsTheLastBatch();

@@ -4354,21 +4354,36 @@ void Recorder::dropStaleHoldKept() {
 void Recorder::KeepBytes(const void* owner, std::size_t bytes) {
     if (owner == nullptr || bytes == 0) return;
     ensureOpen();
-    if (!open->keptOwners.contains(owner)) {
-        const auto inFlight = inFlightKeptOwners.find(owner);
-        const bool chargedOpen = inFlight == inFlightKeptOwners.end();
-        auto keptBytes = bytes;
+    const auto inFlight = inFlightKeptOwners.find(owner);
+    if (auto current = open->keptOwners.find(owner); current != open->keptOwners.end()) {
+        auto keptBytes = std::max(current->second.bytes, bytes);
         if (inFlight != inFlightKeptOwners.end()) {
             keptBytes = std::max(keptBytes, inFlight->second.bytes);
-            if (bytes > inFlight->second.bytes) {
-                inFlightKeptBytes += bytes - inFlight->second.bytes;
-                inFlight->second.bytes = bytes;
+            if (keptBytes > inFlight->second.bytes) {
+                inFlightKeptBytes += keptBytes - inFlight->second.bytes;
+                inFlight->second.bytes = keptBytes;
             }
         }
-        open->keptOwners.emplace(owner, KeptByteOwner{keptBytes, chargedOpen});
-        open->keptBytes += keptBytes;
-        if (chargedOpen) open->newKeptBytes += keptBytes;
+        if (keptBytes > current->second.bytes) {
+            const auto growth = keptBytes - current->second.bytes;
+            open->keptBytes += growth;
+            if (current->second.chargedOpen) open->newKeptBytes += growth;
+            current->second.bytes = keptBytes;
+        }
+        return;
     }
+    const bool chargedOpen = inFlight == inFlightKeptOwners.end();
+    auto keptBytes = bytes;
+    if (!chargedOpen) {
+        keptBytes = std::max(keptBytes, inFlight->second.bytes);
+        if (keptBytes > inFlight->second.bytes) {
+            inFlightKeptBytes += keptBytes - inFlight->second.bytes;
+            inFlight->second.bytes = keptBytes;
+        }
+    }
+    open->keptOwners.emplace(owner, KeptByteOwner{keptBytes, chargedOpen});
+    open->keptBytes += keptBytes;
+    if (chargedOpen) open->newKeptBytes += keptBytes;
 }
 
 namespace {

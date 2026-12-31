@@ -2,10 +2,12 @@
 
 ## PRAGMATA 1b0c01b0 follow-up
 
-- Keep the owner-aware in-flight byte accounting and its per-batch references. The matched 64 MiB persistent staging test moves three waits out of `BoundKeptBytes` and into the explicit final drain; it does not reduce total waits in this four-batch test and does not establish FPS improvement.
+- Keep the owner-aware in-flight byte accounting and its per-batch references. `KeepBytes` now grows both open and in-flight owner charges when a resource's reported size increases; focused coverage includes overlapping raw storage-image and buffer-snapshot owners, deferred release, rollback, and charge transfer to the open batch.
+- The matched 64 MiB persistent staging test moves three waits out of `BoundKeptBytes` and into the explicit final drain; it does not reduce total waits in this four-batch test and does not establish FPS improvement.
 - Do not combine `VulkanDevice::SubmitRecorded` flushes without evidence that the guest boundary is redundant. Do not raise byte limits or change texture eviction policy from the current extract alone.
 - On the next physical run, compare `kept-byte-limit` submissions and waits, batch count per present, texture image recreations, retained GPU bytes and gameplay/cutscene presentation against the same e26 reference conditions. Leave intrusive GPU cost sampling off.
 - The draw-state sample must be a populated depth-tested direct or indirect scene draw with valid target and submission identifiers. The new selector preserves thresholds after no-op or uncorrelated draws. No global Y flip is authorized by the current samples.
+- Local code validation is complete for this correction. Physical testing is the remaining way to determine whether the owner-accounting change reduces PRAGMATA's frame stalls; keep memory limits and texture eviction policy unchanged until that comparison.
 
 ## Physical graphics diagnostics for the next iPhone run (2026-12-30)
 
