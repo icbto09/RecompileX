@@ -1325,7 +1325,12 @@ std::shared_ptr<Texture> lookupSampledTexture(const Context& context, std::span<
     }();
     bool stagedFlushed = false;
     const bool flushAsked = (source == nullptr || stagedClear) && !clearThroughKeys;
-    if (flushAsked && StorageTexture::FlushPending(address, bytes, nullptr, "sampled texture")) {
+    static const bool orderedFlush = std::getenv("APS5_NO_SAMPLED_FLUSH_GPU_ORDERED") == nullptr && std::getenv("APS5_NO_SAMPLED_IMPORT") == nullptr;
+    const auto flushResults = [&] {
+        const bool readByGpu = orderedFlush && !disabled && !depthCompare && !layerRows && !residentLevels && !ExistingHostImportCopies(context, address, bytes).empty();
+        return readByGpu ? StorageTexture::FlushPendingForGpuRead(address, bytes, "sampled texture") : StorageTexture::FlushPending(address, bytes, nullptr, "sampled texture");
+    };
+    if (flushAsked && flushResults()) {
         if (profile) LookupOutcomes::Add(LookupOutcomes::PendingFlush, flushStart);
         generation = GuestMemory::CollectWrites(address, bytes);
         if (stagedClear) {
@@ -4072,7 +4077,7 @@ namespace {
 
 constexpr std::array<const char*, 15> SpaceRefusalNames{"another reason", "no shared space", "copied ranges in the space", "sparse heaps in the space", "a snapshot outside the space", "a view across imports", "a view outside the space", "copied writes", "a border color table", "textures refreshed per use", "large data blocks", "multisample sources", "a cleared depth surface", "a copied view across imports", "a partly mapped view across imports"};
 std::array<std::array<std::atomic<std::uint64_t>, SpaceRefusalNames.size()>, 2> spaceRefusals{};
-constexpr std::array<const char*, static_cast<std::size_t>(GuestBufferMemory::PartsRefusal::Count)> PartsRefusalNames{"parts in place", "not uploaded", "space", "disabled", "writes", "region", "extents", "device", "import"};
+constexpr std::array<const char*, static_cast<std::size_t>(GuestBufferMemory::PartsRefusal::Count)> PartsRefusalNames{"parts in place", "not uploaded", "space", "disabled", "region", "extents", "device", "import"};
 constexpr std::size_t PartsSteps = PartsRefusalNames.size();
 constexpr std::array<const char*, 7> SpaceStepNames{"copied writes", "multisample sources", "loop guard", "border color table", "textures refreshed per use", "large data blocks", "import serial"};
 std::array<std::array<std::atomic<std::uint64_t>, PartsSteps + SpaceStepNames.size()>, 2> spanningSteps{};
@@ -4115,7 +4120,7 @@ void ShaderResources::noteReusable() {
         ~Refusal() { resources.countSpaceRefusal(perUse, largeData, step, parts); }
     } refusal{*this};
     const bool spaceCandidate = !htileClear.has_value() && usesBda && bdaReadOnly && !(drawBuild ? SpaceReuseDisabled() : DispatchSpaceReuseDisabled());
-    const auto spaceParts = spaceCandidate ? guestMemory.SpacePartsInPlace(!drawBuild, &refusal.parts) : std::nullopt;
+    const auto spaceParts = spaceCandidate ? guestMemory.SpacePartsInPlace(&refusal.parts) : std::nullopt;
     const bool spaceReusable = spaceCandidate && (guestMemory.SpaceOnly() || spaceParts.has_value()) && !guestMemory.HasCopiedWrites() && multisampleSources.empty() && !(bda != nullptr && LoopGuardEnabled());
     // Taken whether or not the object turns out reusable: the lookups' records are this build's.
     captureValidation(spaceReusable);

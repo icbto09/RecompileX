@@ -64,6 +64,8 @@ alignas(256) constexpr std::array<std::uint32_t, 7> AddressWriterCode{0x7e000202
 
 alignas(256) constexpr std::array<std::uint32_t, 7> AddressReaderCode{0x7e060280u, 0xdc308000u, 0x00000003u, 0xbf8c3f70u, 0xe0700000u, 0x80010000u, 0xbf810000u};
 
+alignas(256) constexpr std::array<std::uint32_t, 7> BufferWriterCode{0x7e000204u, 0x7e020205u, 0x7e040206u, 0xe07c0000u, 0x80000000u, 0xbf810000u, 0xbf810000u};
+
 struct Vertex {
     std::array<float, 4> position;
     std::array<float, 4> distances;
@@ -231,6 +233,12 @@ std::vector<std::uint32_t> Commands(Shape shape, bool produce) {
     return words;
 }
 
+void ProduceThroughBuffer(std::vector<std::uint32_t>& words, std::array<std::uint32_t, 3> values) {
+    const auto target = PoolAt(RecordOffset);
+    const std::array<std::uint32_t, 7> userData{Low(target), High(target) & 0xffffu, 16u, 0x31016facu, values[0], values[1], values[2]};
+    Dispatch(words, BufferWriterCode.data(), userData);
+}
+
 std::uint32_t PoolWord(std::size_t offset) {
     std::uint32_t value = 0;
     AgcDriver::GuestMemory::Read(static_cast<std::uint64_t>(PoolAt(offset)), std::as_writable_bytes(std::span(&value, 1)), 4);
@@ -310,6 +318,62 @@ std::string Run(const Case& test) {
     return {};
 }
 
+struct Picture {
+    std::uint64_t gpu = 0;
+    std::uint64_t cpu = 0;
+    std::uint64_t skipped = 0;
+};
+
+Picture DrawPicture(const std::string& what, bool producedOnGpu, std::uint32_t instances, std::uint32_t draws) {
+    ResetPool(!producedOnGpu);
+    std::memset(ColorMemory, 0, ColorBytes);
+    const auto paths = AgcDriver::Graphics::IndirectDrawCounts();
+    const auto empty = AgcDriver::Graphics::EmptyIndirectDrawCount();
+    std::vector<std::uint32_t> words;
+    if (producedOnGpu) ProduceThroughBuffer(words, {static_cast<std::uint32_t>(Indices.size()), instances, 0u});
+    for (std::uint32_t draw = 0; draw < draws; ++draw) {
+        const auto commands = Commands(Shape::Direct, false);
+        words.insert(words.end(), commands.begin(), commands.end());
+    }
+    Packet packet{words.data(), static_cast<std::uint32_t>(words.size()), 0, {}};
+    Require(sceAgcDriverSubmitDcb(&packet) == 0, what + ": the submission failed");
+    AgcDriverWaitIdle_nid_postfix();
+    AgcDriver::Graphics::Recorder::CountPresent();
+    const auto after = AgcDriver::Graphics::IndirectDrawCounts();
+    Picture picture;
+    picture.gpu = after[static_cast<std::size_t>(Path::Gpu)] - paths[static_cast<std::size_t>(Path::Gpu)];
+    for (std::size_t path = 0; path < after.size(); ++path) picture.cpu += path == static_cast<std::size_t>(Path::Gpu) ? 0u : after[path] - paths[path];
+    picture.skipped = AgcDriver::Graphics::EmptyIndirectDrawCount() - empty;
+    const auto expected = instances != 0u ? Width * Height : 0u;
+    const auto written = WrittenPixels();
+    Require(written == expected, what + ": the draws wrote " + std::to_string(written) + " pixels, expected " + std::to_string(expected));
+    return picture;
+}
+
+void RequirePicture(const std::string& what, const Picture& picture, const Picture& expected) {
+    const auto text = [](const Picture& counts) { return std::to_string(counts.gpu) + " on the GPU, " + std::to_string(counts.cpu) + " on the CPU, " + std::to_string(counts.skipped) + " skipped"; };
+    Require(picture.gpu == expected.gpu && picture.cpu == expected.cpu && picture.skipped == expected.skipped, what + ": " + text(picture) + ", expected " + text(expected));
+}
+
+void LeftToGpu() {
+    const bool enabled = std::getenv("APS5_NO_INDIRECT_LEFT_TO_GPU") == nullptr;
+    for (std::uint32_t warm = 0; warm < 3u; ++warm) RequirePicture("a draw whose record the CPU wrote", DrawPicture("a draw whose record the CPU wrote", false, 1u, 1u), {0u, 1u, 0u});
+    for (std::uint32_t picture = 0; picture < 4u; ++picture) {
+        const std::string what = "one draw per picture whose record the GPU is still writing, picture " + std::to_string(picture);
+        const auto drawn = DrawPicture(what, true, 1u, 1u);
+        if (enabled) RequirePicture(what, drawn, {1u, 0u, 0u});
+        else Require(drawn.gpu == 0u, what + ": the record was left to the GPU although APS5_NO_INDIRECT_LEFT_TO_GPU is set");
+    }
+    static_cast<void>(DrawPicture("one draw per picture whose GPU-written record is empty", true, 0u, 1u));
+    RequirePicture("a draw whose record the CPU wrote after the GPU-read ones", DrawPicture("a draw whose record the CPU wrote after the GPU-read ones", false, 1u, 1u), {0u, 1u, 0u});
+    constexpr std::uint32_t many = 12u;
+    for (std::uint32_t picture = 0; picture < 2u; ++picture) static_cast<void>(DrawPicture("many draws per picture whose record the CPU wrote", false, 1u, many));
+    const auto drawn = DrawPicture("many draws per picture whose record the GPU is still writing", true, 1u, many);
+    Require(drawn.gpu == 0u && drawn.cpu == many, "many draws per picture whose record the GPU is still writing: " + std::to_string(drawn.gpu) + " of " + std::to_string(many) + " were left to the GPU");
+    const auto skipped = DrawPicture("many draws per picture whose GPU-written record is empty", true, 0u, many);
+    Require(skipped.gpu == 0u && skipped.skipped == many, "many draws per picture whose GPU-written record is empty: " + std::to_string(skipped.skipped) + " of " + std::to_string(many) + " were skipped");
+}
+
 }
 
 int main(int argc, char** argv) {
@@ -331,6 +395,12 @@ int main(int argc, char** argv) {
         Register(VertexShader, VertexCode.data(), sizeof(VertexCode), 2);
         Register(PixelShader, PixelCode.data(), sizeof(PixelCode), 1);
         for (std::size_t i = 0; i < Vertices.size(); ++i) Vertices[i] = {{PositionX[i], PositionY[i], 0.5f, 1.0f}, {-1.0f, -1.0f, -1.0f, 0.0f}};
+        if (argc > 1 && std::string(argv[1]) == "--left-to-gpu") {
+            LeftToGpu();
+            AgcDriverShutdown_nid_postfix();
+            std::cout << "indirect draws left to the GPU: passed\n";
+            return 0;
+        }
         const std::vector<Case> cases = disabled ? std::vector<Case>{DisabledRecords} : std::vector<Case>{GpuPath, CpuRecords, CpuCount, CpuRecordsReadOnly};
         std::size_t failed = 0;
         for (const auto& test : cases) {

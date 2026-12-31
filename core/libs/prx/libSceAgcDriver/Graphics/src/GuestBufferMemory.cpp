@@ -7216,7 +7216,7 @@ bool GuestBufferMemory::OwnPartsCut() const {
     return std::any_of(regions.begin(), regions.end(), [](const Region& region) { return region.sparse || region.runCut; });
 }
 
-std::optional<std::vector<GuestBufferMemory::SpacePart>> GuestBufferMemory::SpacePartsInPlace(bool written, PartsRefusal* refusal) const {
+std::optional<std::vector<GuestBufferMemory::SpacePart>> GuestBufferMemory::SpacePartsInPlace(PartsRefusal* refusal) const {
     const auto refuse = [&](PartsRefusal reason) {
         if (refusal != nullptr) *refusal = reason;
         return std::nullopt;
@@ -7228,7 +7228,6 @@ std::optional<std::vector<GuestBufferMemory::SpacePart>> GuestBufferMemory::Spac
     if (regions.empty()) return parts;
     static const bool disabled = std::getenv("APS5_NO_SPANNING_VIEW_REUSE") != nullptr;
     if (disabled) return refuse(PartsRefusal::Disabled);
-    if (!written && !writes.empty()) return refuse(PartsRefusal::Writes);
     for (const auto& region : regions) {
         if (region.direct == nullptr || region.mirror != nullptr || region.buffer != nullptr || region.gpuCopy || region.deviceLocal || region.overlay || region.atomic || region.swept || region.sparse != region.runCut) return refuse(PartsRefusal::Region);
         const auto end = inPlaceEnd(region);

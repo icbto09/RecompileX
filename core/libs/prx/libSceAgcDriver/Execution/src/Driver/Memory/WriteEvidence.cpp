@@ -241,7 +241,10 @@ ShaderMemory::PendingWrite Driver::queryPendingWrite(std::uint64_t address, std:
             pipeline.Drain(DrawPipeline::DrainReason::Capture, 0x100, "known_value_verify");
             return Policy::VerifyKnownValue;
         }
-        if (queued == DrawPipeline::QueuedWrite::Unknown) pipeline.Drain(DrawPipeline::DrainReason::Capture, 0x100, "unknown_write");
+        if (queued == DrawPipeline::QueuedWrite::Unknown) {
+            const std::array<DrawPipeline::Range, 1> read{{{address, address + bytes}}};
+            pipeline.DrainWriters(DrawPipeline::DrainReason::Capture, read, 0x100, "unknown_write");
+        }
     }
     std::uint64_t ValidateCounters::*reason = nullptr;
     PendingView pending;

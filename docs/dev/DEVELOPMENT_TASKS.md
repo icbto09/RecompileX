@@ -1,5 +1,13 @@
 # Development tasks
 
+## After the three title waits (2026-12-31)
+
+- Compare the next title log with `e001b1d5`: the address-based reuse line should no longer refuse for "writes", `[syncwait]` should lose the wait under the sampled lookup, and `[indirect-reads]` should list the programs used once per picture rarely or not at all. If frame time does not follow, the committer's own work per draw is the next target, not another wait.
+- Still waiting at the title: shader memory captures that need a pointer the GPU has just written (about 51 waits, 550 ms in ten seconds), and one wait per picture for the multi draw with about 20 uses. For the captures, find which program reads the pointer and whether the capture can follow the write on the GPU before changing anything.
+- Render passes break about 78 times per picture, mostly for write-backs, image transitions and new batches. Dispatches take about 55 ms of a picture. Both cost CPU and GPU time and are the largest remaining items after the waits.
+- Do not build the vertex module transformation proposed below unless `[indirect-reads]` still names a program that needs its base vertex or start instance on the CPU.
+- The orientation correction is confirmed at the title. Gameplay and cutscenes still need a look.
+
 ## After the mesh orientation correction (2026-12-31)
 
 - Confirm on the phone that the title scene, gameplay and cutscenes are upright, with the interface still upright. `APS5_MESH_VIEWPORT_MIRROR=0` restores the previous picture for a comparison. Do not add a global flip, and do not change front-face or cull decoding for this symptom.

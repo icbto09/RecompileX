@@ -563,8 +563,8 @@ public:
         std::uint64_t viewEnd = 0;
         std::vector<std::pair<std::uint64_t, std::uint64_t>> committed;
     };
-    enum class PartsRefusal : std::uint8_t { None, NotUploaded, Space, Disabled, Writes, Region, Extents, Device, Import, Count };
-    std::optional<std::vector<SpacePart>> SpacePartsInPlace(bool written, PartsRefusal* refusal = nullptr) const;
+    enum class PartsRefusal : std::uint8_t { None, NotUploaded, Space, Disabled, Region, Extents, Device, Import, Count };
+    std::optional<std::vector<SpacePart>> SpacePartsInPlace(PartsRefusal* refusal = nullptr) const;
     bool OwnPartsCut() const;
     std::shared_ptr<const void> ReleaseSpace();
     bool RetakeSpace();

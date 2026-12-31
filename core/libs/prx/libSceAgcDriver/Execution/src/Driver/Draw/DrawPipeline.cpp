@@ -700,9 +700,10 @@ void DrawPipeline::run() {
             if (failed) ++commitErrors;
             if (fatal != nullptr && failure == nullptr) failure = fatal;
             emptied = outstanding.fetch_sub(1, std::memory_order_acq_rel) == 1;
-            if ((producersWaiting != 0 && items.size() <= ResumeDepth()) || (drainersWaiting != 0 && items.empty())) {
-                producersWaiting = 0;
-                drainersWaiting = 0;
+            const bool writersCommitted = std::ranges::any_of(awaitedWriters, [&](std::span<const Range> ranges) { return !writersQueued(ranges); });
+            if ((producersWaiting != 0 && items.size() <= ResumeDepth()) || (drainersWaiting != 0 && items.empty()) || writersCommitted) {
+                if (items.size() <= ResumeDepth()) producersWaiting = 0;
+                if (items.empty()) drainersWaiting = 0;
                 idle.notify_all();
             }
         }
@@ -750,6 +751,49 @@ void DrawPipeline::Drain(DrainReason reason, std::uint32_t opcode, const char* s
     const auto index = static_cast<std::size_t>(reason);
     ++drains[index];
     ++drainOpcodes[std::min<std::uint32_t>(opcode, 0x100)];
+    drainWaitNs[index] += elapsedNs(start);
+    rethrowFailure();
+    lock.unlock();
+    if (trace != nullptr) trace->Add(DrainScopes[index], site, start, std::chrono::steady_clock::now());
+}
+
+bool DrawPipeline::writersQueued(std::span<const Range> ranges) const {
+    return std::ranges::any_of(queuedWrites, [&](const auto& entry) {
+        return std::ranges::any_of(ranges, [&](const Range& range) { return range.first < entry.first.second && entry.first.first < range.second; });
+    });
+}
+
+void DrawPipeline::DrainWriters(DrainReason reason, std::span<const Range> ranges, std::uint32_t opcode, const char* site) {
+    static const bool wholeQueue = std::getenv("APS5_DRAIN_WHOLE_QUEUE") != nullptr;
+    if (wholeQueue) {
+        Drain(reason, opcode, site);
+        return;
+    }
+    const auto opcodeIndex = std::min<std::uint32_t>(opcode, 0x100);
+    const auto index = static_cast<std::size_t>(reason);
+    drainRequests[opcodeIndex].fetch_add(1, std::memory_order_relaxed);
+    reasonRequests[index].fetch_add(1, std::memory_order_relaxed);
+    const bool finisherBusy = DrawFinisher::Busy() && !DrawFinisher::OnFinisherThread();
+    if (!finisherBusy && !Busy()) return;
+    if (GuestMemory::GpuMutex().HeldByThisThread()) throw std::runtime_error("draw pipeline writer drain under the GPU lock (reason " + std::to_string(static_cast<unsigned>(reason)) + ", opcode " + std::to_string(opcode) + ")");
+    const auto start = std::chrono::steady_clock::now();
+    auto* const trace = PerformanceTrace::Recording() ? PerformanceTrace::Thread() : nullptr;
+    if (finisherBusy) DrawFinisher::Get().Drain();
+    std::unique_lock lock(mutex);
+    if (writersQueued(ranges)) {
+        awaitedWriters.push_back(ranges);
+        struct Remove {
+            std::vector<std::span<const Range>>& awaited;
+            std::span<const Range> ranges;
+            ~Remove() { awaited.erase(std::ranges::find_if(awaited, [&](std::span<const Range> entry) { return entry.data() == ranges.data(); })); }
+        } const remove{awaitedWriters, ranges};
+        do {
+            drainWaits.fetch_add(1, std::memory_order_release);
+            idle.wait(lock);
+        } while (writersQueued(ranges));
+    }
+    ++drains[index];
+    ++drainOpcodes[opcodeIndex];
     drainWaitNs[index] += elapsedNs(start);
     rethrowFailure();
     lock.unlock();

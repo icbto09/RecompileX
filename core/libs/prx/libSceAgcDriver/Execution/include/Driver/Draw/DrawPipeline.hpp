@@ -64,6 +64,7 @@ public:
     void EnqueueStore(Commit commit, std::uint64_t address, std::vector<std::byte> bytes);
     static void NoteDrawKey(std::uint64_t key, std::uint64_t shape);
     void Drain(DrainReason reason, std::uint32_t opcode = 0x100, const char* site = nullptr);
+    void DrainWriters(DrainReason reason, std::span<const Range> ranges, std::uint32_t opcode = 0x100, const char* site = nullptr);
     void Stop();
     void ReleaseRetired();
     static std::uint64_t DrainRequestsByOpcode(std::uint32_t opcode);
@@ -112,6 +113,7 @@ private:
     void reportIfDue(std::chrono::steady_clock::time_point now);
     void report(std::chrono::steady_clock::time_point now);
     void countWrites(const std::vector<Range>& writes, bool added);
+    bool writersQueued(std::span<const Range> ranges) const;
     void releaseWatch(Watch& watch);
     void unpinWatch(Watch& watch);
 
@@ -136,6 +138,7 @@ private:
     std::uint64_t reportedDecodeDrainSkips = 0;
     std::uint32_t producersWaiting = 0;
     std::uint32_t drainersWaiting = 0;
+    std::vector<std::span<const Range>> awaitedWriters;
     bool committerWaiting = false;
     bool stopped = false;
     bool closing = false;

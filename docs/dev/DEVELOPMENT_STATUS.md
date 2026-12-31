@@ -1,5 +1,21 @@
 # RecompileX development status
 
+## Title frame time: three waits removed (2026-12-31)
+
+Player `e001b1d5` shows PRAGMATA's 3D scenes upright on the iPhone, so the mesh orientation correction is confirmed there. Mesh draws at the title fell from about 2,120 to 153 in ten seconds, which fits occlusion culling that now compares the right rows. The title still presents only 47 to 53 pictures in ten seconds. Of the roughly 190 ms of a picture, the draw committer works for about 101 ms, the packet thread computes for about 40 ms, and waits for the GPU take about 50 ms.
+
+The log names three waits that repeat in every picture and that nothing in the title requires:
+
+- **Address-based draws that write were never reused.** About 560 draws in ten seconds were refused reuse, all for the reason "writes", and each was built again at 2.1 to 2.5 ms, about 23 ms per picture. The refusal predates the write tracking that `SpacePartsInPlace` already checks for draws that only read. A draw that writes is now reused under the same conditions.
+- **A sampled image flushed pending storage results by waiting for the GPU.** The committer waited 1,120 ms in ten seconds in `StorageTexture::FlushPending` under the sampled lookup, about 25 ms per picture. When the lookup uploads from the host import, the upload is itself GPU work, so a recorded barrier behind the write-back is enough. Lookups that read guest memory on the CPU still wait. `APS5_NO_SAMPLED_FLUSH_GPU_ORDERED` restores the wait.
+- **Rare indirect draws waited for their own arguments.** Three programs used once per picture and one multi draw waited about 200 times in ten seconds for the draw queue and as often for the GPU, about 30 ms per picture together. The entry below supposed that these programs need their base vertex on the CPU. They do not: a program is put on the CPU path when its records look settled at the first draw, and that check does not see in-place GPU writes, so the same programs were learned again and waited again. A program used at most four times per picture, whose last read drew something and whose arguments a queued or recorded write still changes, now leaves its arguments to the GPU. Programs with many uses keep the CPU read, because one wait there skips hundreds of empty draws. `APS5_NO_INDIRECT_LEFT_TO_GPU` restores the previous behaviour.
+
+The packet thread also waited for the whole draw queue when it only needed the writers of one range. `DrawPipeline::DrainWriters` ends once no queued item writes the range any more. It serves indirect arguments, vertex decoding and shader memory captures. `APS5_DRAIN_WHOLE_QUEUE` restores the full wait.
+
+The three waits add up to about 78 ms per picture on paper. The gain will be smaller, because the committer and the packet thread partly overlap, and it is not measured. The GPU needs about 62 ms for a title picture when the phone is cool, so without less GPU work the title cannot pass about 16 FPS.
+
+New coverage: `agc_driver_draw_pipeline_writer_drain_tests` holds a later item and requires the wait to end without it; `agc_driver_indirect_draw_left_to_gpu` compares pictures whose arguments a dispatch writes just before; the storage flush test samples an image with a pending result and fails when the wait is restored; the address reuse test gained a draw that writes across two imports. The 62 driver test programs give the same results as before in the default, the pipelined and the phone-like configuration. These runs used a software Vulkan device. No Apple object was compiled and no player was built; shader sources, cache keys, MoltenVK and compiler flags are unchanged.
+
 ## Upside-down 3D scenes: cause found and corrected (2026-12-31)
 
 The 3D scene of PRAGMATA is mirrored vertically while its interface is upright. The interface and full-screen passes go through ordinary vertex shaders, the scene through mesh shaders, and MoltenVK treats the two differently. Vulkan clip space points down and Metal's points up, so MoltenVK asks SPIRV-Cross to negate the vertical position of every vertex. For a mesh shader SPIRV-Cross only does that when the position is a member of a per-vertex block. The translator writes the position as an array variable of its own, which is equally valid SPIR-V, and the converter then leaves it as it is. All mesh geometry therefore lands upside down on Metal.

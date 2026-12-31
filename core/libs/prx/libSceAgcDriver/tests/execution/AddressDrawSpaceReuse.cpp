@@ -104,6 +104,16 @@ constexpr std::array<std::uint32_t, 12> StoringPixelCode{
     0xbf810000u,
 };
 
+constexpr std::array<std::uint32_t, 10> BufferStoringPixelCode{
+    0x7e000280u,
+    0xdc308000u, 0x01000000u,
+    0xbf8c3f70u,
+    0xe0700000u, 0x80010100u,
+    0xf800180fu, 0x01010101u,
+    0xbf810000u,
+    0xbf810000u,
+};
+
 constexpr std::array<std::uint32_t, 17> SampledPixelCode{
     0xbe94047eu, 0xbefe0a7eu,
     0x100000ffu, 0x3c800000u,
@@ -120,6 +130,7 @@ constexpr std::array<std::uint32_t, 17> SampledPixelCode{
 
 constexpr std::size_t StoringCodeOffset = 768;
 constexpr std::size_t SampledCodeOffset = 1024;
+constexpr std::size_t BufferStoringCodeOffset = 1280;
 constexpr std::size_t MultisampleTargetOffset = 32768;
 constexpr std::uint32_t TexelSide = 64;
 constexpr std::uint32_t Format8888Unorm = 56;
@@ -372,6 +383,7 @@ struct Scene {
         std::memcpy(code.Data() + IndirectCodeOffset, IndirectPixelCode.data(), sizeof(IndirectPixelCode));
         std::memcpy(code.Data() + StoringCodeOffset, StoringPixelCode.data(), sizeof(StoringPixelCode));
         std::memcpy(code.Data() + SampledCodeOffset, SampledPixelCode.data(), sizeof(SampledPixelCode));
+        std::memcpy(code.Data() + BufferStoringCodeOffset, BufferStoringPixelCode.data(), sizeof(BufferStoringPixelCode));
         code.Register(false);
         constants.Register(true);
         spare.Register(true);
@@ -726,6 +738,56 @@ void SpanningVertices(Scene& scene) {
     Require(scene.DrawnColor() == 63, "address draw space reuse: a draw after an allocation with several imports was freed did not read the guest constant");
     large.Register(false);
     ExpectSpanningDraws(scene, large, FirstVertex, enabled);
+    scene.Wait();
+}
+
+void SpanningVerticesWithWrites(Scene& scene) {
+    static const bool enabled = std::getenv("APS5_NO_SPANNING_VIEW_REUSE") == nullptr && !AgcDriver::Graphics::ShaderResources::SpaceReuseDisabled();
+    constexpr std::size_t FirstVertex = BlockBytes - 16;
+    constexpr std::size_t Stored = 4096;
+    struct Pieces {
+        Pieces() {
+            AgcDriver::Graphics::SetHostImportRangeWindow(BlockBytes);
+            AgcDriver::Graphics::SetHostImportMaxBytes(2 * BlockBytes);
+        }
+        ~Pieces() {
+            AgcDriver::Graphics::SetHostImportRangeWindow(64ull << 20u);
+            AgcDriver::Graphics::SetHostImportMaxBytes(0);
+        }
+    } pieces;
+    Pages large{6 * BlockBytes};
+    large.Register(false);
+    std::memcpy(large.Data() + FirstVertex, Triangle.data(), sizeof(Triangle));
+    const auto target = scene.spare.Address(Stored);
+    const std::array<std::uint32_t, 4> buffer{static_cast<std::uint32_t>(target), static_cast<std::uint32_t>(target >> 32u), 16u, 0x31016facu};
+    scene.Fetch(large, FirstVertex, FirstVertex + sizeof(Triangle));
+    scene.Point(scene.constants.Address(), BufferStoringPixelCode, BufferStoringCodeOffset, buffer);
+    const auto expect = [&](std::uint8_t level, const char* what) {
+        scene.Store(scene.constants, 0, level);
+        const auto untouched = 0xa5a5a5a5u;
+        std::memcpy(scene.spare.Data() + Stored, &untouched, sizeof(untouched));
+        const auto color = scene.DrawnColor();
+        Require(color == level, std::string("address draw space reuse: ") + what + " that stores to a buffer read " + std::to_string(color) + " instead of " + std::to_string(level));
+        float stored = 0;
+        AgcDriver::GuestMemory::Read(target, std::as_writable_bytes(std::span(&stored, 1)), 4);
+        Require(stored == Level(level), std::string("address draw space reuse: ") + what + " did not store its value to the buffer (" + std::to_string(stored) + " instead of " + std::to_string(Level(level)) + ")");
+    };
+    expect(80, "the first draw");
+    expect(81, "the second draw");
+    const Outcomes outcomes;
+    const auto built = Builds();
+    expect(82, "a repeated draw");
+    expect(83, "a repeated draw");
+    expect(84, "a repeated draw");
+    const auto reused = outcomes[AgcDriver::Graphics::AddressDrawReuse::Reused];
+    Require(reused == (enabled ? 3u : 0u) && (!enabled || Builds() == built), "address draw space reuse: " + std::to_string(reused) + " of 3 repeated draws that store to a buffer were reused");
+    scene.Store(scene.constants, 0, 90);
+    scene.Draw();
+    scene.Draw();
+    Require(scene.DrawnColor() == 90, "address draw space reuse: draws of one batch that store to the same buffer did not read the guest constant");
+    scene.Fetch(0);
+    scene.Point(scene.constants.Address());
+    Require(scene.DrawnColor() == 90, "address draw space reuse: the draw after the storing ones did not read the guest constant");
     scene.Wait();
 }
 
@@ -1307,6 +1369,7 @@ constexpr auto DefaultCases = std::to_array<NamedCase>({
     {"no-recipe", NoRecipe},
     {"moved-vertices", MovedVertices},
     {"spanning-vertices", SpanningVertices},
+    {"spanning-vertices-with-writes", SpanningVerticesWithWrites},
 #ifndef _WIN32
     {"partly-mapped-vertices", PartlyMappedVertices},
 #endif

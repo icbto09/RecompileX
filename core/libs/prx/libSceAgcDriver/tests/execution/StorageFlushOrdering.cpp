@@ -64,6 +64,7 @@ constexpr std::uint32_t SlabWord = 0x5ad0beefu;
 alignas(256) constexpr std::array<std::uint32_t, 11> StoreImageCode{0x7e000280u, 0x7e020280u, 0x7e0402ffu, Stored, 0xf0200108u, 0x00010200u, 0x7e0202ffu, 0x00000064u, 0xf0200108u, 0x00010200u, 0xbf810000u};
 alignas(256) constexpr std::array<std::uint32_t, 11> RestoreImageCode{0x7e000280u, 0x7e020280u, 0x7e0402ffu, Restored, 0xf0200108u, 0x00010200u, 0x7e0202ffu, 0x00000064u, 0xf0200108u, 0x00010200u, 0xbf810000u};
 alignas(256) constexpr std::array<std::uint32_t, 8> CopyWordCode{0x7e020280u, 0xe0301000u, 0x80000201u, 0xbf8c3f70u, 0xe0701000u, 0x80010201u, 0xbf810000u, 0xbf810000u};
+alignas(256) constexpr std::array<std::uint32_t, 16> LoadTexelsCode{0x7e000280u, 0x7e020280u, 0xf0000108u, 0x00010200u, 0xbf8c3f70u, 0xe0700000u, 0x80000200u, 0x7e0202ffu, 0x00000044u, 0xf0000108u, 0x00010200u, 0xbf8c3f70u, 0xe0700004u, 0x80000200u, 0xbf810000u, 0xbf810000u};
 alignas(256) constexpr std::array<std::uint32_t, 7> StoreGlobalCode{0x7e000208u, 0x7e020209u, 0x7e0402ffu, Overwritten, 0xdc708100u, 0x007d0200u, 0xbf810000u};
 
 class GuestBlock {
@@ -455,6 +456,40 @@ void RunBufferReadInPlace(AgcDriver::VulkanDevice& device, const GuestBlock& gue
     }
 }
 
+void RunSampledOverPending(AgcDriver::VulkanDevice& device, const GuestBlock& guest, std::size_t offset) {
+    const std::string what = "storage flush ordering, texture sampled over a pending image and another writer: ";
+    struct SnapshotOnly {
+        SnapshotOnly() { AgcDriver::Graphics::SampledFromStorageForTest(false); }
+        ~SnapshotOnly() { AgcDriver::Graphics::SampledFromStorageForTest(true); }
+    } const snapshotOnly;
+    constexpr std::uint32_t firstRow = 32u;
+    constexpr std::size_t rowBytes = Width * 4u;
+    const auto image = StoreImage(device, guest, offset);
+    const auto output = image + ImageBytes + FillPast;
+    auto userData = ImageUserData(image + firstRow * rowBytes);
+    userData[6] = ((Width - 1u) >> 2u) | ((Height - firstRow - 1u) << 14u);
+    userData[0] = static_cast<std::uint32_t>(output);
+    userData[1] = static_cast<std::uint32_t>((output >> 32u) & 0xffffu);
+    userData[2] = 256u;
+    userData[3] = 0x31016facu;
+    const auto load = Compile(LoadTexelsCode, userData, device.Target());
+    const auto* words = guest.Words() + offset / 4u;
+    auto* const results = guest.Words() + (offset + ImageBytes + FillPast) / 4u;
+    for (const std::uint32_t round : {0u, 1u, 2u}) {
+        if (round != 0u) static_cast<void>(StoreImage(device, guest, offset));
+        Fill(device, image + firstRow * rowBytes, 16u, what);
+        const bool imported = AgcDriver::Graphics::ExistingHostImportFor(AgcDriver::VulkanDeviceTestAccess::ContextOf(device), image, ImageBytes) != nullptr;
+        const auto open = OpenSerial();
+        device.Dispatch(load, 1u, 1u, 1u, {}, reinterpret_cast<std::uintptr_t>(LoadTexelsCode.data()));
+        if (round != 0u && imported) Require(OpenSerial() == open, what + "the dispatch waited for the GPU although the texture is copied from the import behind every pending write");
+        device.WaitIdle();
+        Require(words[firstRow * Width] == Filled && words[FarDword] == Stored, what + "the fill or the image's texels did not land");
+        Require(results[0] == Filled && results[1] == Stored, what + "the texture did not see the fill and the image's store");
+        results[0] = 0u;
+        results[1] = 0u;
+    }
+}
+
 void RunStoredAloneAfterJoint(AgcDriver::VulkanDevice& device, const GuestBlock& guest, std::size_t offset) {
     const auto first = guest.Address() + offset;
     const auto target = device.Target();
@@ -500,6 +535,8 @@ int main(int argc, char** argv) {
             RunOwnResultsUnderOtherImage(*device, guest, BlockBytes / 2u, true);
             GuestBlock read(watched);
             RunBufferReadInPlace(*device, read, 0u);
+            GuestBlock sampled(watched);
+            RunSampledOverPending(*device, sampled, 0u);
             std::puts("storage flush ordering own-results tests passed");
             return 0;
         }

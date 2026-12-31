@@ -442,7 +442,52 @@ struct CpuIndirectProgram {
     std::uint64_t variant = 0;
     std::uint32_t recordWords = 0;
     bool meshRefused = false;
+    bool drew = false;
+    bool leftToGpu = false;
+    std::uint32_t uses = 0;
+    std::uint32_t usesBefore = std::numeric_limits<std::uint32_t>::max();
+    std::uint64_t present = 0;
     std::weak_ptr<const ShaderSnapshot> recordProgram;
+
+    void NoteUse(std::uint64_t current) {
+        if (present != current) {
+            constexpr std::uint64_t recent = 4;
+            usesBefore = current - present <= recent ? uses : std::numeric_limits<std::uint32_t>::max();
+            uses = 0;
+            present = current;
+        }
+        ++uses;
+    }
+
+    bool RarelyUsed() const {
+        constexpr std::uint32_t most = 4;
+        return usesBefore <= most && uses <= most;
+    }
+};
+
+struct IndirectArgumentRanges {
+    std::array<DrawPipeline::Range, 2> ranges{};
+    std::size_t count = 0;
+
+    explicit IndirectArgumentRanges(const Pm4::DrawParameters::IndirectDraw& indirect) {
+        ranges[count++] = {indirect.arguments, indirect.arguments + std::max<std::uint64_t>(indirect.RangeBytes(), indirect.recordBytes)};
+        if (indirect.countIndirect) ranges[count++] = {indirect.countAddress, indirect.countAddress + 4};
+    }
+
+    std::span<const DrawPipeline::Range> Span() const { return std::span(ranges).first(count); }
+
+    bool Queued() const {
+        auto& pipeline = DrawPipeline::Queue0();
+        return pipeline.Busy() && std::ranges::any_of(Span(), [&](const DrawPipeline::Range& range) { return pipeline.Overlaps(range.first, static_cast<std::size_t>(range.second - range.first)); });
+    }
+
+    bool OnGpu() const {
+        return std::ranges::any_of(Span(), [](const DrawPipeline::Range& range) { return Graphics::Recorder::SnapshotWriteOverlaps(range.first, static_cast<std::size_t>(range.second - range.first)); });
+    }
+
+    void WaitForQueuedWriters() const {
+        if (Queued()) DrawPipeline::Queue0().DrainWriters(DrawPipeline::DrainReason::Indirect, Span(), 0x100, "arguments_queued");
+    }
 };
 
 std::unordered_map<std::uint64_t, CpuIndirectProgram>& CpuIndirectPrograms() {
@@ -526,11 +571,11 @@ DrawVerdict Driver::draw(QueueState& queue, std::span<const std::uint32_t> packe
     tail.pipelined = DrawPipeline::Active();
     const bool pipelined = tail.pipelined;
     static const bool pipelinedIndirect = std::getenv("APS5_NO_PIPELINED_INDIRECT") == nullptr;
+    static const bool argumentsLeftToGpu = std::getenv("APS5_NO_INDIRECT_LEFT_TO_GPU") == nullptr;
     if (pipelined && drawParameters.indirect) {
-        const auto& indirect = *drawParameters.indirect;
         auto& pipeline = DrawPipeline::Queue0();
-        const bool overlaps = pipeline.Busy() && (pipeline.Overlaps(indirect.arguments, static_cast<std::size_t>(std::max<std::uint64_t>(indirect.RangeBytes(), indirect.recordBytes))) || (indirect.countIndirect && pipeline.Overlaps(indirect.countAddress, 4)));
-        if (!pipelinedIndirect || overlaps) pipeline.Drain(DrawPipeline::DrainReason::Indirect, 0x100, overlaps ? "arguments_queued" : "unpipelined");
+        if (!pipelinedIndirect) pipeline.Drain(DrawPipeline::DrainReason::Indirect, 0x100, "unpipelined");
+        else if (!argumentsLeftToGpu) IndirectArgumentRanges(*drawParameters.indirect).WaitForQueuedWriters();
     }
     auto& traceIndirect = tail.traceIndirect;
     if (const auto verdict = precheckDraw(queue, submission, packetOffset, packet, drawParameters, rejected, traceIndirect)) {
@@ -722,6 +767,7 @@ DrawVerdict Driver::draw(QueueState& queue, std::span<const std::uint32_t> packe
     const auto recordDraws = [&](const Pm4::DrawArguments& arguments) { return arguments.count != 0 && arguments.instances != 0 && (!drawParameters.indexed || !drawParameters.indirect->indexLimitKnown || arguments.firstVertexOrIndex < drawParameters.indexCount); };
     if (emptyIndirectSkip && drawParameters.indirect && !programs.empty()) {
         const auto known = cpuIndirectPrograms.find(programs.front().binary.codeAddress);
+        const IndirectArgumentRanges argumentRanges(*drawParameters.indirect);
         const auto settledRecords = [&] {
             const auto& records = *drawParameters.indirect;
             const auto& context = localDevice->graphicsContext();
@@ -734,7 +780,15 @@ DrawVerdict Driver::draw(QueueState& queue, std::span<const std::uint32_t> packe
             if (Graphics::IndirectRecordsPending(context, records.arguments, argumentBytes)) return false;
             return !records.countIndirect || !Graphics::IndirectRecordsPending(context, records.countAddress, 4);
         };
-        const bool learned = known != cpuIndirectPrograms.end() && !known->second.classified && ((graphics.stages.mesh && !Graphics::LeaseWritesMayBePending()) || Graphics::IndirectRecordsReadOnCpu(known->second.variant)) && settledRecords();
+        const bool candidate = known != cpuIndirectPrograms.end() && !known->second.classified && ((graphics.stages.mesh && !Graphics::LeaseWritesMayBePending()) || known->second.leftToGpu || Graphics::IndirectRecordsReadOnCpu(known->second.variant));
+        bool leftToGpu = false;
+        if (known != cpuIndirectPrograms.end()) {
+            known->second.NoteUse(Graphics::Recorder::Presents());
+            leftToGpu = candidate && argumentsLeftToGpu && pipelined && pipelinedIndirect && known->second.drew && known->second.RarelyUsed() && (argumentRanges.Queued() || argumentRanges.OnGpu());
+            known->second.leftToGpu = leftToGpu;
+            if (pipelined && !leftToGpu && (known->second.classified || candidate)) argumentRanges.WaitForQueuedWriters();
+        }
+        const bool learned = candidate && !leftToGpu && settledRecords();
         if (known != cpuIndirectPrograms.end() && (known->second.classified || learned)) {
             const auto& indirect = *drawParameters.indirect;
             recordQueuedLabelsBeforeRead(submission.queue);
@@ -743,6 +797,7 @@ DrawVerdict Driver::draw(QueueState& queue, std::span<const std::uint32_t> packe
             const auto records = ReadIndirectRecords(*localDevice, indirect);
             if (profile) Graphics::IndirectReads().Read(programs.front().binary.codeAddress, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - readStart).count());
             const bool any = std::any_of(records.begin(), records.end(), recordDraws);
+            known->second.drew = any;
             if (!any) {
                 if (profile) Graphics::CountEmptyIndirectDraw(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - readStart).count());
                 timing.Mark("empty_indirect_skipped");
@@ -1472,6 +1527,7 @@ DrawVerdict Driver::finishDraw(DrawTail& tail, PerformanceTimer& timing) {
     if (drawParameters.indirect && indirectCpu) {
 
         const auto indirect = *drawParameters.indirect;
+        if (pipelined) IndirectArgumentRanges(indirect).WaitForQueuedWriters();
         results.reserve(programs.size() + 2u);
         const auto baseVertexWords = UserDataWords(programs, roles, indirect.baseVertexLocation);
         const auto startInstanceWords = UserDataWords(programs, roles, indirect.startInstanceLocation);
