@@ -6053,6 +6053,71 @@ Graphics::PreparedDrawPtr VulkanDevice::PrepareDraw(const Graphics::State& graph
     return Graphics::PrepareDraw(state->context, graphics, draw, shaders, plan);
 }
 
+namespace {
+
+std::uint64_t graphicsDiagnosticUnsigned(const char* name, std::uint64_t fallback) {
+    const char* text = std::getenv(name);
+    if (text == nullptr || *text == '\0') return fallback;
+    char* end = nullptr;
+    const auto parsed = std::strtoull(text, &end, 10);
+    return end == text || *end != '\0' ? fallback : static_cast<std::uint64_t>(parsed);
+}
+
+std::size_t appendGraphicsDiagnosticViewport(char* line, std::size_t used, std::size_t capacity, std::size_t index, const VkViewport& viewport, const VkRect2D& scissor) {
+    if (used >= capacity - 1) return used;
+    const auto written = std::snprintf(line + used, capacity - used, " vp%zu=(%.3f,%.3f,%.3f,%.3f,%.3f,%.3f) sc%zu=(%d,%d,%u,%u)", index,
+        static_cast<double>(viewport.x), static_cast<double>(viewport.y), static_cast<double>(viewport.width), static_cast<double>(viewport.height),
+        static_cast<double>(viewport.minDepth), static_cast<double>(viewport.maxDepth), index, scissor.offset.x, scissor.offset.y, scissor.extent.width, scissor.extent.height);
+    return written > 0 ? used + std::min(static_cast<std::size_t>(written), capacity - used - 1) : used;
+}
+
+std::size_t appendGraphicsDiagnosticColor(char* line, std::size_t used, std::size_t capacity, std::size_t index, const Graphics::ColorTarget& color) {
+    if (used >= capacity - 1) return used;
+    const auto written = std::snprintf(line + used, capacity - used, " color%zu=0x%llx/%ux%u/fmt%u", index, static_cast<unsigned long long>(color.address), color.extent.width, color.extent.height, static_cast<unsigned>(color.format));
+    return written > 0 ? used + std::min(static_cast<std::size_t>(written), capacity - used - 1) : used;
+}
+
+void reportSelectedGraphicsDraw(const Graphics::State& graphics, const Pm4::DrawParameters& draw, const Graphics::DrawTraceContext* trace) {
+    static const auto afterPresents = graphicsDiagnosticUnsigned("APS5_GRAPHICS_DIAGNOSTICS_AFTER_PRESENTS", 0);
+    static const auto drawLimit = std::min<std::uint64_t>(graphicsDiagnosticUnsigned("APS5_GRAPHICS_DIAGNOSTICS_DRAW_LIMIT", 4), 8);
+    const auto presents = Graphics::Recorder::Presents();
+    if (presents < afterPresents || drawLimit == 0) return;
+    static std::atomic<std::uint64_t> captured{0};
+    auto ordinal = captured.load(std::memory_order_relaxed);
+    while (ordinal < drawLimit && !captured.compare_exchange_weak(ordinal, ordinal + 1, std::memory_order_relaxed)) {}
+    if (ordinal >= drawLimit) return;
+    const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    char line[4096]{};
+    std::size_t used = static_cast<std::size_t>(std::snprintf(line, sizeof(line), "[graphics-diag] utc_ms=%lld commit=%s dirty=%d draw=%llu presents=%llu indices=%u instances=%u index_size=%u index_address=0x%llx trace=%llu submission=%llu queue=0x%x packet_offset=%zu target=0x%llx render=%ux%u has_color=%u colors=%zu depth=%u cull=0x%x front_face=%u viewport_exports=0x%x viewport_count=%zu scissor_count=%zu",
+        static_cast<long long>(now), APS5_TRACE_COMMIT, APS5_TRACE_DIRTY, static_cast<unsigned long long>(ordinal), static_cast<unsigned long long>(presents),
+        draw.indexCount, draw.instanceCount, draw.indexSize, static_cast<unsigned long long>(draw.indexAddress),
+        static_cast<unsigned long long>(trace != nullptr ? trace->token : 0), static_cast<unsigned long long>(trace != nullptr ? trace->submission : 0),
+        trace != nullptr ? trace->queue : 0u, trace != nullptr ? trace->offset : 0u,
+        static_cast<unsigned long long>(trace != nullptr ? trace->target : graphics.hasColorTarget ? graphics.color.address : 0), graphics.renderExtent.width, graphics.renderExtent.height,
+        graphics.hasColorTarget ? 1u : 0u, graphics.colors.size() + (graphics.hasColorTarget && graphics.colors.empty() ? 1u : 0u), graphics.depth.has_value() ? 1u : 0u,
+        static_cast<unsigned>(graphics.cullMode), static_cast<unsigned>(graphics.frontFace), graphics.viewportExports, graphics.extraViewports.size() + 1u, graphics.viewportScissors.size()));
+    const auto viewportCount = std::min<std::size_t>(graphics.extraViewports.size() + 1u, 16);
+    for (std::size_t i = 0; i < viewportCount; ++i) {
+        const auto& viewport = i == 0 ? graphics.viewport : graphics.extraViewports[i - 1];
+        const auto& scissor = i < graphics.viewportScissors.size() ? graphics.viewportScissors[i] : graphics.scissor;
+        used = appendGraphicsDiagnosticViewport(line, used, sizeof(line), i, viewport, scissor);
+    }
+    const auto colorCount = std::min<std::size_t>(graphics.colors.size(), 8);
+    for (std::size_t i = 0; i < colorCount; ++i) {
+        used = appendGraphicsDiagnosticColor(line, used, sizeof(line), i, graphics.colors[i]);
+    }
+    if (graphics.hasColorTarget && graphics.colors.empty()) used = appendGraphicsDiagnosticColor(line, used, sizeof(line), 0, graphics.color);
+    if (graphics.depth.has_value() && used < sizeof(line) - 1) {
+        const auto& depth = *graphics.depth;
+        const auto written = std::snprintf(line + used, sizeof(line) - used, " depth=0x%llx/%ux%u/fmt%u", static_cast<unsigned long long>(depth.address), depth.extent.width, depth.extent.height, static_cast<unsigned>(depth.format));
+        if (written > 0) used += std::min(static_cast<std::size_t>(written), sizeof(line) - used - 1);
+    }
+    if (used < sizeof(line) - 1) std::snprintf(line + used, sizeof(line) - used, "\n");
+    std::fputs(line, stderr);
+}
+
+}
+
 Graphics::DrawResult VulkanDevice::Draw(const Graphics::State& graphics, const Pm4::DrawParameters& draw, std::span<const Graphics::CompiledShader> shaders, std::span<const Graphics::GuestMemorySnapshot> snapshots, std::shared_ptr<const DrawRecipe>* recipe, const DrawTraceContext* trace, std::uint64_t shape, const Graphics::PreparedDraw* prepared, std::optional<std::uint64_t> borderColorTable) {
     startJournalReplay();
     for (const auto& shader : shaders) {
@@ -6063,6 +6128,8 @@ Graphics::DrawResult VulkanDevice::Draw(const Graphics::State& graphics, const P
     // GPU mutex); APS5_TRACE_DRAWS=1 restores them.
     static const bool traceDraws = std::getenv("APS5_TRACE_DRAWS") != nullptr;
     if (traceDraws) APS5_LOG_OUT("VulkanDevice::Draw indices=%u instances=%u indexSize=%u address=0x%llx shaders=%zu colorTarget=%u", draw.indexCount, draw.instanceCount, draw.indexSize, static_cast<unsigned long long>(draw.indexAddress), shaders.size(), static_cast<unsigned>(graphics.hasColorTarget));
+    static const bool graphicsDiagnostics = std::getenv("APS5_GRAPHICS_DIAGNOSTICS") != nullptr;
+    if (graphicsDiagnostics) reportSelectedGraphicsDraw(graphics, draw, trace);
     const auto context = Graphics::WithBorderColorTable(graphicsContext(), borderColorTable);
     const auto result = Graphics::Draw(context, graphics, draw, shaders, snapshots, recipe, trace, shape, prepared);
     if (traceDraws) APS5_LOG_CHARS_OUT("VulkanDevice::Draw complete");

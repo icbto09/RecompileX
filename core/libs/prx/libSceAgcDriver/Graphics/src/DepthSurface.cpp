@@ -132,7 +132,7 @@ std::uint32_t paddedDepthRowTexels(std::uint32_t width) {
 void ensureDeviceBuffer(std::shared_ptr<DeviceBuffer>& buffer, const Context& context, std::size_t bytes, VkBufferUsageFlags usage, Recorder* recorder, CommandBatch* batch) {
     if (buffer != nullptr && buffer->Size() >= bytes) return;
     if (buffer != nullptr) {
-        if (recorder != nullptr) recorder->Keep(buffer, buffer->Size());
+        if (recorder != nullptr) recorder->Keep(buffer, buffer->Size(), KeptResourceCategory::DepthTransfer);
         else if (batch != nullptr) batch->Keep(buffer);
     }
     buffer = std::make_shared<DeviceBuffer>(context, bytes, usage);
@@ -2138,7 +2138,7 @@ public:
         const auto commands = recorder != nullptr ? recorder->Commands(PassBreak::Copy) : batch->Handle();
         if (recorder != nullptr) {
             recorder->Keep(storage);
-            if (depthPlane.staging != nullptr) recorder->Keep(depthPlane.staging, depthPlane.staging->Size());
+            if (depthPlane.staging != nullptr) recorder->Keep(depthPlane.staging, depthPlane.staging->Size(), KeptResourceCategory::DepthTransfer);
         } else {
             batch->Keep(storage);
             if (depthPlane.staging != nullptr) batch->Keep(depthPlane.staging);
@@ -3150,8 +3150,8 @@ private:
         ensureDeviceBuffer(plane.staging, context, static_cast<std::size_t>(r16Total), usage, recorder, batch.get());
         ensureDeviceBuffer(plane.conversion, context, static_cast<std::size_t>(depthTotal), usage, recorder, batch.get());
         if (recorder != nullptr) {
-            recorder->Keep(plane.staging, plane.staging->Size());
-            recorder->Keep(plane.conversion, plane.conversion->Size());
+            recorder->Keep(plane.staging, plane.staging->Size(), KeptResourceCategory::DepthTransfer);
+            recorder->Keep(plane.conversion, plane.conversion->Size(), KeptResourceCategory::DepthTransfer);
         } else if (batch != nullptr) {
             batch->Keep(plane.staging);
             batch->Keep(plane.conversion);
@@ -3435,7 +3435,7 @@ public:
             const auto convertedLayers = static_cast<std::size_t>(std::count_if(copiedLayers.begin(), copiedLayers.end(), [&](std::uint32_t layer) { return slices[layer].convert; }));
             const auto allocatedStagingBytes = ((stagingBytes + 3u) & ~std::size_t{3u}) + static_cast<std::size_t>(paddedSliceBytes) * convertedLayers;
             if (staging != nullptr && allocatedStagingBytes > staging->Size()) {
-                if (auto* current = RecorderFor(context)) current->Keep(staging, staging->Size());
+                if (auto* current = RecorderFor(context)) current->Keep(staging, staging->Size(), KeptResourceCategory::DepthTransfer);
             }
             if (staging == nullptr || allocatedStagingBytes > staging->Size()) staging = std::make_shared<DeviceBuffer>(context, allocatedStagingBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
             try {
@@ -3527,7 +3527,7 @@ private:
         }
         if (!convertedLayers.empty() && (conversion == nullptr || conversion->Size() < hostSlotBytes * convertedLayers.size())) {
             if (conversion != nullptr) {
-                if (auto* current = Recorder::Active(); current != nullptr && current->Device() == context.device) current->Keep(conversion, conversion->Size());
+                if (auto* current = Recorder::Active(); current != nullptr && current->Device() == context.device) current->Keep(conversion, conversion->Size(), KeptResourceCategory::DepthTransfer);
             }
             conversion = std::make_shared<DeviceBuffer>(context, static_cast<std::size_t>(hostSlotBytes * convertedLayers.size()), VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
         }
@@ -3560,8 +3560,8 @@ private:
             return copy;
         };
         if (recorder != nullptr) {
-            recorder->Keep(staging, staging->Size());
-            if (conversion != nullptr) recorder->Keep(conversion, conversion->Size());
+            recorder->Keep(staging, staging->Size(), KeptResourceCategory::DepthTransfer);
+            if (conversion != nullptr) recorder->Keep(conversion, conversion->Size(), KeptResourceCategory::DepthTransfer);
             if (owned != nullptr) recorder->Keep(owned);
         }
         for (const auto layer : copiedLayers) {
@@ -3582,7 +3582,7 @@ private:
             RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_HOST_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_HOST_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
             for (std::size_t upload = 0; upload < uploads.size(); ++upload) {
                 const auto layer = uploadLayers[upload];
-                if (recorder != nullptr) recorder->Keep(uploads[upload], uploads[upload]->Bytes().size());
+                if (recorder != nullptr) recorder->Keep(uploads[upload], uploads[upload]->Bytes().size(), KeptResourceCategory::DepthTransfer);
                 context.detiler->Dispatch(commands, resource.tileMode, texelBytes(), uploads[upload]->Handle(), 0, staging->Handle(), slotOf(layer) * stagingLayerStride, geometry.mips.front(), false, layer, geometry.thick, {.pipeBankXor = resource.pipeBankXor});
                 regions.push_back(region(layer, aspect(), layer));
             }
@@ -3776,8 +3776,8 @@ public:
                 }
             }
             RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
-            recorder->Keep(staging, staging->Size());
-            recorder->Keep(conversion, conversion->Size());
+            recorder->Keep(staging, staging->Size(), KeptResourceCategory::DepthTransfer);
+            recorder->Keep(conversion, conversion->Size(), KeptResourceCategory::DepthTransfer);
             Recorder::CountBarriers(Recorder::CommandClass::Copy, 4 + uploadBarriers);
             recorder->EndGpuTiming(timing, sliceBytes() * slices.size());
             return;
@@ -3802,7 +3802,7 @@ public:
             }
         }
         RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
-        recorder->Keep(staging, staging->Size());
+        recorder->Keep(staging, staging->Size(), KeptResourceCategory::DepthTransfer);
         Recorder::CountBarriers(Recorder::CommandClass::Copy, 3 + uploadBarriers);
         recorder->EndGpuTiming(timing, sliceBytes() * slices.size());
     }

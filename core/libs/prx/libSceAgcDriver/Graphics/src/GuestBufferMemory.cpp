@@ -58,7 +58,6 @@ constexpr std::uint32_t UDMABUF_FLAGS_CLOEXEC = 0x01;
 constexpr unsigned long UDMABUF_CREATE = 0;
 constexpr unsigned long UDMABUF_CREATE_LIST = 0;
 #include <mach/mach.h>
-#include <mach/mach_vm.h>
 #else
 #include <linux/fs.h>
 #include <linux/udmabuf.h>
@@ -5740,10 +5739,10 @@ namespace {
 bool privateAnonymousReadWrite(std::uint64_t begin, std::uint64_t end) {
 #ifdef __APPLE__
     const auto region = [&](vm_region_flavor_t flavor, auto& info, mach_msg_type_number_t count) {
-        mach_vm_address_t address = begin;
-        mach_vm_size_t size = 0;
+        vm_address_t address = begin;
+        vm_size_t size = 0;
         mach_port_t object = MACH_PORT_NULL;
-        const bool found = mach_vm_region(mach_task_self(), &address, &size, flavor, reinterpret_cast<vm_region_info_t>(&info), &count, &object) == KERN_SUCCESS;
+        const bool found = vm_region_64(mach_task_self(), &address, &size, flavor, reinterpret_cast<vm_region_info_t>(&info), &count, &object) == KERN_SUCCESS;
         if (object != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), object);
         return found && address <= begin && end <= address + size;
     };
@@ -9413,7 +9412,7 @@ void GuestBufferMemory::recordGpuCopies(std::span<Region* const> copies, bool ad
             std::memcpy(inputSnapshot->Bytes().data(), reinterpret_cast<const void*>(address), static_cast<std::size_t>(bytes));
             copySource = inputSnapshot->Handle();
             copyOffset = 0;
-            recorder->Keep(inputSnapshot, inputSnapshot->Bytes().size());
+            recorder->Keep(inputSnapshot, inputSnapshot->Bytes().size(), KeptResourceCategory::GuestBufferTransfer);
             CaptureTrace::Log("copy-input-snapshot batch=%llu address=%llx bytes=%llu", batch, static_cast<unsigned long long>(address), static_cast<unsigned long long>(bytes));
         }
         if (capture && bytes == 32) {
@@ -9438,7 +9437,7 @@ void GuestBufferMemory::recordGpuCopies(std::span<Region* const> copies, bool ad
         }
         if (!expected.empty()) {
             auto readback = std::make_shared<Buffer>(context, expected.size(), VK_BUFFER_USAGE_TRANSFER_DST_BIT);
-            recorder->Keep(readback, readback->Bytes().size());
+            recorder->Keep(readback, readback->Bytes().size(), KeptResourceCategory::GuestBufferTransfer);
             RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
             CopyBuffer(context, commands, region->buffer->Handle(), 0, readback->Handle(), 0, bytes);
             RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT | VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_HOST_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
@@ -10252,7 +10251,7 @@ void GuestBufferMemory::recordHeapReferences() {
             reference = std::make_shared<Buffer>(context, static_cast<std::size_t>(bytes), VK_BUFFER_USAGE_TRANSFER_DST_BIT);
             CopyBuffer(context, commands, mirror.buffer->Handle(), begin - mirror.base, reference->Handle(), 0, bytes);
         }
-        recorder->Keep(reference, static_cast<std::size_t>(bytes));
+        recorder->Keep(reference, static_cast<std::size_t>(bytes), KeptResourceCategory::GuestBufferTransfer);
         heapReferenceCopies.emplace_back(begin, std::move(reference));
         copiedBytes += bytes;
     }

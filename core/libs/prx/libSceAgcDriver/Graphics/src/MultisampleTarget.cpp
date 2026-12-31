@@ -337,7 +337,7 @@ public:
                     return;
                 }
                 if (!computeUpload) {
-                    if (recorder != nullptr) recorder->Keep(upload, upload->Bytes().size());
+                    if (recorder != nullptr) recorder->Keep(upload, upload->Bytes().size(), KeptResourceCategory::MultisampleConversion);
                     colorUpload = RecordMultisampleColorUpload(context, commands, image, elementFormat, target.extent, target.samples, target.elementBytes, *upload, stride, recorder);
                     if (recorder != nullptr) Recorder::CountBarriers(Recorder::CommandClass::Draw, 2);
                     return;
@@ -351,7 +351,7 @@ public:
                 }
                 RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
                 if (recorder != nullptr) {
-                    recorder->Keep(upload, upload->Bytes().size());
+                    recorder->Keep(upload, upload->Bytes().size(), KeptResourceCategory::MultisampleConversion);
                     Recorder::CountBarriers(Recorder::CommandClass::Draw, 3);
                 }
             });
@@ -492,7 +492,7 @@ public:
         view = storable.view;
         usage |= VK_IMAGE_USAGE_STORAGE_BIT;
         allocationBytes += storable.bytes;
-        recorder.Keep(shared_from_this(), static_cast<std::size_t>(storable.bytes));
+        recorder.Keep(shared_from_this(), static_cast<std::size_t>(storable.bytes), KeptResourceCategory::MultisampleConversion);
     }
 
     std::shared_ptr<Texture> FmaskSampled(const GuestTextureResource& resource, VkComponentMapping components) {

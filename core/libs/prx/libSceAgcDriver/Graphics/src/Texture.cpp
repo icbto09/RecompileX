@@ -847,10 +847,10 @@ Texture::Texture(const Context& context, TextureDetiler& detiler, const GuestTex
                 if (staging != nullptr || !sources.empty()) {
                     tiled = recorder->UploadScratchBuffer(Recorder::UploadScratch::Tiled, snapshotSize);
                     linear = recorder->UploadScratchBuffer(Recorder::UploadScratch::Linear, static_cast<std::size_t>((linearBytes + 3u) & ~std::uint64_t{3}));
-                    if (staging != nullptr) recorder->Keep(staging, snapshotSize);
+                    if (staging != nullptr) recorder->Keep(staging, snapshotSize, KeptResourceCategory::TextureUpload);
                     if (!sources.empty()) recorder->NotePendingRead(descriptor.baseAddress, static_cast<std::size_t>(guestBytes), Recorder::ReadKind::StorageUpload);
                 }
-                if (zeros != nullptr) recorder->Keep(zeros, zeroBytes);
+                if (zeros != nullptr) recorder->Keep(zeros, zeroBytes, KeptResourceCategory::TextureUpload);
                 recorder->Keep(owned);
                 if (uploadOwned != nullptr) recorder->Keep(uploadOwned);
             } else {
@@ -900,7 +900,7 @@ Texture::Texture(const Context& context, TextureDetiler& detiler, const GuestTex
                 const auto decodedBytes = static_cast<std::size_t>(linearBytes * copyScale);
                 encodedBc1 = std::move(linear);
                 linear = std::make_shared<DeviceBuffer>(context, decodedBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
-                if (recorder != nullptr) recorder->Keep(linear, decodedBytes);
+                if (recorder != nullptr) recorder->Keep(linear, decodedBytes, KeptResourceCategory::TextureUpload);
                 RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
                 for (const auto& slot : uploaded) {
                     for (auto level = firstLevel + firstUploaded; level <= lastLevel && level < mips.size(); ++level) {
@@ -1411,7 +1411,7 @@ bool Texture::RefreshDepthCopy() {
     VkCommandBuffer commands = VK_NULL_HANDLE;
     if (recorder != nullptr) {
         commands = recorder->Commands(PassBreak::Copy);
-        recorder->Keep(linear, linear->Size());
+        recorder->Keep(linear, linear->Size(), KeptResourceCategory::TextureTransfer);
         recorder->Keep(owned);
         recorder->Keep(storageSource);
     } else {
@@ -4348,7 +4348,7 @@ void StorageTexture::upload(const std::vector<bool>* layers) {
             recorder->FlushStoresOverlapping(descriptor.baseAddress, static_cast<std::size_t>(guestBytes));
             commands = recorder->Commands(PassBreak::Upload);
             timing = recorder->BeginGpuTiming(Recorder::CommandClass::StorageUpload);
-            if (linear) recorder->Keep(linear, linear->Size());
+            if (linear) recorder->Keep(linear, linear->Size(), KeptResourceCategory::TextureUpload);
             // The image itself must outlive the recorded copy: the cache may evict it right after.
             if (auto self = weak_from_this().lock()) keepStorageTexture(*recorder, std::move(self));
             // The detile reads the tiled bytes from the import when the batch runs.
@@ -4950,9 +4950,9 @@ std::uint64_t StorageTexture::uploadWindows(std::span<const ImportSegment> segme
         for (const auto& [begin, end] : reads) recorder->FlushStoresOverlapping(begin, static_cast<std::size_t>(end - begin));
         commands = recorder->Commands(PassBreak::Upload);
         timing = recorder->BeginGpuTiming(Recorder::CommandClass::StorageUpload);
-        if (linear) recorder->Keep(linear, linear->Size());
-        if (gatherBuffer) recorder->Keep(gatherBuffer, gatherBuffer->Size());
-        if (fillBuffer) recorder->Keep(fillBuffer, fillBuffer->Size());
+        if (linear) recorder->Keep(linear, linear->Size(), KeptResourceCategory::TextureUpload);
+        if (gatherBuffer) recorder->Keep(gatherBuffer, gatherBuffer->Size(), KeptResourceCategory::TextureUpload);
+        if (fillBuffer) recorder->Keep(fillBuffer, fillBuffer->Size(), KeptResourceCategory::TextureUpload);
         for (const auto& source : read) {
             if (source.slab != nullptr) recorder->Keep(source.slab);
         }
@@ -5308,8 +5308,8 @@ std::uint64_t StorageTexture::writeBackWindows(std::span<const ImportSegment> se
         recorder->FlushStoresOverlapping(flushBegin, static_cast<std::size_t>(flushEnd - flushBegin));
         commands = recorder->Commands(PassBreak::WriteBack, &covered);
         timing = recorder->BeginGpuTiming(Recorder::CommandClass::StorageWriteBack);
-        if (linear) recorder->Keep(linear, linear->Size());
-        if (tiledScratch) recorder->Keep(tiledScratch, tiledScratch->Size());
+        if (linear) recorder->Keep(linear, linear->Size(), KeptResourceCategory::TextureWriteback);
+        if (tiledScratch) recorder->Keep(tiledScratch, tiledScratch->Size(), KeptResourceCategory::TextureWriteback);
         for (const auto& pieces : slabPieces) recorder->Keep(pieces.slab);
         for (const auto& slab : padding.slabs) recorder->Keep(slab);
         if (auto self = weak_from_this().lock()) keepStorageTexture(*recorder, std::move(self));
@@ -6026,7 +6026,7 @@ std::uint64_t StorageTexture::storeDrawnRect(const DrawnArea& area, std::span<co
         recorder->FlushStoresOverlapping(hullBegin, hullBytes);
         commands = recorder->Commands(PassBreak::WriteBack);
         timing = recorder->BeginGpuTiming(Recorder::CommandClass::StorageWriteBack);
-        recorder->Keep(scratch, scratch->Size());
+        recorder->Keep(scratch, scratch->Size(), KeptResourceCategory::TextureWriteback);
         if (auto self = weak_from_this().lock()) keepStorageTexture(*recorder, std::move(self));
         Recorder::CountBarriers(Recorder::CommandClass::StorageWriteBack, 3);
         if (Recorder::BarrierValidate()) {
@@ -9607,8 +9607,8 @@ void StorageTexture::storeLayers(const std::vector<bool>& layers) {
             recorder->FlushStoresOverlapping(firstStored, static_cast<std::size_t>(lastStored - firstStored));
             commands = recorder->Commands(PassBreak::WriteBack);
             timing = recorder->BeginGpuTiming(Recorder::CommandClass::StorageWriteBack);
-            if (linear) recorder->Keep(linear, linear->Size());
-            if (tiledScratch) recorder->Keep(tiledScratch, tiledScratch->Size());
+            if (linear) recorder->Keep(linear, linear->Size(), KeptResourceCategory::TextureWriteback);
+            if (tiledScratch) recorder->Keep(tiledScratch, tiledScratch->Size(), KeptResourceCategory::TextureWriteback);
             for (const auto& slab : padding.slabs) recorder->Keep(slab);
             // The image itself must outlive the recorded retile: the cache may evict it right after.
             if (auto self = weak_from_this().lock()) keepStorageTexture(*recorder, std::move(self));

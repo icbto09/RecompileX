@@ -25,6 +25,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/DeferredDestruction.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/GuestBufferMemory.hpp"
 #include "prx/libSceAgcDriver/Execution/include/SubmissionSnapshots.hpp"
+#include "prx/libSceAgcDriver/TraceRevision.hpp"
 #include "prx/libSceAgcDriver/Graphics/shaders/MeshArguments_spv.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/StagingCopyBack_spv.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/StagingCopyBackBound_spv.h"
@@ -4193,7 +4194,7 @@ std::shared_ptr<DeviceBuffer> Recorder::UploadScratchBuffer(UploadScratch kind, 
     if (scratch == nullptr || scratch->Size() < bytes) {
         constexpr VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
         scratch = std::make_shared<DeviceBuffer>(context, bytes, usage);
-        Keep(scratch, bytes);
+        Keep(scratch, bytes, KeptResourceCategory::UploadScratch);
     }
     return scratch;
 }
@@ -4231,9 +4232,49 @@ void Recorder::prepareRetention(std::size_t additional) {
 namespace {
 std::atomic<std::uint64_t> repeatedKeptOwnerUses{0};
 std::atomic<std::uint64_t> repeatedKeptOwnerBytes{0};
+bool graphicsDiagnosticsEnabled() {
+    static const bool enabled = std::getenv("APS5_GRAPHICS_DIAGNOSTICS") != nullptr;
+    return enabled;
+}
+struct RepeatedKeptCategory {
+    std::atomic<std::uint64_t> uses{0};
+    std::atomic<std::uint64_t> bytes{0};
+};
+std::array<RepeatedKeptCategory, static_cast<std::size_t>(KeptResourceCategory::Count)> repeatedKeptCategories{};
+
+constexpr std::array<const char*, static_cast<std::size_t>(KeptResourceCategory::Count)> KeptResourceCategoryNames{
+    "other", "upload-scratch", "texture-upload", "texture-transfer", "texture-writeback", "depth-transfer", "guest-buffer-transfer", "multisample-conversion"
+};
+
+void reportRepeatedKeptCategories() {
+    if (!graphicsDiagnosticsEnabled()) return;
+    static std::atomic<std::uint64_t> events{0};
+    if ((events.fetch_add(1, std::memory_order_relaxed) & 0x3fu) != 0) return;
+    const auto now = std::chrono::steady_clock::now();
+    const auto nowTicks = std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count();
+    static std::atomic<std::int64_t> lastReportTicks{0};
+    auto last = lastReportTicks.load(std::memory_order_relaxed);
+    if (nowTicks - last < std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::seconds(10)).count() || !lastReportTicks.compare_exchange_strong(last, nowTicks, std::memory_order_relaxed)) return;
+    char line[768]{};
+    const auto utcMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    std::size_t used = static_cast<std::size_t>(std::snprintf(line, sizeof(line), "[graphics-diag] utc_ms=%lld commit=%s dirty=%d repeated retained-owner accounting:", static_cast<long long>(utcMs), APS5_TRACE_COMMIT, APS5_TRACE_DIRTY));
+    for (std::size_t i = 0; i < repeatedKeptCategories.size() && used < sizeof(line); ++i) {
+        const auto count = repeatedKeptCategories[i].uses.exchange(0, std::memory_order_relaxed);
+        const auto bytes = repeatedKeptCategories[i].bytes.exchange(0, std::memory_order_relaxed);
+        if (count == 0) continue;
+        const auto written = std::snprintf(line + used, sizeof(line) - used, " %s=%llu/%lluB", KeptResourceCategoryNames[i], static_cast<unsigned long long>(count), static_cast<unsigned long long>(bytes));
+        if (written > 0) used += std::min(static_cast<std::size_t>(written), sizeof(line) - used);
+    }
+    if (used < sizeof(line) - 1) std::snprintf(line + used, sizeof(line) - used, "\n");
+    std::fputs(line, stderr);
+}
 }
 
 void Recorder::Keep(std::shared_ptr<void> object, std::size_t bytes) {
+    Keep(std::move(object), bytes, KeptResourceCategory::Other);
+}
+
+void Recorder::Keep(std::shared_ptr<void> object, std::size_t bytes, KeptResourceCategory category) {
     if (object != nullptr) {
         Retain(object);
         if (bytes != 0 && open->keptOwners.contains(object.get())) {
@@ -4241,6 +4282,12 @@ void Recorder::Keep(std::shared_ptr<void> object, std::size_t bytes) {
             if (profile) {
                 repeatedKeptOwnerUses.fetch_add(1, std::memory_order_relaxed);
                 repeatedKeptOwnerBytes.fetch_add(bytes, std::memory_order_relaxed);
+            }
+            const auto categoryIndex = static_cast<std::size_t>(category);
+            if (graphicsDiagnosticsEnabled() && categoryIndex < repeatedKeptCategories.size()) {
+                repeatedKeptCategories[categoryIndex].uses.fetch_add(1, std::memory_order_relaxed);
+                repeatedKeptCategories[categoryIndex].bytes.fetch_add(bytes, std::memory_order_relaxed);
+                reportRepeatedKeptCategories();
             }
         }
         KeepBytes(object.get(), bytes);

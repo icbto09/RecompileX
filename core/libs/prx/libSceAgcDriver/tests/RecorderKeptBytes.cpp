@@ -293,18 +293,19 @@ void SharedOwnerCountsOncePerBatch() {
     std::lock_guard gpu(AgcDriver::GuestMemory::GpuMutex());
     Recorder recorder(mockContext());
     auto shared = std::make_shared<int>(0);
+    constexpr std::array categories{KeptResourceCategory::UploadScratch, KeptResourceCategory::TextureUpload, KeptResourceCategory::DepthTransfer};
     for (int keep = 0; keep < 3; ++keep) {
-        recorder.Keep(shared, Budget / 2);
+        recorder.Keep(shared, Budget / 2, categories[static_cast<std::size_t>(keep)]);
         recorder.KeepBytes(shared.get(), Budget / 2);
         recorder.BoundKeptBytes();
     }
     Expect(recorder.Recording() && recorder.OpenKeptBytes() == Budget / 2 && shared.use_count() == 2 && mock.submits == 0, "three keeps of one owner's half budget counted " + std::to_string(recorder.OpenKeptBytes()) + " kept bytes or references more than once");
     auto other = std::make_shared<int>(1);
-    recorder.Keep(other, Budget / 2);
+    recorder.Keep(other, Budget / 2, KeptResourceCategory::TextureWriteback);
     recorder.KeepBytes(other.get(), Budget / 2);
     recorder.BoundKeptBytes();
     Expect(!recorder.Recording() && recorder.Submissions() == 1 && recorder.InFlightKeptBytes() == Budget, "a second owner's half budget did not complete the batch's budget");
-    recorder.Keep(shared, Budget / 2);
+    recorder.Keep(shared, Budget / 2, KeptResourceCategory::GuestBufferTransfer);
     Expect(recorder.OpenKeptBytes() == Budget / 2, "the next batch did not count an owner the submitted batch counted");
     recorder.Sync();
 }
