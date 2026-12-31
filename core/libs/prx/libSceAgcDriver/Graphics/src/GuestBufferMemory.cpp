@@ -7554,13 +7554,17 @@ bool GuestBufferMemory::takeSpace(std::shared_ptr<const AddressSpace> current) {
 
 SnapshotService GuestBufferMemory::SnapshotsServedInPlace(std::span<const GuestMemorySnapshot> snapshots) const {
     if (space == nullptr) return SnapshotService::Outside;
+    const Region* owner = nullptr;
     for (const auto& snapshot : snapshots) {
         if (snapshot.programHeader) continue;
-        const Region* owner = nullptr;
-        const auto overlap = baseOverlap(snapshot.address, snapshot.address + snapshot.bytes.size(), &owner);
-        if (overlap == BaseOverlap::Partial) return SnapshotService::Partial;
-        if (overlap != BaseOverlap::Inside || owner == nullptr) return SnapshotService::Outside;
-        if (!(owner->writable || owner->hostBacked || owner->mirror != nullptr)) return SnapshotService::Outside;
+        const auto end = snapshot.address + snapshot.bytes.size();
+        if (owner == nullptr || snapshot.address < owner->begin || end > owner->end || snapshot.address >= owner->end) {
+            owner = nullptr;
+            const auto overlap = baseOverlap(snapshot.address, end, &owner);
+            if (overlap == BaseOverlap::Partial) return SnapshotService::Partial;
+            if (overlap != BaseOverlap::Inside || owner == nullptr) return SnapshotService::Outside;
+            if (!(owner->writable || owner->hostBacked || owner->mirror != nullptr)) return SnapshotService::Outside;
+        }
         if (AnyShadowedOverlaps(snapshot.address, snapshot.bytes.size())) return SnapshotService::Changed;
         if (ComparesSnapshots() && std::memcmp(reinterpret_cast<const void*>(snapshot.address), snapshot.bytes.data(), snapshot.bytes.size()) != 0) return SnapshotService::Changed;
     }

@@ -1,5 +1,13 @@
 # Development tasks
 
+## After the partial texture check (2026-12-31)
+
+- In the next title log, compare the `[rescache] revalidate` line with `fb9af861`: full walks for "memory changed" should fall from about 750 to few, and "proved after refreshing only what changed" should take their place. If many still walk, look at whether more than a quarter of the set changed or a snapshot texture was replaced.
+- Compare the commit thread's working time in the `[picture]` lines (117 ms per picture before).
+- Still open on the commit thread: `ResourceCache::dropReleasedTextures` scans every cached set whenever a texture is released (about 4 % of its running time), and buffers are created anew because the pools keep little while memory is short.
+- Still open on the packet thread: the counted multi draw and one shader memory read of a word that a dispatch writes just before (program with 0x28 bytes of output). Both wait for the commit thread first, so measure again before changing them.
+- The waits named "label" before a memory wait are the title's own synchronization between its queues. Leave them.
+
 ## Make the title's stages overlap (2026-12-31)
 
 - Read the `[picture]` lines of the next title log before changing anything. List every wait of the packet thread in one picture and remove them as one change. Judge a change by the picture time and by the packet thread's waiting total, not by the total of one cause.

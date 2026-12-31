@@ -1,6 +1,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/MemoryBudget.hpp"
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
@@ -94,6 +95,21 @@ std::optional<std::uint64_t> ProcessMemoryLeft() {
     if (const std::uint64_t left = os_proc_available_memory(); left != 0) return std::min(left, deviceMemoryLeft());
 #endif
     return std::nullopt;
+}
+
+std::optional<std::uint64_t> RecentProcessMemoryLeft() {
+    constexpr auto Recent = std::chrono::milliseconds(4);
+    if (processMemoryLeftForTest.load(std::memory_order_relaxed) != NoOverride || !ProcessMemoryLimited()) return ProcessMemoryLeft();
+    static std::atomic<std::int64_t> measuredAt{0};
+    static std::atomic<std::uint64_t> measured{0};
+    const auto now = std::chrono::steady_clock::now().time_since_epoch().count();
+    const auto at = measuredAt.load(std::memory_order_acquire);
+    if (at != 0 && now - at < std::chrono::steady_clock::duration(Recent).count()) return measured.load(std::memory_order_relaxed);
+    const auto left = ProcessMemoryLeft();
+    if (!left) return left;
+    measured.store(*left, std::memory_order_relaxed);
+    measuredAt.store(now, std::memory_order_release);
+    return left;
 }
 
 bool ProcessMemoryLimited() {

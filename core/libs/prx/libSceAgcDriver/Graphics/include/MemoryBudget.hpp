@@ -27,6 +27,7 @@ std::uint64_t DeviceLocalBudgetCapBytes();
 void CapDeviceLocalBudget(const VkPhysicalDeviceMemoryProperties& memory, VkPhysicalDeviceMemoryBudgetPropertiesEXT& reported, std::uint64_t cap);
 std::optional<std::uint64_t> DeviceMemoryFree();
 std::optional<std::uint64_t> ProcessMemoryLeft();
+std::optional<std::uint64_t> RecentProcessMemoryLeft();
 bool ProcessMemoryLimited();
 void OverrideProcessMemoryLeftForTest(std::optional<std::uint64_t> left);
 void LimitBudgetToProcess(const VkPhysicalDeviceMemoryProperties& memory, VkPhysicalDeviceMemoryBudgetPropertiesEXT& reported, std::optional<std::uint64_t> left);

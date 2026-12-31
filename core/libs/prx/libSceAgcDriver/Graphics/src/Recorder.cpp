@@ -4422,14 +4422,14 @@ void reportKeptBytes(std::size_t limit, std::size_t openBytes, std::size_t inFli
 
 std::size_t Recorder::KeptBytesLimit() {
     constexpr std::uint64_t Share = 16;
-    const auto left = ProcessMemoryLeft();
+    const auto left = RecentProcessMemoryLeft();
     if (!left) return KeptBytesBudget;
     return static_cast<std::size_t>(std::clamp<std::uint64_t>(*left / Share, KeptBytesFloor, KeptBytesBudget));
 }
 
 std::size_t Recorder::InFlightKeptBytesLimit() {
     constexpr std::uint64_t Share = 4;
-    const auto left = ProcessMemoryLeft();
+    const auto left = RecentProcessMemoryLeft();
     if (!left) return 2 * KeptBytesBudget;
     return static_cast<std::size_t>(std::clamp<std::uint64_t>(*left / Share, 2 * KeptBytesFloor, 2 * KeptBytesBudget));
 }

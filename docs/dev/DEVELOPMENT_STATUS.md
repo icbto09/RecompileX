@@ -1,5 +1,21 @@
 # RecompileX development status
 
+## One changed texture no longer checks a thousand others (2026-12-31)
+
+Player `fb9af861` stayed on PRAGMATA's title screen for about two minutes, on a warm phone, at 39 to 50 pictures in ten seconds. Its `[picture]` lines show twelve title pictures of 203 ms on average. The commit thread works for 117 ms of each and is what the packet thread waits for most. The largest single stop, 42 ms before the counted multi draw, is mostly the time the commit thread needs for a few very slow draws just ahead of it.
+
+**Where the commit thread's time goes.** The `[rescache] revalidate` line counts 713 to 796 full walks in ten seconds with the reason "memory changed", 2,360 to 2,390 ms together. That is about 15 to 18 walks and 50 ms per picture. The same line shows that most of them (565 to 622 walks and builds) looked up more than 1,024 textures. These draws bind image tables with over a thousand textures. When the memory of one of them changes, for example because a render target in the table was drawn to, the fast proof fails and every texture of the set was looked up again to find the one that changed.
+
+**The change.** When the fast proof fails because memory changed, it now names the elements whose memory changed. Only those are brought up to date: storage images and views of them by their own refresh, as already done for pending results, and snapshot textures by the normal lookup, which must return the same texture. The fast proof then runs again over the whole set and decides. Anything else takes the full walk as before: another texture, more than a quarter of the set changed, or three rounds without success. `APS5_NO_CHANGED_REFRESH` restores the full walk. `APS5_VERIFY_PROOFS` runs the full walk beside every such proof and aborts when they disagree. The revalidate line ends with the number of sets proved this way.
+
+**Free memory was read for every texture lookup.** `Recorder::BoundKeptBytes` runs in every texture lookup, draw and dispatch, and above 64 MiB of uploads in flight it read the free memory of the process and of the phone twice, through system calls. Samples put this at 15 % of the commit thread's running time. These limits now use a value at most 4 ms old. Decisions that free memory still read the current value.
+
+**Two smaller ones.** A reused address-based draw searched the address space for each of its memory snapshots, about 9 % of the running time; it now keeps the region of the previous snapshot while the next lies in it. And an indirect program that finds nothing to draw no longer waits for the GPU to learn that: with at most eight uses per picture, waiting more than 1 ms per use is enough to leave its arguments to the GPU. One such program cost about 20 ms per picture.
+
+The expected effect is on the commit thread, up to about half of its 117 ms per picture on paper. How much of it shortens the picture is for the next log to show.
+
+Validation: `agc_driver_changed_texture_refresh_tests` stores the same bytes and other bytes over single textures of a 1,500-texture table, and `agc_driver_own_refresh_repack_alias_tests` now also covers a view whose memory another image was stored to. Both pass with and without the write watch, the draw pipeline and `APS5_VERIFY_PROOFS`. The 62 driver test programs give the same results as before in three configurations, and in a fourth with the write watch and `APS5_VERIFY_PROOFS`. The address-based reuse cases that this host supports pass. No Apple object was compiled. Shaders, cache keys and MoltenVK are unchanged.
+
 ## Why the last three title changes did not show, and the picture timeline (2026-12-31)
 
 Player `76fa656b` presents 55 and 59 title pictures in ten seconds, against 47 to 53 before. That is within the spread of earlier runs. The changes did what they were built for in part only, and the estimate in the entry below was wrong:

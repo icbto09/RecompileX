@@ -225,6 +225,22 @@ bool Run(AgcDriver::VulkanDevice& device, const Case& test) {
         if (!compared) Require(report.path == ShaderResources::ProofPath::OwnRefreshed, test.name + ": a set whose view refreshed its own image over a pending 8888 unorm alias took the " + Path(report) + ", not the own-object refresh");
         Require(resources->SampledTextures().front() == view, test.name + ": the proof replaced the view");
     }
+    for (const std::uint32_t value : {0x3a003a00u, 0x3e003e00u}) {
+        Store(device, texels, test.side, value);
+        StorageTexture::FlushPending(surface, bytes, nullptr, "test");
+        device.WaitIdle();
+        Require(StorageTexture::FindPending(surface, bytes) == nullptr, test.name + ": the 8888 unorm store stayed pending after its flush");
+        const auto version = source->Version();
+        ShaderResources::ProofReport report;
+        const bool current = resources->Revalidate(shader, &report);
+        Require(current, test.name + ": the set over the memory another image was stored to was not proved current");
+        Require(source->Version() != version, test.name + ": the view's image was not uploaded again after its memory changed");
+        const bool refreshing = std::getenv("APS5_NO_CHANGED_REFRESH") == nullptr;
+        if (!compared) Require(report.path == (refreshing ? ShaderResources::ProofPath::OwnRefreshed : ShaderResources::ProofPath::Full), test.name + ": a set whose view's memory changed took the " + Path(report));
+        Require(resources->SampledTextures().front() == view, test.name + ": the proof after a change replaced the view");
+        const bool again = resources->Revalidate(shader, &report);
+        if (!compared) Require(again && report.path == ShaderResources::ProofPath::Fast, test.name + ": the proof after the refresh took the " + Path(report));
+    }
     StorageTexture::FlushPending(surface, bytes, nullptr, "test");
     device.WaitIdle();
     AgcDriver::Graphics::ClearCachedTextures(device.Device());

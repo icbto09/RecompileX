@@ -395,7 +395,7 @@ constexpr std::uint64_t SpareSnapshotBytes = 256ull << 20;
 
 std::uint64_t spareSnapshotLimit() {
     constexpr std::uint64_t ShortMemory = 2560ull << 20u;
-    const auto left = ProcessMemoryLeft();
+    const auto left = RecentProcessMemoryLeft();
     return left && *left < ShortMemory ? 0 : SpareSnapshotBytes;
 }
 
@@ -4503,6 +4503,8 @@ struct RevalidateProfile {
     // serial loops skipped because the table's identity was unchanged.
     std::atomic<std::uint64_t> serialSkips{0};
     std::atomic<std::uint64_t> perUsePartial{0};
+    std::atomic<std::uint64_t> changedRefreshed{0};
+    std::atomic<std::uint64_t> changedElements{0};
     std::atomic<std::uint64_t> importSkips{0};
     // Elements with DCC keys the fast path accepted through the images' key proofs.
     std::atomic<std::uint64_t> keysProven{0};
@@ -4609,6 +4611,11 @@ bool OwnImageRefreshEnabled() {
     return !disabled;
 }
 
+bool ChangedRefreshEnabled() {
+    static const bool enabled = std::getenv("APS5_NO_CHANGED_REFRESH") == nullptr && OwnImageRefreshEnabled();
+    return enabled;
+}
+
 bool PerUsePartialWalk() {
     static const bool enabled = std::getenv("APS5_NO_PER_USE_PARTIAL_WALK") == nullptr;
     return enabled;
@@ -4666,7 +4673,7 @@ void countRevalidate(bool fast, bool ok, std::chrono::steady_clock::time_point s
         for (const auto& surface : profile.refusedSurfaces) refusedBytes += surface.second;
         profile.refusedSurfaces.clear();
     }
-    AgcDriver::ProfilePrint_nid_no_patch("[rescache] revalidate (10 s): %llu calls %.1f ms: fast %llu, full %llu, failed %llu; fast-fail by reason:%s; full walks: T1 refreshed %llu (%llu storage images, %llu view sources, %llu views served by their own pending source, %llu overlaps left by the refresh accepted), full by reason:%s, T1 fallback by reason:%s, proofs verified %llu; fast-fail pending image: own 0 (the query excepts the own object), foreign %llu, snapshot %llu, T1 eligible %llu; keys proven: %llu sampled, %llu storage; epoch gate: %llu registry scans skipped, %llu import loops skipped; lookup log: %llu builds and full walks kept their records past the bound; full walk ms by reason:%s; collect refusals: sampled %llu, storage %llu (uncommitted pages %llu, unwatched %llu, other %llu) over %llu surfaces, %.1f MiB; per-use partial walks %llu\n", static_cast<unsigned long long>(profile.calls.exchange(0, std::memory_order_relaxed)), profile.nanoseconds.exchange(0, std::memory_order_relaxed) / 1e6, static_cast<unsigned long long>(profile.fast.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(profile.full.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(profile.failed.exchange(0, std::memory_order_relaxed)), reasons.c_str(), static_cast<unsigned long long>(profile.ownRefreshed.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(profile.ownStorageRefreshes.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(profile.ownViewRefreshes.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(profile.ownSourceViews.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(profile.refreshedOverlaps.exchange(0, std::memory_order_relaxed)), fullReasons.c_str(), fallbacks.c_str(), static_cast<unsigned long long>(profile.proofsVerified.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(profile.pendingForeign.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(profile.pendingSnapshot.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(profile.pendingT1Eligible.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(profile.keysProven.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(profile.storageKeysProven.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(profile.serialSkips.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(profile.importSkips.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(lookupBuildsPastBound.exchange(0, std::memory_order_relaxed)), walkMs.c_str(), static_cast<unsigned long long>(profile.refusedSampled.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(profile.refusedStorage.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(profile.refusedUncommitted.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(profile.refusedUnwatched.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(profile.refusedOther.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(refusedSurfaces), static_cast<double>(refusedBytes) / 1048576.0, static_cast<unsigned long long>(profile.perUsePartial.exchange(0, std::memory_order_relaxed)));
+    AgcDriver::ProfilePrint_nid_no_patch("[rescache] revalidate (10 s): %llu calls %.1f ms: fast %llu, full %llu, failed %llu; fast-fail by reason:%s; full walks: T1 refreshed %llu (%llu storage images, %llu view sources, %llu views served by their own pending source, %llu overlaps left by the refresh accepted), full by reason:%s, T1 fallback by reason:%s, proofs verified %llu; fast-fail pending image: own 0 (the query excepts the own object), foreign %llu, snapshot %llu, T1 eligible %llu; keys proven: %llu sampled, %llu storage; epoch gate: %llu registry scans skipped, %llu import loops skipped; lookup log: %llu builds and full walks kept their records past the bound; full walk ms by reason:%s; collect refusals: sampled %llu, storage %llu (uncommitted pages %llu, unwatched %llu, other %llu) over %llu surfaces, %.1f MiB; per-use partial walks %llu; proved after refreshing only what changed %llu (%llu elements)\n", static_cast<unsigned long long>(profile.calls.exchange(0, std::memory_order_relaxed)), profile.nanoseconds.exchange(0, std::memory_order_relaxed) / 1e6, static_cast<unsigned long long>(profile.fast.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(profile.full.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(profile.failed.exchange(0, std::memory_order_relaxed)), reasons.c_str(), static_cast<unsigned long long>(profile.ownRefreshed.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(profile.ownStorageRefreshes.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(profile.ownViewRefreshes.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(profile.ownSourceViews.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(profile.refreshedOverlaps.exchange(0, std::memory_order_relaxed)), fullReasons.c_str(), fallbacks.c_str(), static_cast<unsigned long long>(profile.proofsVerified.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(profile.pendingForeign.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(profile.pendingSnapshot.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(profile.pendingT1Eligible.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(profile.keysProven.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(profile.storageKeysProven.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(profile.serialSkips.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(profile.importSkips.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(lookupBuildsPastBound.exchange(0, std::memory_order_relaxed)), walkMs.c_str(), static_cast<unsigned long long>(profile.refusedSampled.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(profile.refusedStorage.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(profile.refusedUncommitted.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(profile.refusedUnwatched.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(profile.refusedOther.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(refusedSurfaces), static_cast<double>(refusedBytes) / 1048576.0, static_cast<unsigned long long>(profile.perUsePartial.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(profile.changedRefreshed.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(profile.changedElements.exchange(0, std::memory_order_relaxed)));
     if (!GuestMemory::WriteIndexEnabled()) return;
     const auto index = GuestMemory::WriteIndexCounted();
     GuestMemory::ResetWriteIndexCounts();
@@ -4883,9 +4890,10 @@ std::size_t ShaderResources::LookupLogCapacity() {
 // registry mutex), so the pending-image checks are skipped; otherwise one scan answers them for
 // every surface at once. The stamp checks go through one tracker lock, the cache checks through
 // the images' cached flags and one touch of the cache.
-bool ShaderResources::fastRevalidate(std::uint64_t serialBefore, std::span<const PendingOverlap> refreshed, FastFail& reason, std::vector<PendingOverlap>& overlapping, bool& accepted, const std::vector<std::size_t>* only, bool withStorage) {
+bool ShaderResources::fastRevalidate(std::uint64_t serialBefore, std::span<const PendingOverlap> refreshed, FastFail& reason, std::vector<PendingOverlap>& overlapping, bool& accepted, const std::vector<std::size_t>* only, bool withStorage, std::vector<std::size_t>* changedSnapshots) {
     reason = FastFail::Count;
     overlapping.clear();
+    if (changedSnapshots != nullptr) changedSnapshots->clear();
     accepted = false;
     if (!EpochRevalidate()) return fastRevalidateEach();
     const auto depthSerial = DepthSurfacesSerial();
@@ -4909,6 +4917,9 @@ bool ShaderResources::fastRevalidate(std::uint64_t serialBefore, std::span<const
     auto& owners = ThreadScratch<std::vector<PendingOverlap>, OwnersTag>();
     struct ImagesTag {};
     auto& images = ThreadScratch<std::vector<const StorageTexture*>, ImagesTag>();
+    struct QueriedTag {};
+    auto& queried = ThreadScratch<std::vector<PendingOverlap>, QueriedTag>();
+    queried.clear();
     struct ScannedKeysTag {};
     auto& scannedKeys = ThreadScratch<std::vector<DccKeys>, ScannedKeysTag>();
     queries.clear();
@@ -4941,7 +4952,11 @@ bool ShaderResources::fastRevalidate(std::uint64_t serialBefore, std::span<const
             auto& ranges = ThreadScratch<std::vector<std::pair<std::uint64_t, std::uint64_t>>, CommittedTag>();
             const auto partial = GuestMemory::CollectCommittedWrites(address, bytes, ranges);
             if (partial != 0 && ranges == surface.committed) {
-                if (Recorder::SnapshotWriteOverlaps(address, bytes) || !GuestMemory::UnchangedCommittedSince(surface.committed, surface.committedGeneration)) return fail(FastFail::Changed);
+                if (Recorder::SnapshotWriteOverlaps(address, bytes) || !GuestMemory::UnchangedCommittedSince(surface.committed, surface.committedGeneration)) {
+                    if (changedSnapshots == nullptr) return fail(FastFail::Changed);
+                    changedSnapshots->push_back(i);
+                    continue;
+                }
                 surface.collected = partial;
                 surface.committedProved = true;
             }
@@ -4988,9 +5003,11 @@ bool ShaderResources::fastRevalidate(std::uint64_t serialBefore, std::span<const
         if (source != nullptr) {
             if (!source->Cached()) return fail(FastFail::Evicted);
             queries.push_back({address, bytes, source->GenerationFor(address, bytes)});
+            queried.push_back({i, false, scannedKeys[i] == DccKeys::Uncompressed});
             images.push_back(source);
         } else if (!surface.committedProved) {
             queries.push_back({address, bytes, surface.generation});
+            queried.push_back({i, false, false});
         }
     }
     for (std::size_t i = 0; withStorage && i < storageTextures.size(); ++i) {
@@ -5019,6 +5036,7 @@ bool ShaderResources::fastRevalidate(std::uint64_t serialBefore, std::span<const
         if (!unchanged) query(address, address + bytes, image, nullptr, {i, true, false});
         if (!image->Cached()) return fail(FastFail::Evicted);
         queries.push_back({address, bytes, image->GenerationFor(address, bytes)});
+        queried.push_back({i, true, false});
         images.push_back(image);
     }
     if (!pending.empty()) {
@@ -5061,7 +5079,19 @@ bool ShaderResources::fastRevalidate(std::uint64_t serialBefore, std::span<const
     } else if (unchanged && BuildProfiled()) {
         Revalidations().serialSkips.fetch_add(1, std::memory_order_relaxed);
     }
-    if (!GuestMemory::UnchangedSinceAll(queries)) return fail(FastFail::Changed);
+    if (!GuestMemory::UnchangedSinceAll(queries)) {
+        if (changedSnapshots != nullptr) {
+            struct ChangedTag {};
+            auto& changed = ThreadScratch<std::vector<std::size_t>, ChangedTag>();
+            GuestMemory::ChangedSince(queries, changed);
+            for (const auto k : changed) {
+                if (!queried[k].storage && validatedTextures[queried[k].element].source == nullptr) changedSnapshots->push_back(queried[k].element);
+                else overlapping.push_back(queried[k]);
+            }
+        }
+        return fail(FastFail::Changed);
+    }
+    if (changedSnapshots != nullptr && !changedSnapshots->empty()) return fail(FastFail::Changed);
     if (!StorageImagesCached(context, images)) return fail(FastFail::Evicted);
     for (const auto* image : images) image->NoteProved();
     for (std::size_t k = 0; k < elementCount; ++k) {
@@ -5250,6 +5280,60 @@ ShaderResources::OwnRefreshFallback ShaderResources::refreshOwnObjects(std::span
         }
     }
     return OwnRefreshFallback::Count;
+}
+
+bool ShaderResources::lookUpSnapshots(std::span<const CompiledShader> shaders, std::span<const std::size_t> elements) {
+    lookupLog().clear();
+    const BuildLookups lookups;
+    const auto listed = [&](std::size_t index) { return std::ranges::binary_search(elements, index); };
+    std::size_t found = 0;
+    const auto current = [&](std::size_t index, std::span<const std::uint32_t> raw, std::optional<ShaderRecompiler::DescriptorImageShape> shape, bool depthCompare, bool rows) {
+        if (arrayViewTextures.contains(index)) return false;
+        std::array<std::uint32_t, 8> narrowed{};
+        const auto words = firstLayerWords(raw, shape, narrowed, false);
+        const auto resource = DecodeTextureResource(words);
+        const auto multisampleViewType = shape == ShaderRecompiler::DescriptorImageShape::Image2DMultisampleArray ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
+        const auto before = lookupLog().size();
+        const auto texture = cachedTexture(context, words, resource, ViewComponents(resource), 0, depthCompare, multisampleViewType, rows && layerRowsBinding(shape, resource, depthCompare));
+        if (texture != textures[index]) return false;
+        const auto logged = std::span(lookupLog()).subspan(std::min(before, lookupLog().size()));
+        const auto last = std::find_if(logged.rbegin(), logged.rend(), [&](const LookupRecord& entry) { return entry.object == texture.get(); });
+        if (last == logged.rend()) return false;
+        const auto& record = *last;
+        validatedTextures[index] = {record.resource, record.bytes, record.keys, record.generation, 0, record.source, record.depth, true, record.committedGeneration, record.committed};
+        ++found;
+        return true;
+    };
+    std::size_t textureIndex = 0;
+    for (const auto& shader : shaders) {
+        if (shader.program == nullptr) return false;
+        for (const auto& binding : shader.program->bindings) {
+            if (binding.role != ShaderRecompiler::DescriptorRole::GuestImages || binding.kind != ShaderRecompiler::DescriptorKind::SampledImage) continue;
+            const auto elementWords = binding.count != 0 ? binding.guestDescriptor.size() / binding.count : 0;
+            for (std::uint32_t element = 0; element < binding.count; ++element) {
+                const auto raw = std::span<const std::uint32_t>(binding.guestDescriptor).subspan(static_cast<std::size_t>(element) * elementWords, elementWords);
+                std::array<std::uint32_t, 8> narrowed{};
+                if (IsNullSampledTextureResource(firstLayerWords(raw, binding.imageShape, narrowed, false))) continue;
+                if (textureIndex >= textures.size()) return false;
+                const auto index = textureIndex++;
+                if (listed(index) && !current(index, raw, binding.imageShape, !binding.imageDepthCompare.empty() && binding.imageDepthCompare.at(element), true)) return false;
+            }
+        }
+    }
+    for (const auto& table : tableStages) {
+        if (table.elementTextures.empty()) continue;
+        const auto* images = tableImages(shaders, table.stage);
+        if (images == nullptr || images->count != table.elementTextures.size()) return false;
+        for (std::uint32_t element = 0; element < images->count; ++element) {
+            const auto index = table.elementTextures[element];
+            if (index == std::numeric_limits<std::size_t>::max()) continue;
+            if (!table.representatives.empty() && table.representatives[element] != NoRepresentative) continue;
+            if (index >= textures.size()) return false;
+            if (listed(index) && !current(index, std::span<const std::uint32_t>(images->guestDescriptor).subspan(static_cast<std::size_t>(element) * 8u, 8u), images->imageShapes.at(element), images->imageDepthCompare.at(element), false)) return false;
+        }
+    }
+    lookupLog().clear();
+    return found >= elements.size();
 }
 
 bool AnyPendingCpuWrites(const Context& context) {
@@ -5899,7 +5983,11 @@ bool ShaderResources::revalidateFull(std::span<const CompiledShader> shaders, Pr
             if (writeSubscription != nullptr) indexBaseline = GuestMemory::SubscriptionGeneration(*writeSubscription);
         }
     }
-    bool fast = indexProved || (!noFast && (!perUseTextures || perUseFast) && fastRevalidate(serialBefore, refreshed, reason, overlapping, accepted));
+    struct SnapshotsTag {};
+    auto& changedSnapshots = ThreadScratch<std::vector<std::size_t>, SnapshotsTag>();
+    changedSnapshots.clear();
+    const bool refreshChanged = ChangedRefreshEnabled() && EpochRevalidate() && !perUseTextures;
+    bool fast = indexProved || (!noFast && (!perUseTextures || perUseFast) && fastRevalidate(serialBefore, refreshed, reason, overlapping, accepted, nullptr, true, refreshChanged ? &changedSnapshots : nullptr));
     if (perUseTextures && !perUseFast) reason = FastFail::PerUse;
     // T1 (design_cpu_final M3, rule RT1): a Pending failure whose overlapping images are foreign
     // to the surfaces is resolved by the own objects' refresh (what the walk's lookups would do to
@@ -5907,7 +5995,35 @@ bool ShaderResources::revalidateFull(std::span<const CompiledShader> shaders, Pr
     // pending over the refreshed surfaces, see fastRevalidate); a fallback, or a second failure,
     // takes the full walk as before.
     bool ownRefreshed = false;
-    if (!fast && !perUseTextures && !overlapping.empty()) {
+    auto proofSerial = serialBefore;
+    const auto proveAgain = [&] {
+        fast = fastRevalidate(proofSerial, refreshed, reason, overlapping, accepted, nullptr, true, refreshChanged ? &changedSnapshots : nullptr);
+        ownRefreshed = ownRefreshed || fast;
+        return fast;
+    };
+    const auto refreshWhatChanged = [&] {
+        constexpr std::size_t FewChanged = 16;
+        const auto worthwhile = std::max(FewChanged, (textures.size() + storageTextures.size()) / 4u);
+        if (reason != FastFail::Changed || overlapping.size() + changedSnapshots.size() > worthwhile) return false;
+        std::ranges::sort(changedSnapshots);
+        struct OwnTag {};
+        auto& own = ThreadScratch<std::vector<PendingOverlap>, OwnTag>();
+        own = overlapping;
+        proofSerial = 0;
+        if (!own.empty() && refreshOwnObjects(shaders, own) != OwnRefreshFallback::Count) return false;
+        for (const auto& entry : own) {
+            const auto known = std::ranges::find_if(refreshed, [&](const PendingOverlap& other) { return other.element == entry.element && other.storage == entry.storage; });
+            if (known != refreshed.end()) *known = entry;
+            else refreshed.push_back(entry);
+        }
+        if (!changedSnapshots.empty() && !lookUpSnapshots(shaders, changedSnapshots)) return false;
+        if (profile) Revalidations().changedElements.fetch_add(own.size() + changedSnapshots.size(), std::memory_order_relaxed);
+        if (proveAgain() && profile) Revalidations().changedRefreshed.fetch_add(1, std::memory_order_relaxed);
+        return true;
+    };
+    constexpr int ChangedRounds = 3;
+    for (int round = 0; !fast && !noFast && refreshChanged && round < ChangedRounds && refreshWhatChanged(); ++round) {}
+    if (!fast && !perUseTextures && reason == FastFail::Pending && !overlapping.empty()) {
         auto fallback = OwnRefreshFallback::Count;
         if (!OwnImageRefreshEnabled()) fallback = OwnRefreshFallback::Disabled;
         else {
@@ -5915,9 +6031,10 @@ bool ShaderResources::revalidateFull(std::span<const CompiledShader> shaders, Pr
             fallback = refreshOwnObjects(shaders, refreshed);
         }
         if (fallback == OwnRefreshFallback::Count) {
-            fast = fastRevalidate(serialBefore, refreshed, reason, overlapping, accepted);
-            if (fast) ownRefreshed = true;
-            else fallback = OwnRefreshFallback::Rerun;
+            if (!proveAgain()) {
+                for (int round = 0; !fast && refreshChanged && round < ChangedRounds && refreshWhatChanged(); ++round) {}
+            }
+            if (!fast) fallback = OwnRefreshFallback::Rerun;
         }
         if (fallback != OwnRefreshFallback::Count) countOwnRefreshFallback(fallback);
     }

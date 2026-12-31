@@ -447,6 +447,8 @@ struct CpuIndirectProgram {
     bool drewNow = false;
     bool emptyNow = false;
     bool leftToGpu = false;
+    double waitedMs = 0.0;
+    double waitedBefore = 0.0;
     std::uint32_t uses = 0;
     std::uint32_t usesBefore = std::numeric_limits<std::uint32_t>::max();
     std::uint64_t present = 0;
@@ -459,18 +461,24 @@ struct CpuIndirectProgram {
             uses = 0;
             present = current;
             if (drewNow || emptyNow) drewBefore = drewNow;
+            if (waitedMs > 0.0) waitedBefore = waitedMs;
             drewNow = false;
             emptyNow = false;
+            waitedMs = 0.0;
         }
         ++uses;
     }
 
-    void NoteRead(bool drew, bool waited) {
+    void NoteRead(bool drew, double waited) {
         drewNow |= drew;
-        emptyNow |= !drew && waited;
+        emptyNow |= !drew && waited > 0.0;
+        waitedMs += waited;
     }
 
-    bool Drew() const { return drewBefore || drewNow; }
+    bool CheaperOnGpu() const {
+        constexpr double RecordedDrawMs = 1.0;
+        return drewBefore || drewNow || std::max(waitedBefore, waitedMs) > RecordedDrawMs * uses;
+    }
 
     bool RarelyUsed(bool mesh) const {
         const std::uint32_t most = mesh ? 4 : 8;
@@ -797,9 +805,10 @@ DrawVerdict Driver::draw(QueueState& queue, std::span<const std::uint32_t> packe
         const bool candidate = known != cpuIndirectPrograms.end() && !known->second.classified && ((graphics.stages.mesh && !Graphics::LeaseWritesMayBePending()) || known->second.leftToGpu || Graphics::IndirectRecordsReadOnCpu(known->second.variant));
         bool leftToGpu = false;
         const bool argumentsPending = known != cpuIndirectPrograms.end() && (argumentRanges.Queued() || argumentRanges.OnGpu());
+        const auto waitStart = argumentsPending ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         if (known != cpuIndirectPrograms.end()) {
             known->second.NoteUse(Graphics::Recorder::Presents());
-            leftToGpu = candidate && argumentsLeftToGpu && pipelined && pipelinedIndirect && known->second.Drew() && known->second.RarelyUsed(graphics.stages.mesh.has_value()) && argumentsPending;
+            leftToGpu = candidate && argumentsLeftToGpu && pipelined && pipelinedIndirect && known->second.CheaperOnGpu() && known->second.RarelyUsed(graphics.stages.mesh.has_value()) && argumentsPending;
             known->second.leftToGpu = leftToGpu;
             if (pipelined && !leftToGpu && (known->second.classified || candidate)) argumentRanges.WaitForQueuedWriters();
         }
@@ -812,7 +821,7 @@ DrawVerdict Driver::draw(QueueState& queue, std::span<const std::uint32_t> packe
             const auto records = ReadIndirectRecords(*localDevice, indirect);
             if (profile) Graphics::IndirectReads().Read(programs.front().binary.codeAddress, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - readStart).count());
             const bool any = std::any_of(records.begin(), records.end(), recordDraws);
-            known->second.NoteRead(any, argumentsPending);
+            known->second.NoteRead(any, argumentsPending ? std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - waitStart).count() : 0.0);
             if (!any) {
                 if (profile) Graphics::CountEmptyIndirectDraw(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - readStart).count());
                 timing.Mark("empty_indirect_skipped");
