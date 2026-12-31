@@ -11,6 +11,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/DepthSurface.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/PipelineSpecialization.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/MeshInterfaceTrim.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/MeshViewport.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/RefusedPipeline.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/SampleOrder.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
@@ -1084,6 +1085,7 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
         const auto& mesh = *state.stages.mesh;
         const auto invocations = state.stages.vertexWaveSize == 64u && context.subgroup.subgroupSize == 32u ? mesh.threadsPerGroup / 2u : mesh.threadsPerGroup;
         ValidateMeshLimits(context, mesh, invocations);
+        mirrorsViewports = context.looseMeshPositionsInverted && std::ranges::any_of(shaders, [](const CompiledShader& shader) { return shader.stage == ShaderRecompiler::ShaderStage::Mesh && shader.program != nullptr && HasLooseMeshPosition(shader.program->spirv.Words()); });
     }
     const auto pushStages = DrawPushStages(PushConstantStages(shaders), state.tessellationCapture != nullptr && !state.stages.mesh);
     Require(pushStages == 0 || context.limits.maxPushConstantsSize >= PushBlockBytes(dynamicRendering), "graphics push constant range exceeds device limit");
@@ -1577,7 +1579,7 @@ void Pipeline::Begin(CommandState& recording, const Framebuffer& framebuffer, Vk
 
 void Pipeline::setViewports(CommandState& recording, const State& state) const {
     if (state.extraViewports.empty()) {
-        recording.SetViewport(context, state.viewport);
+        recording.SetViewport(context, mirrorsViewports ? MirroredViewport(state.viewport) : state.viewport);
         recording.SetScissor(context, state.scissor);
         return;
     }
@@ -1585,6 +1587,7 @@ void Pipeline::setViewports(CommandState& recording, const State& state) const {
     std::array<VkViewport, MaxViewports> viewports{};
     viewports[0] = state.viewport;
     std::copy(state.extraViewports.begin(), state.extraViewports.end(), viewports.begin() + 1);
+    if (mirrorsViewports) std::ranges::transform(viewports, viewports.begin(), MirroredViewport);
     recording.SetViewports(context, std::span(viewports.data(), ViewportCount(state)), state.viewportScissors);
 }
 

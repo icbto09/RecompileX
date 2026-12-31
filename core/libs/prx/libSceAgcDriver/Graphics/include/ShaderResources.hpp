@@ -719,7 +719,8 @@ private:
     VkDescriptorBufferInfo descriptor(Allocation& allocation);
     VkDescriptorBufferInfo wholeDwordRange(VkDescriptorBufferInfo info) const;
     void noteReusable();
-    void countSpaceRefusal(bool perUse, bool largeData) const;
+    enum class SpaceStep : std::uint8_t { Parts, CopiedWrites, Multisample, LoopGuard, BorderColor, PerUse, LargeData, ImportSerial, Count };
+    void countSpaceRefusal(bool perUse, bool largeData, SpaceStep step, GuestBufferMemory::PartsRefusal parts) const;
     std::optional<BorderColor> readBorderColor(std::span<const std::uint32_t> words);
     void reportDescriptorCaches() const;
     // What a sampled texture was proved current against when the build (or the last full Revalidate)

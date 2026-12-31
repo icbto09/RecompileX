@@ -12,6 +12,7 @@
 #include "prx/libSceAgcDriver/Execution/include/PerformanceTimer.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Pm4.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/State.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/IndirectReadReport.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/PictureReport.hpp"
 #include "prx/libSceAgcDriver/Execution/include/ProfileOutput.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/RuntimeSwitches.hpp"
@@ -740,6 +741,7 @@ DrawVerdict Driver::draw(QueueState& queue, std::span<const std::uint32_t> packe
             const auto readStart = profile ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
             FinishLeaseWritesBeforeRead();
             const auto records = ReadIndirectRecords(*localDevice, indirect);
+            if (profile) Graphics::IndirectReads().Read(programs.front().binary.codeAddress, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - readStart).count());
             const bool any = std::any_of(records.begin(), records.end(), recordDraws);
             if (!any) {
                 if (profile) Graphics::CountEmptyIndirectDraw(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - readStart).count());
@@ -1492,6 +1494,7 @@ DrawVerdict Driver::finishDraw(DrawTail& tail, PerformanceTimer& timing) {
         const auto readStart = profile ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         FinishLeaseWritesBeforeRead();
         auto records = ReadIndirectRecords(*localDevice, indirect);
+        if (profile) Graphics::IndirectReads().Read(programs.front().binary.codeAddress, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - readStart).count());
         if (profile) Graphics::CountIndirectDraw(*indirectCpu, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - readStart).count());
         const auto drawable = [&](const Pm4::DrawArguments& arguments) { return arguments.count != 0 && arguments.instances != 0 && (!drawParameters.indexed || !indirect.indexLimitKnown || arguments.firstVertexOrIndex < drawParameters.indexCount); };
         std::size_t lastDrawable = records.size();

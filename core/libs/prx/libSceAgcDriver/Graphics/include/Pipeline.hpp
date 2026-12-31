@@ -119,6 +119,7 @@ private:
     bool dynamicDepthBiasEnable = false;
     bool dynamicColorWriteMask = false;
     bool staticDiscard = false;
+    bool mirrorsViewports = false;
     bool overrideNoCull = false;
     bool overrideNoDepthTest = false;
     bool overrideDepthWrite = false;

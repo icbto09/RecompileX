@@ -2,6 +2,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/RuntimeSwitches.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/DrawResourcePhaseTotals.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/IndirectReadReport.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/IndirectReadSafety.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/MemoryAccounting.hpp"
 #include "prx/libc/include/RunReport.hpp"
@@ -1181,6 +1182,7 @@ void reportDraw(const std::array<double, PhaseCount>& us, const ShaderResources:
     }
     AgcDriver::ProfilePrint_nid_no_patch("%s\n", line);
     AgcDriver::ProfilePrint_nid_no_patch("[rescache] draws: %llu hits, %llu misses, %llu invalidated, %llu uncacheable; validation memo %llu hits / %llu misses (which key words the misses differ in: the miss churn line)\n", static_cast<unsigned long long>(profile.cacheHits), static_cast<unsigned long long>(profile.cacheMisses), static_cast<unsigned long long>(profile.cacheInvalidated), static_cast<unsigned long long>(profile.uncacheable), static_cast<unsigned long long>(profile.validateHits), static_cast<unsigned long long>(profile.validateMisses));
+    if (const auto reads = IndirectReads().Take(); !reads.empty()) AgcDriver::ProfilePrint_nid_no_patch("[indirect-reads] programs whose draws read their arguments on the CPU (10 s): %s\n", reads.c_str());
     if (const auto refusals = ShaderResources::TakeSpaceRefusals(true); !refusals.empty()) AgcDriver::ProfilePrint_nid_no_patch("[rescache] address-based draws not kept for reuse (10 s), because of: %s\n", refusals.c_str());
     const auto address = AddressDrawReuseCounters();
     if (address != profile.addressSeen) {
@@ -1585,6 +1587,11 @@ std::shared_ptr<CopiedWriters> DrawCopiedWriters() {
 
 const char* IndirectDrawPathName(IndirectDrawPath path) {
     return IndirectDrawPathNames[static_cast<std::size_t>(path)];
+}
+
+IndirectReadReport& IndirectReads() {
+    static IndirectReadReport report;
+    return report;
 }
 
 void CountIndirectDraw(IndirectDrawPath path, double readMs, bool rewritten) {

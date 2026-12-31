@@ -8,6 +8,7 @@
 #include <map>
 #include <set>
 #include <spirv/unified1/spirv.hpp>
+#include <stdexcept>
 #include <unordered_map>
 #include <utility>
 
@@ -305,6 +306,19 @@ std::uint64_t MeshOutputBytes(std::span<const std::uint32_t> mesh) {
         bytes += static_cast<std::uint64_t>(indices ? 4u : TypeBytes(module, elements[2])) * module.Constant(elements[3]).value_or(0u);
     }
     return bytes;
+}
+
+bool HasLooseMeshPosition(std::span<const std::uint32_t> mesh) {
+    constexpr std::size_t headerWords = 5;
+    for (std::size_t at = headerWords; at < mesh.size();) {
+        const auto opcode = mesh[at] & 0xffffu;
+        const auto words = mesh[at] >> 16u;
+        if (words == 0u || words > mesh.size() - at) throw std::runtime_error("malformed mesh SPIR-V instruction");
+        if (opcode == spv::OpFunction) return false;
+        if (opcode == spv::OpDecorate && words == 4u && mesh[at + 2] == spv::DecorationBuiltIn && mesh[at + 3] == spv::BuiltInPosition) return true;
+        at += words;
+    }
+    return false;
 }
 
 std::uint64_t MeshOutputByteLimit(std::uint32_t reported) {

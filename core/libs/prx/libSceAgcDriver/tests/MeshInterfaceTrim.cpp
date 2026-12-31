@@ -108,10 +108,12 @@ void Check(const std::string& name, std::span<const std::uint32_t> pixelCode, co
     const auto pair = Compile(pixelCode);
     const auto mesh = pair.mesh.spirv.Words();
     const auto pixel = pair.pixel.spirv.Words();
+    Require(AgcDriver::Graphics::HasLooseMeshPosition(mesh), name + ": the translated position is not a variable of its own");
     Require(MeshOutputBytes(mesh) == before, name + ": the outputs take " + std::to_string(MeshOutputBytes(mesh)) + " bytes, expected " + std::to_string(before));
     const auto trimmed = TrimMeshInterface(mesh, pixel);
     Require(trimmed.has_value(), name + ": nothing was trimmed");
     Require(trimmed->kept == kept, name + ": kept " + trimmed->kept + ", expected " + kept);
+    Require(AgcDriver::Graphics::HasLooseMeshPosition(trimmed->mesh), name + ": trimming hid the position variable");
     Require(MeshOutputBytes(trimmed->mesh) == after, name + ": the trimmed outputs take " + std::to_string(MeshOutputBytes(trimmed->mesh)) + " bytes, expected " + std::to_string(after));
     Validate(trimmed->mesh);
     Validate(trimmed->fragment);

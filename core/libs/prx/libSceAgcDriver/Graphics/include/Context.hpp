@@ -325,6 +325,7 @@ struct Context {
     std::uint32_t samplerTableCapacity = 0;
     bool individuallyFreeDescriptorSets = false;
     bool meshDrawsNeedArguments = false;
+    bool looseMeshPositionsInverted = false;
     bool detileWordGroupsFaulty = false;
     bool hostImportsInHeapUsage = false;
     bool queryBatchesNeedFence = false;

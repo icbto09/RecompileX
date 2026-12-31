@@ -7216,28 +7216,35 @@ bool GuestBufferMemory::OwnPartsCut() const {
     return std::any_of(regions.begin(), regions.end(), [](const Region& region) { return region.sparse || region.runCut; });
 }
 
-std::optional<std::vector<GuestBufferMemory::SpacePart>> GuestBufferMemory::SpacePartsInPlace(bool written) const {
-    if (!uploaded || committed || space == nullptr || !lease.empty() || !space->sparseMirrors.empty() || !space->copied.empty()) return std::nullopt;
+std::optional<std::vector<GuestBufferMemory::SpacePart>> GuestBufferMemory::SpacePartsInPlace(bool written, PartsRefusal* refusal) const {
+    const auto refuse = [&](PartsRefusal reason) {
+        if (refusal != nullptr) *refusal = reason;
+        return std::nullopt;
+    };
+    if (refusal != nullptr) *refusal = PartsRefusal::None;
+    if (!uploaded || committed) return refuse(PartsRefusal::NotUploaded);
+    if (space == nullptr || !lease.empty() || !space->sparseMirrors.empty() || !space->copied.empty()) return refuse(PartsRefusal::Space);
     std::vector<SpacePart> parts;
     if (regions.empty()) return parts;
     static const bool disabled = std::getenv("APS5_NO_SPANNING_VIEW_REUSE") != nullptr;
-    if (disabled || (!written && !writes.empty())) return std::nullopt;
+    if (disabled) return refuse(PartsRefusal::Disabled);
+    if (!written && !writes.empty()) return refuse(PartsRefusal::Writes);
     for (const auto& region : regions) {
-        if (region.direct == nullptr || region.mirror != nullptr || region.buffer != nullptr || region.gpuCopy || region.deviceLocal || region.overlay || region.atomic || region.swept || region.sparse != region.runCut) return std::nullopt;
+        if (region.direct == nullptr || region.mirror != nullptr || region.buffer != nullptr || region.gpuCopy || region.deviceLocal || region.overlay || region.atomic || region.swept || region.sparse != region.runCut) return refuse(PartsRefusal::Region);
         const auto end = inPlaceEnd(region);
         std::vector<std::pair<std::uint64_t, std::uint64_t>> committed;
         if (region.runCut) {
             const auto present = GuestMemory::DescribeCommitted(region.begin, static_cast<std::size_t>(region.end - region.begin));
-            if (!SparseDirectImportEnd(present.ranges, region.begin, end).has_value()) return std::nullopt;
+            if (!SparseDirectImportEnd(present.ranges, region.begin, end).has_value()) return refuse(PartsRefusal::Extents);
             committed = present.ranges;
         }
         parts.push_back({region.begin, end, region.runCut ? region.end : 0u, std::move(committed)});
     }
     auto& state = Imports();
     std::lock_guard lock(state.mutex);
-    if (state.device != context.device) return std::nullopt;
+    if (state.device != context.device) return refuse(PartsRefusal::Device);
     for (std::size_t index = 0; index < parts.size(); ++index) {
-        if (findImport(state, parts[index].begin, parts[index].end) != regions[index].direct) return std::nullopt;
+        if (findImport(state, parts[index].begin, parts[index].end) != regions[index].direct) return refuse(PartsRefusal::Import);
     }
     return parts;
 }

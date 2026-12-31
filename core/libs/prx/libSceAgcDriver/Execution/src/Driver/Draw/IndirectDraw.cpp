@@ -2,6 +2,7 @@
 #include "prx/libSceAgcDriver/Execution/include/Driver/Diagnostics.hpp"
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Pm4.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/IndirectReadReport.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/VertexInput.hpp"
 #include <algorithm>
 #include <cstdlib>
@@ -87,6 +88,15 @@ std::optional<Graphics::IndirectDrawPath> Driver::ClassifyIndirectDraw(const Sha
         if (extent > vertexCap) fail(Path::VertexRange);
     }
     if (graphics.quadList) fail(Path::QuadList);
+    static const bool profile = std::getenv("APS5_PROFILE_DRAW") != nullptr;
+    if (profile && indirectCpu) {
+        const auto facts = [&](std::int32_t user, std::int32_t folded, bool shared, bool conflict) {
+            const auto bit = static_cast<std::int64_t>(user) - static_cast<std::int64_t>(frontProgram.firstUserSgpr);
+            return Graphics::IndirectDimensionFacts{user, folded, shared, conflict, bit >= 0 && bit < 64 && (result.userDataRegisterReads >> bit & 1u) != 0};
+        };
+        Graphics::IndirectReads().Describe(frontProgram.binary.codeAddress, {Graphics::IndirectDrawPathName(*indirectCpu), indirect.opcode, indirect.count, indirect.countIndirect, graphics.stages.mesh.has_value(), indirect.drawIndexEnabled ? indirect.drawIndexSgpr : -1,
+                facts(indirect.baseVertexSgpr, result.vertexOffsetSgpr, result.vertexOffsetShared, result.vertexOffsetConflict), facts(indirect.startInstanceSgpr, result.instanceOffsetSgpr, result.instanceOffsetShared, result.instanceOffsetConflict)});
+    }
     if (traceIndirect) {
         const auto location = [](std::uint32_t value, std::int32_t sgpr) { char text[24]; if (value == 0x280u) std::snprintf(text, sizeof(text), "none"); else std::snprintf(text, sizeof(text), "0x%x(s%d)", value, sgpr); return std::string(text); };
         const auto rule = [](Rule value, std::uint32_t constant) { char text[24]; if (value == Rule::InPlace) std::snprintf(text, sizeof(text), "in-place"); else std::snprintf(text, sizeof(text), "const %u", constant); return std::string(text); };

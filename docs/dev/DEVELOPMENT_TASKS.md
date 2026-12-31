@@ -1,5 +1,14 @@
 # Development tasks
 
+## After the mesh orientation correction (2026-12-31)
+
+- Confirm on the phone that the title scene, gameplay and cutscenes are upright, with the interface still upright. `APS5_MESH_VIEWPORT_MIRROR=0` restores the previous picture for a comparison. Do not add a global flip, and do not change front-face or cull decoding for this symptom.
+- Take new performance numbers before choosing further work. The title's own culling and screen-space passes used mirrored depth until now, so earlier draw counts and transfer volumes may not hold.
+- Next performance target: indirect draws on the vertex path that read their base vertex or start instance as a value. Read the `[indirect-reads]` line first; it says for each program whether the word is read, shared or conflicting, and whether it has a draw index. For a single record without a draw index, a vertex module in which the load of that forwarded user word is replaced by `BaseVertex` or `BaseInstance`, and in which an unfolded `VertexIndex` or `InstanceIndex` has the same base subtracted, lets the GPU read the record in place. Do it as a module transformation in the driver, like `UnpackVertexInputs`, with its own variant identity, so that `core/shader/recompiler` and the shader caches stay as they are. Refuse it when the resource walk uses the word or a per-instance attribute would move. MSL has no draw index, so multi-record draws that need one have to be recorded one by one.
+- Read the refusing check on the address-based reuse line before changing `noteReusable`. About 580 of the 617 draw misses in ten seconds at the title come from there, and a rebuild costs roughly 1 ms more than a reuse.
+- Do not enable unit shadows on iOS for the storage image pairs, and do not start another change to kept-byte accounting, memory limits or texture eviction without new evidence.
+- When the MoltenVK or SPIRV-Cross pin changes, convert a mesh module with a position variable of its own and look for the negated `y`. If it is there, `LooseMeshPositionsInverted` must exclude that version.
+
 ## PRAGMATA 1b0c01b0 follow-up
 
 - Keep the owner-aware in-flight byte accounting and its per-batch references. `KeepBytes` now grows both open and in-flight owner charges when a resource's reported size increases; focused coverage includes overlapping raw storage-image and buffer-snapshot owners, deferred release, rollback, and charge transfer to the open batch.

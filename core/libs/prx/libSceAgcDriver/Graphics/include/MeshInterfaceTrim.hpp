@@ -17,6 +17,8 @@ struct TrimmedMeshInterface {
 
 [[nodiscard]] std::uint64_t MeshOutputBytes(std::span<const std::uint32_t> mesh);
 
+[[nodiscard]] bool HasLooseMeshPosition(std::span<const std::uint32_t> mesh);
+
 [[nodiscard]] std::uint64_t MeshOutputByteLimit(std::uint32_t reported);
 
 [[nodiscard]] std::optional<TrimmedMeshInterface> TrimMeshInterface(std::span<const std::uint32_t> mesh, std::span<const std::uint32_t> fragment);

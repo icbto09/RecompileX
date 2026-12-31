@@ -4072,14 +4072,22 @@ namespace {
 
 constexpr std::array<const char*, 15> SpaceRefusalNames{"another reason", "no shared space", "copied ranges in the space", "sparse heaps in the space", "a snapshot outside the space", "a view across imports", "a view outside the space", "copied writes", "a border color table", "textures refreshed per use", "large data blocks", "multisample sources", "a cleared depth surface", "a copied view across imports", "a partly mapped view across imports"};
 std::array<std::array<std::atomic<std::uint64_t>, SpaceRefusalNames.size()>, 2> spaceRefusals{};
+constexpr std::array<const char*, static_cast<std::size_t>(GuestBufferMemory::PartsRefusal::Count)> PartsRefusalNames{"parts in place", "not uploaded", "space", "disabled", "writes", "region", "extents", "device", "import"};
+constexpr std::size_t PartsSteps = PartsRefusalNames.size();
+constexpr std::array<const char*, 7> SpaceStepNames{"copied writes", "multisample sources", "loop guard", "border color table", "textures refreshed per use", "large data blocks", "import serial"};
+std::array<std::array<std::atomic<std::uint64_t>, PartsSteps + SpaceStepNames.size()>, 2> spanningSteps{};
 
 }
 
-void ShaderResources::countSpaceRefusal(bool perUse, bool largeData) const {
+void ShaderResources::countSpaceRefusal(bool perUse, bool largeData, SpaceStep step, GuestBufferMemory::PartsRefusal refused) const {
+    static_assert(SpaceStepNames.size() + 1u == static_cast<std::size_t>(SpaceStep::Count));
     if (!usesBda || !bdaReadOnly || reusable) return;
     const auto parts = guestMemory.OwnPartsBesideSpace();
     const std::size_t reason = parts == GuestBufferMemory::OwnParts::AcrossImports && !guestMemory.OwnPartsDirect() ? 13u : parts == GuestBufferMemory::OwnParts::AcrossImports && guestMemory.OwnPartsCut() ? 14u : parts != GuestBufferMemory::OwnParts::None ? static_cast<std::size_t>(parts) : guestMemory.HasCopiedWrites() ? 7u : readsBorderColorTable || unresolvedLiveTableEntry ? 8u : perUse ? 9u : largeData ? 10u : !multisampleSources.empty() ? 11u : htileClear.has_value() ? 12u : 0u;
     spaceRefusals[drawBuild ? 0u : 1u][reason].fetch_add(1, std::memory_order_relaxed);
+    if (parts != GuestBufferMemory::OwnParts::AcrossImports) return;
+    const auto index = step == SpaceStep::Parts ? static_cast<std::size_t>(refused) : PartsSteps + static_cast<std::size_t>(step) - 1u;
+    spanningSteps[drawBuild ? 0u : 1u][index].fetch_add(1, std::memory_order_relaxed);
 }
 
 std::string ShaderResources::TakeSpaceRefusals(bool draws) {
@@ -4088,6 +4096,12 @@ std::string ShaderResources::TakeSpaceRefusals(bool draws) {
         const auto count = spaceRefusals[draws ? 0u : 1u][reason].exchange(0, std::memory_order_relaxed);
         if (count != 0) text += std::string(text.empty() ? "" : ", ") + SpaceRefusalNames[reason] + " " + std::to_string(count);
     }
+    std::string steps;
+    for (std::size_t step = 0; step < PartsSteps + SpaceStepNames.size(); ++step) {
+        const auto count = spanningSteps[draws ? 0u : 1u][step].exchange(0, std::memory_order_relaxed);
+        if (count != 0) steps += std::string(steps.empty() ? "" : ", ") + (step < PartsSteps ? PartsRefusalNames[step] : SpaceStepNames[step - PartsSteps]) + " " + std::to_string(count);
+    }
+    if (!steps.empty()) text += " (views across imports, by the check that refused: " + steps + ")";
     return text;
 }
 
@@ -4096,27 +4110,37 @@ void ShaderResources::noteReusable() {
         const ShaderResources& resources;
         bool perUse = false;
         bool largeData = false;
-        ~Refusal() { resources.countSpaceRefusal(perUse, largeData); }
+        SpaceStep step = SpaceStep::Parts;
+        GuestBufferMemory::PartsRefusal parts = GuestBufferMemory::PartsRefusal::None;
+        ~Refusal() { resources.countSpaceRefusal(perUse, largeData, step, parts); }
     } refusal{*this};
     const bool spaceCandidate = !htileClear.has_value() && usesBda && bdaReadOnly && !(drawBuild ? SpaceReuseDisabled() : DispatchSpaceReuseDisabled());
-    const auto spaceParts = spaceCandidate ? guestMemory.SpacePartsInPlace(!drawBuild) : std::nullopt;
+    const auto spaceParts = spaceCandidate ? guestMemory.SpacePartsInPlace(!drawBuild, &refusal.parts) : std::nullopt;
     const bool spaceReusable = spaceCandidate && (guestMemory.SpaceOnly() || spaceParts.has_value()) && !guestMemory.HasCopiedWrites() && multisampleSources.empty() && !(bda != nullptr && LoopGuardEnabled());
     // Taken whether or not the object turns out reusable: the lookups' records are this build's.
     captureValidation(spaceReusable);
+    if (spaceCandidate && !spaceReusable && (guestMemory.SpaceOnly() || spaceParts.has_value())) refusal.step = guestMemory.HasCopiedWrites() ? SpaceStep::CopiedWrites : !multisampleSources.empty() ? SpaceStep::Multisample : SpaceStep::LoopGuard;
     reusable = false;
     perUseTextures = false;
     importsReconcilable = false;
     spaceReuse = false;
     directRegions.clear();
-    if (readsBorderColorTable || unresolvedLiveTableEntry) return;
+    if (readsBorderColorTable || unresolvedLiveTableEntry) {
+        refusal.step = SpaceStep::BorderColor;
+        return;
+    }
     if (!spaceReusable && (htileClear.has_value() || guestMemory.HasCopiedWrites() || HoldsLease() || usesBda || !multisampleSources.empty() || (bda != nullptr && LoopGuardEnabled()))) return;
     static const bool noPerUseTemplates = std::getenv("APS5_NO_PER_USE_TEXTURE_TEMPLATES") != nullptr;
     const bool perUse = std::any_of(textures.begin(), textures.end(), [](const std::shared_ptr<Texture>& texture) { return texture != nullptr && texture->RefreshedPerUse(); });
     refusal.perUse = perUse;
-    if (perUse && (noPerUseTemplates || spaceReusable || !recordsEveryTexture())) return;
+    if (perUse && (noPerUseTemplates || spaceReusable || !recordsEveryTexture())) {
+        refusal.step = SpaceStep::PerUse;
+        return;
+    }
     perUseTextures = perUse;
     if (TemplateDataRefresh() && std::any_of(allocations.begin(), allocations.end(), [](const Allocation& allocation) { return allocation.buffer != nullptr && !allocation.guest && allocation.role != ShaderRecompiler::DescriptorRole::ImageTableMap && allocation.size > MaxRefreshBytes; })) {
         refusal.largeData = true;
+        refusal.step = SpaceStep::LargeData;
         return;
     }
     if (spaceReusable) {
@@ -4124,6 +4148,7 @@ void ShaderResources::noteReusable() {
             for (const auto& part : *spaceParts) {
                 const auto serial = HostImportSerial(context, part.begin, static_cast<std::size_t>(part.end - part.begin), false);
                 if (serial == 0) {
+                    refusal.step = SpaceStep::ImportSerial;
                     directRegions.clear();
                     return;
                 }
