@@ -105,6 +105,7 @@ void LastRecordIndices(std::span<const void* const> logged, std::span<const void
 std::shared_ptr<StorageTexture> CachedStorageSurface(const Context& context, const GuestTextureResource& resource);
 const ShaderRecompiler::ImageOverwriteDispatch*& OverwriteDispatch();
 std::uint64_t& NamedDispatch();
+bool AssumeIndirectOverwrite();
 class OverwriteDispatchScope {
 public:
     explicit OverwriteDispatchScope(const ShaderRecompiler::ImageOverwriteDispatch* dispatch, std::uint64_t program = 0) : previous(OverwriteDispatch()), previousProgram(NamedDispatch()) {
@@ -464,6 +465,9 @@ public:
     bool ReadsImageRange(std::uint64_t address, std::size_t bytes) const;
     bool HasCachedStorageImages() const;
     bool HoldsReleasedTexture() const;
+    bool HoldsTextureReleasedBy(std::chrono::steady_clock::time_point time, std::optional<std::uint64_t> present = {}) const;
+    bool ReplacesTextures() const;
+    static std::uint64_t TextureReplacements();
     void IndexHeldTextures();
     bool MayHoldAny(std::span<const Texture* const> released) const { return std::ranges::any_of(released, [&](const Texture* texture) { return heldTextures.MayHold(texture); }); }
     std::uint32_t TableElements() const { return tableElements[0] + tableElements[1]; }
@@ -811,6 +815,8 @@ private:
     // was accepted by either rule (the verify switch then runs the full walk beside the proof).
     bool fastRevalidate(std::uint64_t serialBefore, std::span<const PendingOverlap> refreshed, FastFail& reason, std::vector<PendingOverlap>& overlapping, bool& accepted, const std::vector<std::size_t>* only = nullptr, bool withStorage = true, std::vector<std::size_t>* changedSnapshots = nullptr);
     bool lookUpSnapshots(std::span<const CompiledShader> shaders, std::span<const std::size_t> elements);
+    bool locateImagePositions();
+    void replaceTexture(Recorder& recorder, std::size_t index, std::shared_ptr<Texture> texture);
     struct SettledRun {
         std::uint32_t first = 0;
         std::uint32_t count = 0;

@@ -244,7 +244,23 @@ void reportStorageTraffic(StorageTraffic& traffic) {
     AgcDriver::ProfilePrint_nid_no_patch( "[storage] uploads by path (count/MiB, 10 s):%s; %llu write-backs GPU-direct, %llu windows retiled straight into title memory (cumulative), %llu stored nothing; block units: partial uploads %llu/%.1f, partial write-backs %llu/%.1f, %llu widened to every pending unit, units dropped %llu, superseded %llu, handed over at %llu clear-key refreshes and %llu image creations (%llu units superseded), dropped unregistered %llu, kept over a key flip %llu%s, pretest skipped %llu, held for a queued draw read %llu, evicted stale %llu; refreshes proved %llu, %llu of them over pending driver key stores (cumulative); drawn linear targets: stores by reason (count/MiB):%s, pending %zu images / %.1f MiB, oldest %.1f ms\n", line.c_str(), static_cast<unsigned long long>(traffic.directWriteBacks), static_cast<unsigned long long>(importRetiles.load(std::memory_order_relaxed)), take(emptyWriteBacks), partialUploadCount, uploadMiB, partialWriteBackCount, writeBackMiB, take(coalescedWriteBacks), take(unitsDropped), take(unitsSuperseded), take(clearHandOvers), take(creationHandOvers), take(handedOverSuperseded), take(unregisteredDropped), take(keyFlipKept), ShadowReport().c_str(), take(pretestSkipped), take(queuedReadHeld), take(staleEvicted), static_cast<unsigned long long>(refreshesProved.load(std::memory_order_relaxed)), static_cast<unsigned long long>(refreshesProvedPendingKeys.load(std::memory_order_relaxed)), drawnLine.c_str(), drawn.images, drawn.bytes / 1048576.0, drawn.oldestMs);
     std::vector<std::pair<std::string, std::pair<std::uint64_t, std::uint64_t>>> pairs(traffic.imagePairs.begin(), traffic.imagePairs.end());
     std::ranges::sort(pairs, [](const auto& left, const auto& right) { return left.second.second > right.second.second; });
-    if (pairs.size() > 24) pairs.resize(24);
+    constexpr std::size_t LargestPairs = 24;
+    constexpr std::size_t FrequentPairs = 16;
+    std::vector<std::pair<std::string, std::pair<std::uint64_t, std::uint64_t>>> frequent;
+    if (pairs.size() > LargestPairs) {
+        frequent.assign(pairs.begin() + LargestPairs, pairs.end());
+        pairs.resize(LargestPairs);
+        std::ranges::sort(frequent, [](const auto& left, const auto& right) { return left.second.first > right.second.first; });
+        std::uint64_t count = 0;
+        std::uint64_t bytes = 0;
+        for (const auto& [name, totals] : frequent) {
+            count += totals.first;
+            bytes += totals.second;
+        }
+        AgcDriver::ProfilePrint_nid_no_patch("[storage-pairs] (10 s) %llu write-backs, %.1f MiB in %zu kinds below the largest, of these the most frequent:\n", static_cast<unsigned long long>(count), bytes / 1048576.0, frequent.size());
+        if (frequent.size() > FrequentPairs) frequent.resize(FrequentPairs);
+        pairs.insert(pairs.end(), frequent.begin(), frequent.end());
+    }
     for (const auto& [name, totals] : pairs) AgcDriver::ProfilePrint_nid_no_patch("[storage-pairs] (10 s) %llu write-backs, %.1f MiB: %s\n", static_cast<unsigned long long>(totals.first), totals.second / 1048576.0, name.c_str());
     traffic.imagePairs.clear();
     if (!traffic.refreshWaits.empty()) {
@@ -7972,6 +7988,12 @@ const StorageTexture::OverwriteClaim*& StorageTexture::ClaimedOverwrite() {
     return claim;
 }
 
+static std::atomic<std::uint64_t> replacedImages{0};
+
+std::uint64_t StorageTexture::ReplacedImages() {
+    return replacedImages.load(std::memory_order_relaxed);
+}
+
 std::size_t StorageTexture::DiscardPendingCovered(std::span<const std::pair<std::uint64_t, std::uint64_t>> ranges, const StorageTexture* self) {
     const auto inside = [&](std::uint64_t begin, std::uint64_t end) {
         return std::any_of(ranges.begin(), ranges.end(), [&](const auto& range) { return range.first <= begin && end <= range.second; });
@@ -8034,6 +8056,7 @@ std::size_t StorageTexture::DiscardPendingCovered(std::span<const std::pair<std:
         }
         ++it;
     }
+    replacedImages.fetch_add(discarded, std::memory_order_relaxed);
     if (discarded != 0) BumpPendingSerial();
     return discarded;
 }

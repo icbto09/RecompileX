@@ -190,8 +190,16 @@ public:
         std::uint64_t changed;
     };
     static ReuseLookupCounts TakeReuseLookupCounts();
-    bool Released() const { return released.load(std::memory_order_acquire); }
-    void MarkReleased() { released.store(true, std::memory_order_release); }
+    using ReleaseClock = std::chrono::steady_clock;
+    bool Released() const { return releasedAt.load(std::memory_order_acquire) != 0; }
+    bool ReleasedBy(ReleaseClock::time_point time, std::optional<std::uint64_t> present) const {
+        const auto at = releasedAt.load(std::memory_order_acquire);
+        return at != 0 && (at <= time.time_since_epoch().count() || (present && releasedPresent.load(std::memory_order_relaxed) <= *present));
+    }
+    void MarkReleased(ReleaseClock::time_point time, std::uint64_t present) {
+        releasedPresent.store(present, std::memory_order_relaxed);
+        releasedAt.store(std::max<ReleaseClock::rep>(time.time_since_epoch().count(), 1), std::memory_order_release);
+    }
 
 private:
     Texture(const Context& context, TextureDetiler& detiler, const GuestTextureResource& descriptor, VkComponentMapping components, std::span<const std::byte> snapshot, std::shared_ptr<Buffer> staging, bool depthCompare, bool layerRows, const VkClearColorValue* clear, std::optional<std::span<const std::uint32_t>> packedSlabs, std::span<const HostImportCopy> sources);
@@ -233,7 +241,8 @@ private:
     std::unique_ptr<CommandBatch> upload;
     PerUseCopy perUseCopy = PerUseCopy::None;
     std::function<std::shared_ptr<Texture>()> reuseLookup;
-    std::atomic<bool> released{false};
+    std::atomic<ReleaseClock::rep> releasedAt{0};
+    std::atomic<std::uint64_t> releasedPresent{0};
     bool copiedOnce = false;
     bool srgbExpand = false;
     GuestTextureResource sourceDescriptor{};
@@ -700,6 +709,7 @@ public:
     const char* RefreshObligation(std::uint32_t first = 0, std::uint32_t count = 0) const;
     bool OtherPendingOverlaps() const;
     static std::uint64_t ClearHandOvers();
+    static std::uint64_t ReplacedImages();
     static std::uint64_t CreationHandOvers();
     static std::uint64_t HandedOverSuperseded();
     static void SetClearHandOver(bool enabled);

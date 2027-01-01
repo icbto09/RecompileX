@@ -27,6 +27,7 @@
 #include <cstring>
 #include <future>
 #include <iostream>
+#include <memory>
 #include <mutex>
 #include <span>
 #include <string>
@@ -153,10 +154,10 @@ void Submit(std::vector<std::uint32_t> words, const std::string& what) {
 }
 
 struct Blocker {
-    std::atomic<bool> release{false};
+    std::shared_ptr<std::atomic<bool>> release = std::make_shared<std::atomic<bool>>(false);
     void Enqueue() {
-        DrawPipeline::Queue0().Enqueue([this] {
-            while (!release.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        DrawPipeline::Queue0().Enqueue([release = release] {
+            while (!release->load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
             std::lock_guard gpuLock(AgcDriver::GuestMemory::GpuMutex());
         }, {});
     }
@@ -175,7 +176,7 @@ void ReleaseWhenQueued(Blocker& blocker, std::size_t items, const std::string& w
     bool queued = false;
     while (!(queued = DrawPipeline::Queue0().Outstanding() >= items) && std::chrono::steady_clock::now() - start < std::chrono::seconds(20)) std::this_thread::sleep_for(std::chrono::milliseconds(1));
     if (queued) std::this_thread::sleep_for(std::chrono::seconds(2));
-    blocker.release = true;
+    blocker.release->store(true);
     Require(queued, "depth expand review: " + what + ": the depth draw was not queued behind the held draw pipeline");
 }
 

@@ -30,6 +30,7 @@ struct IndirectReadFacts {
     std::int32_t drawIndex = -1;
     IndirectDimensionFacts vertex;
     IndirectDimensionFacts instance;
+    const char* recordsRefused = nullptr;
 };
 
 class IndirectReadReport {
@@ -40,6 +41,11 @@ public:
     void Describe(std::uint64_t program, const IndirectReadFacts& facts) {
         std::lock_guard lock(mutex);
         if (auto* entry = find(program); entry != nullptr) entry->facts = facts;
+    }
+
+    void RecordsRefused(std::uint64_t program, const char* why) {
+        std::lock_guard lock(mutex);
+        if (auto* entry = find(program); entry != nullptr) entry->facts.recordsRefused = why;
     }
 
     void Read(std::uint64_t program, double ms) {
@@ -66,9 +72,9 @@ public:
         for (std::size_t i = 0; i < std::min(read.size(), ReportedPrograms); ++i) {
             const auto& [program, entry] = read[i];
             const auto& facts = entry.facts;
-            char line[320];
-            std::snprintf(line, sizeof(line), "%s0x%llx x%llu %.1f ms (longest %.1f) %s, %s, opcode 0x%x, %u records%s, draw index s%d, vertex %s, instance %s", i == 0 ? "" : "; ", static_cast<unsigned long long>(program), static_cast<unsigned long long>(entry.reads), entry.ms, entry.longestMs,
-                    facts.reason, facts.mesh ? "mesh" : "vertex", facts.opcode, facts.records, facts.counted ? " counted" : "", facts.drawIndex, dimension(facts.vertex).c_str(), dimension(facts.instance).c_str());
+            char line[448];
+            std::snprintf(line, sizeof(line), "%s0x%llx x%llu %.1f ms (longest %.1f) %s, %s, opcode 0x%x, %u records%s, draw index s%d, vertex %s, instance %s%s%s", i == 0 ? "" : "; ", static_cast<unsigned long long>(program), static_cast<unsigned long long>(entry.reads), entry.ms, entry.longestMs,
+                    facts.reason, facts.mesh ? "mesh" : "vertex", facts.opcode, facts.records, facts.counted ? " counted" : "", facts.drawIndex, dimension(facts.vertex).c_str(), dimension(facts.instance).c_str(), facts.recordsRefused != nullptr ? ", records stay on the CPU: " : "", facts.recordsRefused != nullptr ? facts.recordsRefused : "");
             text += line;
         }
         if (read.size() > ReportedPrograms) text += "; " + std::to_string(read.size() - ReportedPrograms) + " more programs";

@@ -1,5 +1,33 @@
 # RecompileX development status
 
+## Images that a queued dispatch replaces are no longer copied (2026-12-31)
+
+Player `e51ae36e` ran the title for five minutes on battery without trouble. Memory is no longer short there: about 3 GB stay available, and `[memory-trim]` frees 2 to 9 MiB in ten seconds instead of 300 to 500. The picture rate did not improve: 51 to 62 pictures in ten seconds at first, then a steady 49 to 51 from 225 seconds on.
+
+**What limits the title now.** In the steady part the GPU works 171 of every 204 ms. The packet thread works 13 to 28 ms and the commit thread 44 to 49 ms per picture. The GPU needs 62 ms for the same work in the first minutes and is about 2.7 times slower after 225 seconds, with the battery at 90 %, no heat reported and no low power mode. Even at the fast clock 62 ms means at most 16 pictures a second, so faster translation alone cannot make this scene fluid at its 1920x1080 size. Of the 171 ms, draws take 76 ms in 88 render passes and copies between images that share memory about 30 ms.
+
+For the first 90 ms of each picture the packet and commit threads have nothing to do. The title submits once per picture and waits for the previous one in its own code (the samples show no driver function on those threads), so this is its own pacing.
+
+### The overwrite proof did not reach the commit thread
+
+`APS5_PROVEN_OVERWRITE` drops the results of other images when a dispatch is proved to store over every texel. The proof needs the group counts and user data of the dispatch, which were kept in a variable of the packet thread. Dispatches that are queued behind draws look up their images on the commit thread, where that variable is empty, so none of them was ever proved on the phone. `[storage-pairs]` called all of these "a draw or an indirect dispatch, 0x0". The queued work now carries them along. About 22 of the 39 listed copies per picture have such a dispatch or a draw behind them. How many of them carry a proof is not known yet; the log now names the program and says which it is.
+
+`APS5_ASSUME_INDIRECT_OVERWRITE` is a new experiment, off by default: an indirect dispatch whose program stores every texel its groups reach is taken to cover its whole image, although its group count is only known to the GPU. It can be tried through the game's *Options*. Wrong leftovers in an image are the sign that the assumption does not hold.
+
+### One changed texture rebuilt every set that held it
+
+When the memory of a texture changes, the cache makes a new texture and releases the old one. The next insertion then dropped every cached set of resources that still held the old texture, and each of those was built again from nothing. The last log shows about 170 changed textures and 280 to 370 sets built again in ten seconds, which cost the commit thread about 25 ms per picture in the first minutes.
+
+A cached draw now takes the new texture into its set: the texture is looked up alone, its views are replaced, and the fast proof is repeated. Sets of draws keep a released texture for at most three pictures or one second, less when under 1 GiB of memory is left, and are dropped after that. Dispatches keep the old behaviour, because their descriptor sets are bound directly. `APS5_NO_TEXTURE_REPLACE` restores it for draws.
+
+### Reports
+
+- `[storage-pairs]` also lists the most frequent copies below the 24 largest.
+- `[indirect-reads]` says why the records of a mesh draw stay on the processor. Program `0x76db035500` waits about 33 ms per picture for them although the path that leaves them to the GPU exists.
+- `[rescache] revalidate` counts the textures replaced in place.
+
+Validation: the new `agc_driver_queued_image_overwrite_tests` submits a store over an image on top of a smaller pending one. Queued behind draws it now drops the smaller image, with `APS5_NO_QUEUED_OVERWRITE` it drops none, a store of half the rows does not count, and an indirect store counts only with the new switch. `agc_driver_texture_replacement` draws two scenes that share a texture, changes it several times and requires the right colour and exactly one replacement per scene and change. The 62 driver test programs give the same results as before in three configurations and with `APS5_VERIFY_PROOFS`, and so do 59 further programs with and without it. All 121 were also run with the phone's combination of switches, with and without both changes. The only difference there was `agc_driver_depth_expand_review_tests`, which sometimes fails on a busy machine. In 200 alternating runs it failed 5 times in 100 with the changes and 8 in 100 without. Its report of a deadlock came from the test itself, which used a released object after a timing failure; that is corrected. The changed driver files pass the syntax check against iOS headers. Nothing was measured on the phone yet.
+
 ## Large texture tables are handled as one piece (2026-12-31)
 
 Player `5141cba0` shows 56 to 64 title pictures in ten seconds, the most so far, and 46 to 48 from about 210 seconds on. The grouped texture proof works: `[rescache] revalidate` fell from 2.4 to 2.7 s to 1.2 to 1.5 s in ten seconds. The title still reaches only about six pictures a second. The title's shaders read tables of about 1,500 textures whose descriptors lie in separate places, and several steps handled each of those descriptors again for every draw.

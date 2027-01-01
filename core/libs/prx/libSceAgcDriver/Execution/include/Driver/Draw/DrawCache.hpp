@@ -143,6 +143,7 @@ struct StageCapture {
     ShaderRecompiler::SrtUserDataUse userDataUse;
     std::uint64_t userDataMask = ~std::uint64_t{0};
     std::uint64_t walkedUserWords = ~std::uint64_t{0};
+    const char* walkLimit = "no walk plan";
 };
 
 struct RelocatableUserWord {

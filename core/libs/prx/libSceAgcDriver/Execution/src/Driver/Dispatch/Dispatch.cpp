@@ -962,9 +962,10 @@ void Driver::dispatch(QueueState& queue, std::span<const std::uint32_t> packet, 
     const auto borderColorTable = Graphics::BorderColorTableBase(queue.userConfig, Graphics::ComputeBorderColorBase);
     const std::uint64_t dispatchThreads = indirectArguments != 0 ? 0 : std::uint64_t{groups[0]} * groups[1] * groups[2] * compute.numThreads[0] * compute.numThreads[1] * compute.numThreads[2];
     std::optional<ShaderRecompiler::ImageOverwriteDispatch> overwriteDispatch;
-    if (indirectArguments == 0 && readUserData(queue.shader, computeStartX) == 0 && readUserData(queue.shader, computeStartY) == 0 && readUserData(queue.shader, computeStartZ) == 0) {
+    const bool knownGrid = indirectArguments == 0 && std::ranges::any_of(groups, [](std::uint32_t count) { return count != 0u; });
+    if ((knownGrid || (indirectArguments != 0 && Graphics::AssumeIndirectOverwrite())) && readUserData(queue.shader, computeStartX) == 0 && readUserData(queue.shader, computeStartY) == 0 && readUserData(queue.shader, computeStartZ) == 0) {
         overwriteDispatch.emplace();
-        overwriteDispatch->groups = groups;
+        if (knownGrid) overwriteDispatch->groups = groups;
         overwriteDispatch->partialThreads = compute.partialThreads;
         for (std::size_t index = 0; index < userData.size() && index < overwriteDispatch->userData.size(); ++index) overwriteDispatch->userData[index] = userData[index];
         overwriteDispatch->userCount = static_cast<std::uint32_t>(std::min<std::size_t>(userData.size(), overwriteDispatch->userData.size()));
@@ -1046,8 +1047,10 @@ void Driver::dispatch(QueueState& queue, std::span<const std::uint32_t> packet, 
         const auto epoch = DrawPipeline::EpochToken().load(std::memory_order_relaxed);
         const auto queueId = submission.queue;
         itemCommits.fetch_add(1, std::memory_order_relaxed);
-        DrawPipeline::Queue0().Enqueue(DrawPipeline::CommitKind::Dispatch, [this, localDevice = std::move(localDevice), result = compiledResult, capture, registeredViews, borderColorTable, snapshots = std::move(snapshots), liveWords = std::move(liveWords), groups, indirectArguments, threadGroup, address, queueId, recipe, keepVariant, attach, prepareThreads, dataHit, epoch, htileClearCompletion, htileMask, shaderMemory, registeredShader] {
+        DrawPipeline::Queue0().Enqueue(DrawPipeline::CommitKind::Dispatch, [this, overwriteDispatch, localDevice = std::move(localDevice), result = compiledResult, capture, registeredViews, borderColorTable, snapshots = std::move(snapshots), liveWords = std::move(liveWords), groups, indirectArguments, threadGroup, address, queueId, recipe, keepVariant, attach, prepareThreads, dataHit, epoch, htileClearCompletion, htileMask, shaderMemory, registeredShader] {
             DrawPipeline::FollowEpoch(epoch);
+            static const bool queuedOverwrite = std::getenv("APS5_NO_QUEUED_OVERWRITE") == nullptr;
+            const Graphics::OverwriteDispatchScope overwriteScope(overwriteDispatch && queuedOverwrite ? &*overwriteDispatch : nullptr, address);
             GuestMemory::SetCurrentPacket(indirectArguments != 0 ? 0x16 : 0x15, queueId);
             if (const auto hook = dispatchItemHook.load(std::memory_order_acquire)) hook(snapshots);
             const auto& compiledCommit = *result;

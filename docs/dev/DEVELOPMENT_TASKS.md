@@ -1,5 +1,14 @@
 # Development tasks
 
+## After the overwrite proof reached the commit thread (2026-12-31)
+
+- In the next title log compare `storage-upload` and `storage-writeback` in `[gputime]` (235 and 232 MiB per picture before) and the render passes begun because of a write-back (1,247 of 4,343 in ten seconds).
+- Read the reasons in `[storage-pairs]`. "stored to whole with an unknown group count" can be tried with `APS5_ASSUME_INDIRECT_OVERWRITE=1` in the game's *Options* without a build. "stored to without a proof" needs work in the recompiler, which throws away the shader cache.
+- Read `[indirect-reads]` for the reason after "records stay on the CPU" and remove it. This wait and the read of a 0x28-byte output cause most of the 28 ms per picture in which the GPU has no work.
+- "built" in `[rescache] address-based draws` should fall from about 300 to few, and "replaced in place" should count instead.
+- The size the title renders at decides what is possible: 62 ms of GPU time per picture at the fast clock. The driver already reports a 1080p display to the title. A smaller size needs a change of the title's own data, which needs the user's approval, or scaling in the driver, which would touch every shader that addresses pixels.
+- Find out what makes the phone slow its GPU down after about 225 seconds. Try one thing per run: the display rate switch, a lower brightness, `APS5_THREAD_PRIORITY`.
+
 ## After handling texture tables as one piece (2026-12-31)
 
 - In the next title log compare the packet thread's `capture` time per draw packet (210 µs before) and the commit thread's time per draw (373 to 398 µs) and per dispatch (265 µs). `ShaderMemory::collect`, the snapshot list of `finishDraw`, `OverlapsRange` and `dropReleasedTextures` should be gone from the samples.

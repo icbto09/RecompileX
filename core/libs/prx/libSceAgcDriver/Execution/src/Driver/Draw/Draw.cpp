@@ -443,6 +443,7 @@ struct CpuIndirectProgram {
     std::uint64_t variant = 0;
     std::uint32_t recordWords = 0;
     bool meshRefused = false;
+    const char* meshRefusal = nullptr;
     bool drewBefore = false;
     bool drewNow = false;
     bool emptyNow = false;
@@ -1273,11 +1274,12 @@ DrawVerdict Driver::finishDraw(DrawTail& tail, PerformanceTimer& timing) {
             else if (known->second.recordWords == *meshRecordWords) compiledRecordWords = *meshRecordWords;
         }
     }
-    const auto refuseMeshRecords = [&] {
+    const auto refuseMeshRecords = [&](const char* why) {
         auto& known = CpuIndirectPrograms()[programs.front().binary.codeAddress];
         known.recordProgram = programs.front().snapshot;
         known.recordWords = 0;
         known.meshRefused = true;
+        known.meshRefusal = why;
         meshRecordWords.reset();
         compiledRecordWords = 0;
     };
@@ -1325,7 +1327,7 @@ DrawVerdict Driver::finishDraw(DrawTail& tail, PerformanceTimer& timing) {
                         std::fprintf(stderr, "[draw] program 0x%llx reads its indirect records on the CPU: %s\n", static_cast<unsigned long long>(program.binary.codeAddress), error.what());
                     }
                     if (recordVariant == nullptr) {
-                        refuseMeshRecords();
+                        refuseMeshRecords("the program does not compile for them");
                         rejected.clear();
                         recordVariant = materialize(0u);
                     }
@@ -1345,7 +1347,7 @@ DrawVerdict Driver::finishDraw(DrawTail& tail, PerformanceTimer& timing) {
             auto& known = CpuIndirectPrograms()[programs.front().binary.codeAddress];
             if (known.meshRefused && known.recordProgram.lock() == programs.front().snapshot && !indirectCpu && graphics.stages.mesh) indirectCpu = Graphics::IndirectDrawPath::StencilReplay;
             if (indirectCpu && result.meshRecordWords != 0u) {
-                refuseMeshRecords();
+                refuseMeshRecords(Graphics::IndirectDrawPathName(*indirectCpu));
                 return draw(*tail.queue, packet, submission, packetOffset, rejected, *tail.split);
             }
             known.classified = EmptyIndirectSkip() && indirectCpu.has_value() && *indirectCpu != Graphics::IndirectDrawPath::QuadList;
@@ -1356,6 +1358,18 @@ DrawVerdict Driver::finishDraw(DrawTail& tail, PerformanceTimer& timing) {
                     known.recordWords = *meshRecordWords;
                     known.meshRefused = false;
                 }
+            }
+            if (profile && indirectCpu && graphics.stages.mesh) {
+                const auto reason = [&]() -> const char* {
+                    if (known.meshRefused && known.recordProgram.lock() == programs.front().snapshot) return known.meshRefusal;
+                    if (!meshRecordWords) return "their form";
+                    if (*meshRecordWords == 0u) return "no word of theirs in the program";
+                    if (stageCaptures[0].capture == nullptr) return "a cached stage";
+                    if (result.vertexOffsetSgpr >= 0 || result.instanceOffsetSgpr >= 0) return "a folded offset";
+                    if ((stageCaptures[0].walkedUserWords & MeshRecordUserWordMask(*meshRecordWords)) == 0u) return nullptr;
+                    return stageCaptures[0].walkLimit != nullptr ? stageCaptures[0].walkLimit : "a descriptor walk that uses their words";
+                };
+                Graphics::IndirectReads().RecordsRefused(programs.front().binary.codeAddress, reason());
             }
         } else if (i == 0) {
             fold(result, drawParameters);
@@ -1370,7 +1384,7 @@ DrawVerdict Driver::finishDraw(DrawTail& tail, PerformanceTimer& timing) {
         }
     }
     if (drawParameters.indirect && !indirectCpu && graphics.stages.mesh && std::ranges::any_of(programResults, [](const auto* result) { return result != nullptr && !result->stencilReferences.empty(); })) {
-        refuseMeshRecords();
+        refuseMeshRecords("stencil references");
         return draw(*tail.queue, packet, submission, packetOffset, rejected, *tail.split);
     }
     if (PerformanceTrace::Recording()) census = Graphics::ClassifyDirectDraw(graphics, drawParameters, stages, localDevice->PrimitiveListRestart());

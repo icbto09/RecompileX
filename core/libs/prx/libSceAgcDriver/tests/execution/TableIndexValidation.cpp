@@ -157,7 +157,7 @@ Scene& NewScene() {
     return *Scenes.emplace_back(std::make_unique<Scene>());
 }
 
-void Build(AgcDriver::VulkanDevice& device, Scene& scene, bool arrays = false) {
+void Build(AgcDriver::VulkanDevice& device, Scene& scene, bool arrays = false, const Scene* keyFrom = nullptr) {
     const auto target = device.Target();
     const std::uint32_t stride = arrays ? 8u : 4u;
     for (std::uint32_t image = 0; image < Images; ++image) {
@@ -166,7 +166,7 @@ void Build(AgcDriver::VulkanDevice& device, Scene& scene, bool arrays = false) {
             const auto words = ArrayImage(scene.Texels(image));
             std::copy(words.begin(), words.end(), scene.Table() + image * stride);
         } else {
-            const auto words = Image(scene.Texels(image));
+            const auto words = Image(image == Key && keyFrom != nullptr ? keyFrom->Texels(image) : scene.Texels(image));
             std::copy(words.begin(), words.end(), scene.Table() + image * stride);
         }
     }
@@ -510,6 +510,41 @@ void ArraySlices(AgcDriver::VulkanDevice& device) {
     Settle(device, scene, "array (after)", 0u);
 }
 
+void ReplacedInPlace(AgcDriver::VulkanDevice& device) {
+    using AgcDriver::Graphics::ShaderResources;
+    auto& first = NewScene();
+    Build(device, first);
+    auto& second = NewScene();
+    Build(device, second, false, &first);
+    const auto draw = [&](Scene& scene, unsigned expected, std::uint64_t replaced, const std::string& what) {
+        ClearTarget();
+        const auto before = ShaderResources::TextureReplacements();
+        const auto outcome = Draw(device, scene);
+        const auto count = ShaderResources::TextureReplacements() - before;
+        Require(outcome.brightest == expected, "replaced in place: " + what + " sampled " + std::to_string(outcome.brightest) + ", expected " + std::to_string(expected));
+        Require(count == replaced, "replaced in place: " + what + " replaced " + std::to_string(count) + " textures, expected " + std::to_string(replaced));
+    };
+    for (int round = 0; round < 3; ++round) {
+        draw(first, 255u, 0u, "a repeated draw");
+        draw(second, 255u, 0u, "a repeated draw of the other scene");
+    }
+    for (int round = 0; round < 4; ++round) {
+        const bool bright = round % 2 != 0;
+        const auto expected = bright ? 255u : 0u;
+        Fill(first.Texels(Key), bright ? 1.0f : 0.0f);
+        draw(first, expected, 1u, "the draw after a write to its texture");
+        draw(second, expected, 1u, "the other draw that samples the texture");
+        draw(first, expected, 0u, "the next draw");
+        draw(second, expected, 0u, "the next draw of the other scene");
+    }
+    Fill(first.Texels(Other), 0.5f);
+    Fill(first.Texels(Key), 0.0f);
+    draw(first, 0u, 2u, "the draw after writes to two of its textures");
+    Fill(first.Texels(Key), 1.0f);
+    draw(second, 255u, 1u, "the draw that kept an older texture");
+    draw(first, 255u, 1u, "the first draw after it");
+}
+
 void OverflowedHistory(AgcDriver::VulkanDevice& device) {
     static_cast<void>(device);
     GuestBlocks blocks(3u * BlockBytes);
@@ -538,19 +573,21 @@ void OverflowedHistory(AgcDriver::VulkanDevice& device) {
 
 int main(int argc, char** argv) {
     try {
-#ifdef _WIN32
-        _putenv_s("APS5_TABLE_INDEX", "1");
-#else
-        setenv("APS5_TABLE_INDEX", "1", 1);
-#endif
         std::vector<std::string> args(argv + 1, argv + argc);
+        const bool indexed = std::find(args.begin(), args.end(), "replace") == args.end();
+#ifdef _WIN32
+        _putenv_s("APS5_TABLE_INDEX", indexed ? "1" : "");
+#else
+        if (indexed) setenv("APS5_TABLE_INDEX", "1", 1);
+        else unsetenv("APS5_TABLE_INDEX");
+#endif
         if (const auto flag = std::find(args.begin(), args.end(), "outcome"); flag != args.end()) {
             OutcomeOnly = true;
             args.erase(flag);
         }
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
-        Require(GuestMemory::WriteIndexEnabled(), "the write index is not enabled");
+        Require(GuestMemory::WriteIndexEnabled() == indexed, "the write index does not follow its switch");
         if (!GuestMemory::WriteWatched()) {
             std::puts("skipped, guest memory has no write watch");
             return VulkanTestSkipped;
@@ -558,6 +595,13 @@ int main(int argc, char** argv) {
         TargetBytes = AgcDriver::Graphics::ColorTargetLayout(TargetWidth, TargetHeight, AgcDriver::Graphics::ColorTileMode::RenderTarget, 4).Bytes();
         GuestBlocks target((TargetBytes + BlockBytes - 1) / BlockBytes * BlockBytes);
         Target = &target;
+        if (!indexed) {
+            ReplacedInPlace(*device);
+            device->WaitIdle();
+            Scenes.clear();
+            std::puts("texture replacement tests passed");
+            return 0;
+        }
         const std::array<std::pair<const char*, std::function<void(AgcDriver::VulkanDevice&)>>, 12> cases{{{"cpu", &CpuWrite}, {"table", &TableWord}, {"pending", &PendingWrite}, {"remap", &Remap}, {"compared", &Compared}, {"driver", &DriverStore}, {"unwatch", &UnwatchRange}, {"release", &Released}, {"import", &Imported}, {"rebound", &ReboundWithoutSnapshot}, {"array", &ArraySlices}, {"overflow", &OverflowedHistory}}};
         for (const auto& [name, run] : cases) {
             if (!args.empty() && std::find(args.begin(), args.end(), name) == args.end()) continue;
