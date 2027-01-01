@@ -51,12 +51,6 @@ inline bool ContainsAny(const char* text, const char* const* parts) {
     return false;
 }
 
-inline uint32_t BitsFor(uint32_t count) {
-    uint32_t bits = 1;
-    while (bits < 32 && (uint64_t{1} << bits) < count) ++bits;
-    return bits;
-}
-
 template <class Host>
 struct Array {
     template <class T>
@@ -123,55 +117,225 @@ struct Set {
     }
 };
 
-struct Region {
-    uint64_t begin = 0;
-    uint64_t end = 0;
-    uint32_t header = 0;
-    uint32_t count = 0;
-    uint32_t stride = 0;
-    uint32_t texts = 0;
-    uint32_t text[4] = {};
-};
+struct Tables {
+    static constexpr uint32_t Magic = 0x00424454;
+    static constexpr uint32_t HeaderBytes = 0x180;
+    static constexpr uint32_t TypeBytes = 80;
+    static constexpr uint32_t TypeDetailBytes = 48;
+    static constexpr uint32_t MethodBytes = 12;
+    static constexpr uint32_t MethodDetailBytes = 12;
+    static constexpr uint32_t FieldBytes = 8;
+    static constexpr uint32_t FieldDetailBytes = 12;
+    static constexpr uint32_t ParameterBytes = 12;
+    static constexpr uint32_t TypeMask = 0x7ffff;
+    static constexpr uint32_t NameMask = 0xfffffff;
 
-struct BitField {
-    uint32_t word = 0;
-    uint32_t shift = 0;
-    uint32_t bits = 0;
-    bool found = false;
+    Image image{};
+    uint64_t at = 0;
+    uint32_t version = 0;
+    uint32_t typeCount = 0;
+    uint32_t methodCount = 0;
+    uint32_t fieldCount = 0;
+    uint32_t typeDetailCount = 0;
+    uint32_t fieldDetailCount = 0;
+    uint32_t methodDetailCount = 0;
+    uint32_t parameterCount = 0;
+    uint32_t stringBytes = 0;
+    uint32_t dataBytes = 0;
+    uint64_t types = 0;
+    uint64_t typeDetails = 0;
+    uint64_t methods = 0;
+    uint64_t methodDetails = 0;
+    uint64_t fields = 0;
+    uint64_t fieldDetails = 0;
+    uint64_t parameters = 0;
+    uint64_t strings = 0;
+    uint64_t data = 0;
 
-    uint32_t Read(const uint8_t* record) const { return static_cast<uint32_t>(Load<uint64_t>(record + word) >> shift) & static_cast<uint32_t>((uint64_t{1} << bits) - 1); }
-};
-
-enum class Base { Image, Record, Database, Pointer, None };
-
-inline const char* BaseName(Base base) {
-    switch (base) {
-        case Base::Image: return "image";
-        case Base::Record: return "record";
-        case Base::Database: return "database";
-        case Base::Pointer: return "pointer";
-        case Base::None: break;
+    bool Open(const Image& from, uint64_t database) {
+        image = from;
+        at = database;
+        if (!image.Holds(at, HeaderBytes)) return false;
+        version = Word(4);
+        typeCount = Word(0x08);
+        methodCount = Word(0x14);
+        fieldCount = Word(0x18);
+        typeDetailCount = Word(0x1c);
+        fieldDetailCount = Word(0x20);
+        methodDetailCount = Word(0x24);
+        parameterCount = Word(0x34);
+        stringBytes = Word(0x58);
+        dataBytes = Word(0x5c);
+        types = Place(0x68);
+        typeDetails = Place(0x70);
+        methods = Place(0x78);
+        methodDetails = Place(0x80);
+        fields = Place(0x88);
+        fieldDetails = Place(0x90);
+        parameters = Place(0xb0);
+        strings = Place(0xd8);
+        data = Place(0xe0);
+        if (version < 82 || version > 84 || typeCount < 2 || stringBytes == 0) return false;
+        if (!Table(types, typeCount, TypeBytes) || !Table(typeDetails, typeDetailCount, TypeDetailBytes) || !Table(methods, methodCount, MethodBytes)) return false;
+        if (!Table(methodDetails, methodDetailCount, MethodDetailBytes) || !Table(fields, fieldCount, FieldBytes) || !Table(fieldDetails, fieldDetailCount, FieldDetailBytes)) return false;
+        if (!Table(parameters, parameterCount, ParameterBytes) || !Table(strings, stringBytes, 1) || !Table(data, dataBytes, 1)) return false;
+        return (Load<uint32_t>(Type(1)) & TypeMask) == 1;
     }
-    return "none";
+
+    uint32_t Word(uint32_t field) const { return Load<uint32_t>(image.At(at + field)); }
+    uint64_t Place(uint32_t field) const { return image.Offset(Load<uint64_t>(image.At(at + field))); }
+    bool Table(uint64_t begin, uint32_t count, uint32_t bytes) const { return count != 0 && image.Holds(begin, uint64_t{count} * bytes); }
+
+    const uint8_t* Type(uint32_t type) const { return image.At(types + uint64_t{type} * TypeBytes); }
+    const uint8_t* Method(uint32_t method) const { return image.At(methods + uint64_t{method} * MethodBytes); }
+
+    const char* Text(uint32_t offset) const { return offset < stringBytes ? reinterpret_cast<const char*>(image.At(strings + offset)) : ""; }
+
+    uint64_t TypeNames(uint32_t type) const {
+        const auto detail = static_cast<uint32_t>(Load<uint64_t>(Type(type) + 8) >> 38 & 0x3ffff);
+        return detail < typeDetailCount ? Load<uint64_t>(image.At(typeDetails + uint64_t{detail} * TypeDetailBytes)) : 0;
+    }
+    const char* TypeName(uint32_t type) const { return Text(static_cast<uint32_t>(TypeNames(type)) & NameMask); }
+    const char* TypeSpace(uint32_t type) const { return Text(static_cast<uint32_t>(TypeNames(type) >> 28) & NameMask); }
+    uint32_t TypeOwner(uint32_t type) const { return static_cast<uint32_t>(Load<uint64_t>(Type(type)) >> 38) & TypeMask; }
+    uint32_t TypeParent(uint32_t type) const { return static_cast<uint32_t>(Load<uint64_t>(Type(type)) >> 19) & TypeMask; }
+    uint32_t TypeSize(uint32_t type) const { return Load<uint32_t>(Type(type) + 0x14); }
+    uint64_t TypeObject(uint32_t type) const { return Load<uint64_t>(Type(type) + 0x38); }
+    uint64_t TypeMark(uint32_t type) const { return Load<uint64_t>(Type(type) + 0x40); }
+
+    uint32_t MethodType(uint32_t method) const { return Load<uint32_t>(Method(method)) & TypeMask; }
+    const uint8_t* MethodDetail(uint32_t method) const {
+        const uint32_t detail = Load<uint32_t>(Method(method) + 4) & TypeMask;
+        return detail < methodDetailCount ? image.At(methodDetails + uint64_t{detail} * MethodDetailBytes) : nullptr;
+    }
+    const char* MethodName(uint32_t method) const {
+        const uint8_t* detail = MethodDetail(method);
+        return detail == nullptr ? "" : Text(Load<uint32_t>(detail + 8) & NameMask);
+    }
+    int32_t MethodCode(uint32_t method) const { return Load<int32_t>(Method(method) + 8); }
+    uint32_t MethodParameters(uint32_t method) const { return Load<uint32_t>(Method(method)) >> 19 | Load<uint32_t>(Method(method) + 4) >> 19 << 13; }
+
+    uint64_t FieldWord(uint32_t field) const { return Load<uint64_t>(image.At(fields + uint64_t{field} * FieldBytes)); }
+    const uint8_t* FieldDetail(uint32_t field) const {
+        const uint32_t detail = static_cast<uint32_t>(FieldWord(field) >> 19) & TypeMask;
+        return detail < fieldDetailCount ? image.At(fieldDetails + uint64_t{detail} * FieldDetailBytes) : nullptr;
+    }
+};
+
+template <class T>
+void Sort(T* items, uint32_t count) {
+    const auto sink = [&](uint32_t from, uint32_t end) {
+        for (uint32_t child = from * 2 + 1; child < end; child = from * 2 + 1) {
+            if (child + 1 < end && items[child] < items[child + 1]) ++child;
+            if (!(items[from] < items[child])) return;
+            const T held = items[from];
+            items[from] = items[child];
+            items[child] = held;
+            from = child;
+        }
+    };
+    for (uint32_t from = count / 2; from-- > 0;) sink(from, count);
+    for (uint32_t end = count; end > 1;) {
+        --end;
+        const T held = items[0];
+        items[0] = items[end];
+        items[end] = held;
+        sink(0, end);
+    }
 }
 
-struct Code {
-    Base base = Base::None;
+struct Accessor {
+    bool found = false;
+    uint8_t bytes = 0;
     uint32_t field = 0;
 };
+
+inline Accessor DecodeAccessor(const uint8_t* code, uint32_t size, uint8_t base) {
+    const auto field = [&](uint32_t at, uint8_t bytes) {
+        Accessor accessor;
+        if (at >= size || (code[at] & 7) != base) return accessor;
+        const uint8_t form = code[at] >> 6;
+        if ((form == 1 && at + 2 > size) || (form == 2 && at + 5 > size) || form == 3) return accessor;
+        accessor.found = true;
+        accessor.bytes = bytes;
+        accessor.field = form == 0 ? 0 : form == 1 ? code[at + 1] : Load<uint32_t>(code + at + 1);
+        accessor.found = accessor.field < 0x100000;
+        return accessor;
+    };
+    for (uint32_t at = 0; at + 4 <= size; ++at) {
+        Accessor accessor;
+        if (code[at] == 0xc5 && code[at + 1] == 0xfa && code[at + 2] == 0x10) accessor = field(at + 3, 4);
+        else if (code[at] == 0xf3 && code[at + 1] == 0x0f && code[at + 2] == 0x10) accessor = field(at + 3, 4);
+        else if (code[at] == 0x48 && code[at + 1] == 0x8b) accessor = field(at + 2, 8);
+        else if (code[at] == 0x0f && (code[at + 1] == 0xb6 || code[at + 1] == 0xbe)) accessor = field(at + 2, 1);
+        else if (code[at] == 0x8a) accessor = field(at + 1, 1);
+        else if (code[at] == 0x8b) accessor = field(at + 1, 4);
+        if (accessor.found) return accessor;
+        if (code[at] == 0xe8 || code[at] == 0xe9 || code[at] == 0xc3) return {};
+    }
+    return {};
+}
 
 template <class Host>
 class Reader {
 public:
-    Reader(const Image& image, const char* const* words, const char* const* types) : image_(image), words_(words), types_(types) {}
+    Reader(const Image& image, const char* const* words, const char* const* types) : image_(image), words_(words), typeNames_(types) {}
 
-    void Run() {
-        Collect();
+    bool Run() {
         Out line;
-        line.Text("image low").Hex(image_.low).Text(" high").Hex(image_.high).Text(" names").Decimal(names_.size).Text(" databases").Decimal(databases_.size).Write();
-        for (uint32_t index = 0; index < databases_.size; ++index) Database(databases_.items[index]);
-        Outside();
+        if (!Open()) {
+            line.Text("no database with a known layout").Write();
+            return false;
+        }
+        FindCodeBase();
+        ChooseTypes();
+        ChooseMethods();
+        FindCallers();
         line.Text("done, lines").Decimal(Out::Written()).Write();
+        return true;
+    }
+
+    void Live() {
+        constexpr uint32_t MostShown = 12;
+        Out line;
+        line.Text("objects, round").Decimal(++rounds_).Write();
+        uint32_t shown = 0;
+        for (uint32_t index = 0; index < globals_.size; ++index) {
+            const uint32_t global = globals_.items[index];
+            uint64_t object = 0;
+            uint64_t mark = 0;
+            if (!Host::Read(Address(global), &object, 8) || !IsPointer(object) || !Host::Read(object, &mark, 8)) continue;
+            const uint64_t table = image_.Offset(mark);
+            if (!image_.Holds(table, 8) && MarkedType(mark) == 0) continue;
+            line.Text("object at").Hex(object).Text(" from image").Hex(global).Text(" table").Hex(image_.Holds(table, 8) ? table : mark).Write();
+            if (shown < MostShown && Search(object, 0)) ++shown;
+        }
+        shown_.size = 0;
+    }
+
+    bool Lower(float factor) {
+        Out line;
+        if (rateObject_ == 0 || rateField_ == 0 || !Host::Read(rateObject_ + rateField_, &rate_, sizeof(rate_))) {
+            line.Text("no render scale to try").Write();
+            return false;
+        }
+        line.Text("render scale at").Hex(rateObject_).Text(" field").Hex(rateField_).Text(" is").Hex(Bits(rate_));
+        lowered_ = rate_ * factor;
+        const bool sensible = rate_ >= 0.25f && rate_ <= 2.0f;
+        const bool stored = sensible && Host::Store(rateObject_ + rateField_, &lowered_, sizeof(lowered_));
+        line.Text(stored ? ", trying" : ", left alone");
+        if (stored) line.Hex(Bits(lowered_));
+        line.Write();
+        return stored;
+    }
+
+    void Restore() {
+        Out line;
+        float now = 0;
+        if (!Host::Read(rateObject_ + rateField_, &now, sizeof(now))) return;
+        line.Text("render scale is now").Hex(Bits(now));
+        const bool restored = Bits(now) == Bits(lowered_) && Host::Store(rateObject_ + rateField_, &rate_, sizeof(rate_));
+        line.Text(restored ? ", restored" : ", changed by the game").Write();
     }
 
 private:
@@ -179,444 +343,450 @@ private:
     template <class T>
     using List = typename Array<Host>::template Of<T>;
 
-    static constexpr uint32_t Magic = 0x00424454;
-    static constexpr uint32_t MostNames = 20000;
-    static constexpr uint32_t MostRegions = 40;
-    static constexpr uint32_t HeaderBytes = 0x180;
-    static constexpr uint64_t LastRegionBytes = uint64_t{1} << 27;
-
-    struct Name {
-        uint32_t offset;
-    };
-
-    struct Method {
-        uint32_t record;
-        uint32_t name;
-        uint32_t type;
-        uint32_t code;
-    };
+    static constexpr uint32_t MostChosen = 400;
+    static constexpr uint32_t MostMethods = 12000;
+    static constexpr uint32_t MostFunctions = 4000;
+    static constexpr uint32_t MostGlobals = 600;
+    static constexpr uint32_t RowBytes = 64;
+    static constexpr uint32_t CodeRow = 512;
 
     Image image_;
     const char* const* words_;
-    const char* const* types_;
-    List<Name> names_;
-    List<uint32_t> databases_;
-    Region regions_[MostRegions];
-    uint32_t regionCount_ = 0;
-    uint32_t strings_ = 0;
-    uint64_t database_ = 0;
+    const char* const* typeNames_;
+    Tables tables_;
+    bool hasCode_ = false;
+    bool asksHost_ = true;
+    int64_t codeBase_ = 0;
+    List<uint64_t> codes_;
+    List<uint32_t> chosen_;
+    List<uint32_t> globals_;
+    List<uint64_t> shown_;
+    List<uint32_t> setters_;
+    uint32_t rounds_ = 0;
+    uint32_t configField_ = 0;
+    uint32_t configType_ = 0;
+    uint32_t rateField_ = 0;
+    uint32_t rateType_ = 0;
+    uint64_t rateObject_ = 0;
+    float rate_ = 0;
+    float lowered_ = 0;
 
-    const char* Text(uint64_t offset) const { return reinterpret_cast<const char*>(image_.At(offset)); }
+    uint64_t Address(uint64_t offset) const { return reinterpret_cast<uint64_t>(image_.base) + offset; }
 
-    void Collect() {
-        uint64_t start = image_.low;
-        for (uint64_t at = image_.low; at < image_.high; ++at) {
-            const uint8_t byte = *image_.At(at);
-            if (at % 4 == 0 && byte == 'T' && image_.Holds(at, HeaderBytes) && Load<uint32_t>(image_.At(at)) == Magic) {
-                const auto version = Load<uint32_t>(image_.At(at + 4));
-                if (version >= 40 && version < 400) databases_.Add(static_cast<uint32_t>(at), 8);
-            }
-            if (byte == 0) {
-                const uint64_t size = at - start;
-                if (size >= 5 && size <= 160 && ContainsAny(Text(start), words_)) names_.Add({static_cast<uint32_t>(start)}, MostNames);
-                start = at + 1;
-            } else if (byte < 0x20 || byte > 0x7e) {
-                start = at + 1;
-            }
-        }
-    }
-
-    void Database(uint64_t at) {
-        database_ = at;
+    bool Open() {
+        bool open = false;
         Out line;
-        line.Text("database at").Hex(at).Text(" version").Decimal(Load<uint32_t>(image_.At(at + 4))).Write();
-        for (uint32_t row = 0; row < HeaderBytes; row += 32) line.Text("header").Hex(row).Text(" ").Bytes(image_.At(at + row), 32).Write();
-        FindRegions(at);
-        FindStrides(at);
-        FindStrings();
-        for (uint32_t index = 0; index < regionCount_; ++index) Describe(index);
-        Members();
-    }
-
-    void FindRegions(uint64_t at) {
-        regionCount_ = 0;
-        uint32_t first = HeaderBytes;
-        for (uint32_t field = 8; field + 8 <= HeaderBytes; field += 4) {
-            const uint64_t offset = image_.Offset(Load<uint64_t>(image_.At(at + field)));
-            if (!image_.Holds(offset, 16) || offset == at) continue;
-            if (regionCount_ == MostRegions || field >= first + 0x120) break;
-            if (first == HeaderBytes) first = field;
-            bool known = false;
-            for (uint32_t index = 0; index < regionCount_; ++index) known = known || regions_[index].begin == offset;
-            if (!known) regions_[regionCount_++] = Region{offset, 0, field};
-            field += 4;
+        for (uint64_t at = (image_.low + 3) / 4 * 4; image_.Holds(at, Tables::HeaderBytes); at += 4) {
+            if (Load<uint32_t>(image_.At(at)) != Tables::Magic) continue;
+            Tables found;
+            const bool known = found.Open(image_, at);
+            line.Text("database at").Hex(at).Text(" version").Decimal(Load<uint32_t>(image_.At(at + 4))).Text(known ? " types" : " unknown layout, types").Decimal(found.typeCount).Text(" methods").Decimal(found.methodCount).Write();
+            if (!known) continue;
+            tables_ = found;
+            open = true;
         }
-        for (uint32_t index = 0; index < regionCount_; ++index) {
-            uint64_t end = image_.high - regions_[index].begin < LastRegionBytes ? image_.high : regions_[index].begin + LastRegionBytes;
-            for (uint32_t other = 0; other < regionCount_; ++other)
-                if (regions_[other].begin > regions_[index].begin && regions_[other].begin < end) end = regions_[other].begin;
-            if (at > regions_[index].begin && at < end) end = at;
-            regions_[index].end = end;
-        }
+        return open;
     }
 
-    void FindStrides(uint64_t at) {
-        uint32_t first = HeaderBytes;
-        for (uint32_t index = 0; index < regionCount_; ++index)
-            if (regions_[index].header < first) first = regions_[index].header;
-        for (uint32_t index = 0; index < regionCount_; ++index) {
-            Region& region = regions_[index];
-            const uint64_t extent = region.end - region.begin;
-            constexpr uint64_t Alignment = 16;
-            uint64_t best = Alignment * 4;
-            for (uint32_t field = 8; field < first; field += 4) {
-                const auto count = Load<uint32_t>(image_.At(at + field));
-                if (count < 32 || extent / count < 4 || extent / count > 256) continue;
-                const uint64_t stride = extent / count;
-                const uint64_t left = extent - stride * count;
-                const uint64_t rest = left < Alignment ? 0 : left;
-                if (stride % 4 != 0 || rest > best || (rest == best && count <= region.count)) continue;
-                best = rest;
-                region.count = count;
-                region.stride = static_cast<uint32_t>(stride);
-            }
-        }
-    }
-
-    bool IsText(uint64_t offset) const {
-        const Region& pool = regions_[strings_];
-        if (offset >= pool.end - pool.begin) return false;
-        const uint8_t* at = image_.At(pool.begin + offset);
-        return (offset == 0 || at[-1] == 0) && (*at == 0 || (*at >= 0x20 && *at <= 0x7e));
-    }
-
-    void FindStrings() {
-        uint32_t most = 0;
-        for (uint32_t index = 0; index < regionCount_; ++index) {
-            uint32_t inside = 0;
-            for (uint32_t name = 0; name < names_.size; ++name)
-                if (names_.items[name].offset >= regions_[index].begin && names_.items[name].offset < regions_[index].end) ++inside;
-            if (inside <= most) continue;
-            most = inside;
-            strings_ = index;
-        }
-        Out line;
-        line.Text("strings region").Decimal(strings_).Text(" names inside").Decimal(most).Write();
-        if (most == 0) return;
-        for (uint32_t index = 0; index < regionCount_; ++index) {
-            Region& region = regions_[index];
-            if (index == strings_ || region.stride == 0) continue;
-            for (uint32_t field = 0; field + 4 <= region.stride && region.texts < 4; field += 4) {
-                uint32_t good = 0;
-                uint32_t filled = 0;
-                const uint32_t samples = region.count < 2000 ? region.count : 2000;
-                for (uint32_t sample = 0; sample < samples; ++sample) {
-                    const auto value = Load<uint32_t>(Record(region, static_cast<uint32_t>(uint64_t{sample} * region.count / samples)) + field);
-                    if (!IsText(value)) continue;
-                    ++good;
-                    if (value > 1) ++filled;
-                }
-                if (good * 20 >= samples * 19 && filled * 4 >= samples) region.text[region.texts++] = field;
-            }
-        }
-    }
-
-    const uint8_t* Record(const Region& region, uint32_t index) const { return image_.At(region.begin + uint64_t{index} * region.stride); }
-
-    void Describe(uint32_t index) const {
-        const Region& region = regions_[index];
-        Out line;
-        line.Text("region").Decimal(index).Text(" header").Hex(region.header).Text(" at").Hex(region.begin).Text(" bytes").Hex(region.end - region.begin).Text(" count").Decimal(region.count).Text(" stride").Decimal(region.stride).Text(" texts");
-        for (uint32_t text = 0; text < region.texts; ++text) line.Decimal(region.text[text]);
-        line.Write();
-        if (index == strings_ || region.end - region.begin < 64) return;
-        const uint32_t stride = region.stride != 0 && region.stride <= 128 ? region.stride : 32;
-        const uint64_t records = (region.end - region.begin) / stride;
-        for (uint32_t sample = 0; sample < 12 && sample < records; ++sample) {
-            const uint64_t at = sample < 4 ? sample : records * (sample - 3) / 9;
-            if (at >= records) break;
-            line.Text("sample").Decimal(index).Text(" record").Decimal(at).Text(" ").Bytes(image_.At(region.begin + at * stride), stride);
-            for (uint32_t text = 0; text < region.texts; ++text) line.Text(text == 0 ? " " : " | ").Text(PoolText(Load<uint32_t>(image_.At(region.begin + at * stride) + region.text[text])));
-            line.Write();
-        }
-    }
-
-    const char* PoolText(uint32_t offset) const { return IsText(offset) ? Text(regions_[strings_].begin + offset) : "?"; }
-
-    BitField FieldBelow(const Region& region, uint32_t limit) const {
-        BitField best;
-        if (limit < 64 || region.stride < 8) return best;
-        const uint32_t bits = BitsFor(limit);
-        const uint32_t samples = region.count < 200000 ? region.count : 200000;
-        uint32_t mostDistinct = 0;
-        auto* const seen = static_cast<uint8_t*>(Host::Allocate(limit / 8 + 1));
-        if (seen == nullptr) return best;
-        for (uint32_t word = 0; word + 8 <= region.stride; word += 4)
-            for (uint32_t shift = 0; shift + bits <= 64; ++shift) {
-                if (shift >= 32 && word + 12 <= region.stride) break;
-                const BitField field{word, shift, bits, true};
-                uint32_t largest = 0;
-                uint32_t distinct = 0;
-                bool fits = true;
-                bool itself = true;
-                __builtin_memset(seen, 0, limit / 8 + 1);
-                for (uint32_t sample = 0; fits && sample < samples; ++sample) {
-                    const auto index = static_cast<uint32_t>(uint64_t{sample} * region.count / samples);
-                    const auto value = field.Read(Record(region, index));
-                    fits = value < limit;
-                    if (!fits) break;
-                    itself = itself && value == index;
-                    if (value > largest) largest = value;
-                    if ((seen[value / 8] >> (value % 8) & 1) != 0) continue;
-                    seen[value / 8] = static_cast<uint8_t>(seen[value / 8] | 1u << (value % 8));
-                    ++distinct;
-                }
-                if (!fits || itself || largest < limit / 10 * 9 || distinct <= mostDistinct) continue;
-                mostDistinct = distinct;
-                best = field;
-            }
-        Host::Release(seen);
-        return best;
-    }
-
-    bool LooksLikeCode(uint64_t offset) const {
-        if (!image_.Holds(offset, 16) || offset == image_.low) return false;
+    bool LooksLikeStart(uint64_t offset) const {
+        if (offset % 16 != 0 || !image_.Holds(offset, 16) || offset <= image_.low) return false;
         const uint8_t* at = image_.At(offset);
-        return at[0] == 0x55 && at[1] == 0x48 && at[2] == 0x89 && at[3] == 0xe5;
+        if (at[0] == 0x55 && at[1] == 0x48 && at[2] == 0x89 && at[3] == 0xe5) return true;
+        return at[-1] == 0xcc || at[-1] == 0xc3 || at[-1] == 0x90;
     }
 
-    uint64_t CodeOf(const Region& region, uint32_t index, const Code& code) const {
-        const uint8_t* record = Record(region, index);
-        if (code.base == Base::Pointer) return image_.Offset(Load<uint64_t>(record + code.field));
-        const auto value = Load<uint32_t>(record + code.field);
-        if (value == 0 || value == 0xffffffff) return 0;
-        const auto wide = static_cast<uint64_t>(static_cast<int64_t>(static_cast<int32_t>(value)));
-        switch (code.base) {
-            case Base::Image: return value;
-            case Base::Record: return region.begin + uint64_t{index} * region.stride + wide;
-            case Base::Database: return database_ + wide;
-            case Base::Pointer:
-            case Base::None: break;
-        }
-        return 0;
+    bool IsFunction(uint64_t offset) const {
+        if (!image_.Holds(offset, 16)) return false;
+        const int known = asksHost_ ? Host::Function(Address(offset)) : -1;
+        return known < 0 ? LooksLikeStart(offset) : known != 0;
     }
 
-    Code FindCode(const Region& region) const {
-        Code best;
-        uint32_t most = 0;
-        const uint32_t samples = region.count < 20000 ? region.count : 20000;
-        constexpr Base Bases[] = {Base::Image, Base::Record, Base::Database, Base::Pointer};
-        for (const Base base : Bases)
-            for (uint32_t field = 0; field + (base == Base::Pointer ? 8 : 4) <= region.stride; field += 4) {
-                uint32_t good = 0;
-                for (uint32_t sample = 0; sample < samples; ++sample)
-                    if (LooksLikeCode(CodeOf(region, static_cast<uint32_t>(uint64_t{sample} * region.count / samples), Code{base, field}))) ++good;
-                if (good <= most) continue;
-                most = good;
-                best = Code{base, field};
-            }
+    void FindCodeBase() {
+        constexpr uint32_t Samples = 96;
+        constexpr uint32_t Quick = 8;
+        int32_t samples[Samples];
+        uint32_t count = 0;
+        const uint32_t step = tables_.methodCount / (Samples * 4) + 1;
+        for (uint32_t method = 1; method < tables_.methodCount && count < Samples; method += step)
+            if (const int32_t code = tables_.MethodCode(method); code != 0) samples[count++] = code;
         Out line;
-        line.Text("code base ").Text(BaseName(best.base)).Text(" field").Decimal(best.field).Text(" starts").Decimal(most).Text(" of").Decimal(samples).Write();
-        if (most * 20 < samples) best.base = Base::None;
-        return best;
-    }
-
-    uint32_t Implementations(bool methods) const {
-        uint32_t found = MostRegions;
-        uint32_t most = 0;
-        for (uint32_t index = 0; index < regionCount_; ++index) {
-            const Region& region = regions_[index];
-            if (index == strings_ || region.texts == 0) continue;
-            uint32_t score = 0;
-            const uint32_t samples = region.count < 20000 ? region.count : 20000;
-            for (uint32_t sample = 0; sample < samples; ++sample) {
-                const uint8_t* record = Record(region, static_cast<uint32_t>(uint64_t{sample} * region.count / samples));
-                if (methods) {
-                    const char* name = PoolText(Load<uint32_t>(record + region.text[0]));
-                    if (Starts(name, "get_") || Starts(name, "set_") || Starts(name, ".ctor")) ++score;
-                } else if (region.texts >= 2) {
-                    for (uint32_t text = 0; text < 2; ++text) {
-                        const char* name = PoolText(Load<uint32_t>(record + region.text[text]));
-                        if (Starts(name, "via") || Starts(name, "System") || Starts(name, "app")) {
-                            ++score;
-                            break;
-                        }
-                    }
+        uint32_t best = 0;
+        for (uint32_t first = 0; first < 4 && first < count && best * 4 < count * 3; ++first)
+            for (uint64_t start = (image_.low + 15) / 16 * 16; image_.Holds(start, 16); start += 16) {
+                if (!LooksLikeStart(start)) continue;
+                const int64_t base = static_cast<int64_t>(start) - samples[first];
+                uint32_t good = 0;
+                uint32_t sample = 0;
+                for (; sample < count; ++sample) {
+                    if (LooksLikeStart(static_cast<uint64_t>(base + samples[sample]))) ++good;
+                    if (sample + 1 == Quick && good * 4 < Quick * 3) break;
                 }
+                if (sample < count || good <= best) continue;
+                best = good;
+                codeBase_ = base;
             }
-            if (score <= most || score * 50 < samples) continue;
-            most = score;
-            found = index;
-        }
-        return found;
+        hasCode_ = count != 0 && best * 2 > count;
+        uint32_t functions = 0;
+        for (uint32_t sample = 0; hasCode_ && sample < count; ++sample)
+            if (IsFunction(static_cast<uint64_t>(codeBase_ + samples[sample]))) ++functions;
+        asksHost_ = functions * 2 > count;
+        line.Text("code base").Hex(static_cast<uint64_t>(codeBase_)).Text(" starts").Decimal(best).Text(" functions").Decimal(functions).Text(" of").Decimal(count).Text(hasCode_ ? "" : ", refused").Text(asksHost_ ? "" : ", functions unknown to the host").Write();
+        if (!hasCode_) FindDecoders();
+        for (uint32_t method = 0; hasCode_ && method < tables_.methodCount; ++method)
+            if (const uint64_t code = CodeOf(method); code != 0) codes_.Add(code << 32 | method, 0x7fffffff);
+        Sort(codes_.items, codes_.size);
     }
 
-    void WriteType(Out& line, const Region& types, const Region& details, const BitField& detail, uint32_t type) const {
-        if (type >= types.count || !detail.found) {
-            line.Text("type").Decimal(type);
-            return;
+    void FindDecoders() const {
+        constexpr uint32_t Most = 40;
+        Out line;
+        uint32_t found = 0;
+        for (uint64_t at = image_.low; at + 16 < image_.high && found < Most; ++at) {
+            const uint8_t* const code = image_.At(at);
+            if (code[0] != 0x48 || code[1] != 0x63 || code[3] != 0x48 || code[4] != 0x8d || (code[5] & 0xc7) != 0x05 || code[10] != 0x48 || code[11] != 0x01) continue;
+            ++found;
+            line.Text("offset decoder at").Hex(at).Text(" base").Hex(at + 10 + static_cast<uint64_t>(static_cast<int64_t>(Load<int32_t>(code + 6)))).Write();
         }
-        const auto index = detail.Read(Record(types, type));
-        if (index >= details.count) {
-            line.Text("type").Decimal(type);
-            return;
-        }
-        for (uint32_t text = 0; text < details.texts && text < 2; ++text) line.Text(text == 0 ? "" : "|").Text(PoolText(Load<uint32_t>(Record(details, index) + details.text[text])));
     }
 
-    bool WantedType(const Region& types, const Region& details, const BitField& detail, uint32_t type) const {
-        const auto index = detail.Read(Record(types, type));
-        if (index >= details.count) return false;
-        for (uint32_t text = 0; text < details.texts && text < 2; ++text) {
-            const char* name = PoolText(Load<uint32_t>(Record(details, index) + details.text[text]));
-            for (const char* const* wanted = types_; *wanted != nullptr; ++wanted)
-                if (Same(name, *wanted)) return true;
+    uint64_t CodeOf(uint32_t method) const {
+        const int32_t code = tables_.MethodCode(method);
+        if (!hasCode_ || code == 0) return 0;
+        const auto offset = static_cast<uint64_t>(codeBase_ + code);
+        return image_.Holds(offset, 16) ? offset : 0;
+    }
+
+    uint32_t MethodAt(uint64_t code) const {
+        uint32_t low = 0;
+        uint32_t high = codes_.size;
+        while (low < high) {
+            const uint32_t middle = low + (high - low) / 2;
+            if (codes_.items[middle] >> 32 < code) low = middle + 1;
+            else high = middle;
         }
+        return low < codes_.size && codes_.items[low] >> 32 == code ? static_cast<uint32_t>(codes_.items[low]) : 0xffffffff;
+    }
+
+    void WriteType(Out& line, uint32_t type) const {
+        if (type == 0 || type >= tables_.typeCount) {
+            line.Text("none");
+            return;
+        }
+        uint32_t chain[4];
+        uint32_t depth = 0;
+        for (uint32_t owner = type; owner != 0 && owner < tables_.typeCount && depth < 4; owner = tables_.TypeOwner(owner)) chain[depth++] = owner;
+        if (const char* space = tables_.TypeSpace(chain[depth - 1]); *space != 0) line.Text(space).Text(".");
+        while (depth-- > 0) line.Text(tables_.TypeName(chain[depth])).Text(depth == 0 ? "" : ".");
+    }
+
+    bool Named(uint32_t type, const char* name) const {
+        const uint32_t owner = tables_.TypeOwner(type);
+        const char* const parts[] = {tables_.TypeSpace(type), owner != 0 && owner < tables_.typeCount ? tables_.TypeName(owner) : "", tables_.TypeName(type)};
+        for (const char* part : parts) {
+            if (*part == 0) continue;
+            if (!Starts(name, part)) return false;
+            name += Length(part);
+            if (*name == '.') ++name;
+        }
+        return *name == 0;
+    }
+
+    bool Chosen(uint32_t type) const {
+        for (uint32_t index = 0; index < chosen_.size; ++index)
+            if (chosen_.items[index] == type) return true;
         return false;
     }
 
-    void Members() {
+    uint32_t MarkedType(uint64_t mark) const {
+        for (uint32_t index = 0; index < chosen_.size; ++index)
+            if (mark != 0 && tables_.TypeMark(chosen_.items[index]) == mark) return chosen_.items[index];
+        return 0;
+    }
+
+    void ChooseTypes() {
         Out line;
-        const uint32_t methodDetails = Implementations(true);
-        const uint32_t typeDetails = Implementations(false);
-        line.Text("method details region").Decimal(methodDetails).Text(" type details region").Decimal(typeDetails).Write();
-        if (methodDetails == MostRegions) return;
-        const Region& names = regions_[methodDetails];
-        uint32_t methods = MostRegions;
-        uint32_t most = 0;
-        BitField detail;
-        for (uint32_t index = 0; index < regionCount_; ++index) {
-            if (index == strings_ || index == methodDetails || regions_[index].count < names.count / 2) continue;
-            const auto field = FieldBelow(regions_[index], names.count);
-            if (!field.found) continue;
-            line.Text("region").Decimal(index).Text(" refers to method details at").Decimal(field.word).Text(" shift").Decimal(field.shift).Text(" bits").Decimal(field.bits).Write();
-            if (regions_[index].count <= most) continue;
-            most = regions_[index].count;
-            methods = index;
-            detail = field;
+        for (uint32_t type = 1; type < tables_.typeCount; ++type) {
+            bool wanted = false;
+            for (const char* const* name = typeNames_; *name != nullptr && !wanted; ++name) wanted = Named(type, *name);
+            if (!wanted || !chosen_.Add(type, MostChosen)) continue;
+            line.Text("type").Decimal(type).Text(" ");
+            WriteType(line, type);
+            line.Text(" parent ");
+            WriteType(line, tables_.TypeParent(type));
+            line.Text(" size").Hex(tables_.TypeSize(type)).Text(" object").Hex(tables_.TypeObject(type)).Text(" mark").Hex(tables_.TypeMark(type)).Write();
         }
-        if (methods == MostRegions) return;
-        const Region& region = regions_[methods];
-        const Code code = FindCode(region);
-
-        uint32_t types = MostRegions;
-        BitField typeDetail;
-        if (typeDetails != MostRegions)
-            for (uint32_t index = 0; index < regionCount_ && types == MostRegions; ++index) {
-                if (index == strings_ || index == typeDetails || index == methods || regions_[index].count < regions_[typeDetails].count || regions_[index].stride < 32) continue;
-                typeDetail = FieldBelow(regions_[index], regions_[typeDetails].count);
-                if (typeDetail.found) types = index;
-            }
-        BitField owner;
-        if (types != MostRegions) {
-            line.Text("types region").Decimal(types).Text(" details at").Decimal(typeDetail.word).Text(" shift").Decimal(typeDetail.shift).Write();
-            owner = FieldBelow(region, regions_[types].count);
-            line.Text("methods name their type").Text(owner.found ? " at" : " nowhere");
-            if (owner.found) line.Decimal(owner.word).Text(" shift").Decimal(owner.shift);
+        uint32_t others = 0;
+        for (uint32_t type = 1; type < tables_.typeCount && others < 1500; ++type) {
+            if (!ContainsAny(tables_.TypeName(type), words_) || Chosen(type)) continue;
+            line.Text("also type").Decimal(type).Text(" ");
+            WriteType(line, type);
             line.Write();
+            ++others;
         }
+    }
 
-        Set<Host> wanted(names_.size);
-        for (uint32_t index = 0; index < names_.size; ++index)
-            if (names_.items[index].offset >= regions_[strings_].begin && names_.items[index].offset < regions_[strings_].end)
-                wanted.Add(static_cast<uint32_t>(names_.items[index].offset - regions_[strings_].begin));
-        Set<Host> wantedTypes(4096);
-        if (owner.found)
-            for (uint32_t type = 0; type < regions_[types].count; ++type)
-                if (WantedType(regions_[types], regions_[typeDetails], typeDetail, type)) {
-                    wantedTypes.Add(type);
-                    line.Text("type").Decimal(type).Text(" ");
-                    WriteType(line, regions_[types], regions_[typeDetails], typeDetail, type);
-                    line.Text(" ").Bytes(Record(regions_[types], type), regions_[types].stride <= 128 ? regions_[types].stride : 128).Write();
+    Accessor AccessorOf(uint32_t method) const {
+        constexpr uint32_t Size = 64;
+        const uint64_t code = CodeOf(method);
+        if (code == 0 || !image_.Holds(code, Size)) return {};
+        const auto direct = DecodeAccessor(image_.At(code), Size, 6);
+        if (direct.found) return direct;
+        for (uint32_t at = 0; at + 5 <= Size; ++at) {
+            const uint8_t byte = image_.At(code)[at];
+            if (byte != 0xe8 && byte != 0xe9) continue;
+            const uint64_t target = code + at + 5 + static_cast<uint64_t>(static_cast<int64_t>(Load<int32_t>(image_.At(code + at + 1))));
+            if (image_.Holds(target, Size) && IsFunction(target)) return DecodeAccessor(image_.At(target), Size, 7);
+        }
+        return {};
+    }
+
+    void ChooseMethods() {
+        constexpr uint32_t Short = 48;
+        Out line;
+        List<uint32_t> follow;
+        uint32_t listed = 0;
+        for (uint32_t method = 1; method < tables_.methodCount && listed < MostMethods; ++method) {
+            const uint32_t type = tables_.MethodType(method);
+            const char* const name = tables_.MethodName(method);
+            const bool ofChosen = Chosen(type);
+            const bool named = ContainsAny(name, words_);
+            if (!ofChosen && !named) continue;
+            ++listed;
+            const uint64_t code = CodeOf(method);
+            line.Text("method").Decimal(method).Text(" ");
+            WriteType(line, type);
+            line.Text("::").Text(name);
+            WriteParameters(line, method);
+            line.Text(" code").Hex(code);
+            if (code == 0) line.Text(" stored").Hex(static_cast<uint32_t>(tables_.MethodCode(method)));
+            if (const auto accessor = AccessorOf(method); accessor.found) {
+                line.Text(" field").Hex(accessor.field).Text(" bytes").Decimal(accessor.bytes);
+                if (ofChosen && accessor.bytes == 8 && Same(name, "get_RenderConfig")) {
+                    configField_ = accessor.field;
+                    configType_ = Returned(method);
                 }
+                if (ofChosen && accessor.bytes == 4 && Same(name, "get_ImageQualityRate")) {
+                    rateField_ = accessor.field;
+                    rateType_ = type;
+                }
+            }
+            if (code != 0 && image_.Holds(code, Short)) line.Text(" ").Bytes(image_.At(code), Short);
+            line.Write();
+            if (code == 0) continue;
+            if (ofChosen || named) follow.Add(method, MostMethods);
+            if (ofChosen && named && Starts(name, "set")) setters_.Add(static_cast<uint32_t>(code), 400);
+        }
+        for (uint32_t index = 0; index < chosen_.size; ++index) {
+            const uint32_t type = chosen_.items[index];
+            for (uint32_t field = 1; field < tables_.fieldCount; ++field) {
+                const uint64_t word = tables_.FieldWord(field);
+                if ((word & Tables::TypeMask) != type) continue;
+                const uint8_t* const detail = tables_.FieldDetail(field);
+                if (detail == nullptr) continue;
+                line.Text("field ");
+                WriteType(line, type);
+                line.Text("::").Text(tables_.Text(Load<uint32_t>(detail + 8) & Tables::NameMask)).Text(" at").Hex(Load<uint32_t>(detail + 4) & 0x3ffffff).Text(" type ");
+                WriteType(line, static_cast<uint32_t>(word >> 38) & Tables::TypeMask);
+                line.Write();
+            }
+        }
+        Set<Host> written(MostFunctions);
+        for (uint32_t index = 0; index < chosen_.size; ++index) FollowTable(chosen_.items[index], written);
+        for (int important = 1; important >= 0; --important)
+            for (uint32_t index = 0; index < follow.size; ++index) {
+                const uint32_t method = follow.items[index];
+                const bool both = Chosen(tables_.MethodType(method)) && ContainsAny(tables_.MethodName(method), words_);
+                if (both == (important != 0)) Follow(CodeOf(method), written, both ? 3 : 0);
+            }
+    }
 
-        List<Method> found;
-        for (uint32_t index = 0; index < region.count; ++index) {
-            const auto at = detail.Read(Record(region, index));
-            if (at >= names.count) continue;
-            const auto name = Load<uint32_t>(Record(names, at) + names.text[0]);
-            const auto type = owner.found ? owner.Read(Record(region, index)) : 0xffffffffu;
-            if (!wanted.Has(name) && !wantedTypes.Has(type)) continue;
-            const auto start = CodeOf(region, index, code);
-            found.Add({index, name, type, image_.Holds(start, 16) ? static_cast<uint32_t>(start) : 0}, 6000);
+    void WriteParameters(Out& line, uint32_t method) const {
+        constexpr uint32_t Most = 6;
+        const uint32_t at = tables_.MethodParameters(method);
+        if (at >= tables_.dataBytes || tables_.dataBytes - at < 8 + Most * 4) return;
+        const uint8_t* const list = image_.At(tables_.data + at);
+        const uint32_t count = Load<uint16_t>(list);
+        line.Text("(");
+        for (uint32_t index = 0; index < count && index < Most; ++index) {
+            const uint32_t parameter = Load<uint32_t>(list + 8 + index * 4);
+            if (parameter >= tables_.parameterCount) break;
+            line.Text(index == 0 ? "" : ", ");
+            WriteType(line, Load<uint32_t>(image_.At(tables_.parameters + uint64_t{parameter} * Tables::ParameterBytes + 8)) & Tables::TypeMask);
         }
-        Set<Host> written(found.size);
-        for (uint32_t index = 0; index < found.size; ++index) {
-            const Method& method = found.items[index];
-            line.Text("method").Decimal(method.record).Text(" ");
-            if (owner.found) WriteType(line, regions_[types], regions_[typeDetails], typeDetail, method.type);
-            line.Text("::").Text(PoolText(method.name)).Text(" code").Hex(method.code).Text(" ").Bytes(Record(region, method.record), region.stride).Write();
+        line.Text("):");
+        WriteType(line, ReturnType(list));
+    }
+
+    uint32_t Returned(uint32_t method) const {
+        const uint32_t at = tables_.MethodParameters(method);
+        const uint32_t type = at < tables_.dataBytes && tables_.dataBytes - at >= 8 ? ReturnType(image_.At(tables_.data + at)) : 0;
+        return type < tables_.typeCount ? type : 0;
+    }
+
+    uint32_t ReturnType(const uint8_t* list) const {
+        const uint32_t parameter = Load<uint32_t>(list + 4);
+        return parameter < tables_.parameterCount ? Load<uint32_t>(image_.At(tables_.parameters + uint64_t{parameter} * Tables::ParameterBytes + 8)) & Tables::TypeMask : 0;
+    }
+
+    void FollowTable(uint32_t type, Set<Host>& written) {
+        constexpr uint32_t Entries = 12;
+        uint64_t object[16];
+        uint64_t table[Entries];
+        const uint64_t address = tables_.TypeObject(type);
+        if (address < 0x10000 || !Host::Read(address, object, sizeof(object)) || !image_.Holds(image_.Offset(object[0]), sizeof(table))) return;
+        __builtin_memcpy(table, image_.At(image_.Offset(object[0])), sizeof(table));
+        Out line;
+        line.Text("type object ");
+        WriteType(line, type);
+        line.Text(" ").Bytes(reinterpret_cast<const uint8_t*>(object), sizeof(object)).Write();
+        for (uint32_t entry = 0; entry < Entries; ++entry) {
+            const uint64_t code = image_.Offset(table[entry]);
+            if (!IsFunction(code)) break;
+            line.Text("type function ");
+            WriteType(line, type);
+            line.Decimal(entry).Text(" code").Hex(code).Write();
+            Follow(code, written, 1);
         }
-        for (uint32_t index = 0; index < found.size; ++index)
-            if (found.items[index].code != 0) Follow(found.items[index].code, written, 2);
+    }
+
+    uint32_t SizeOf(uint64_t start, uint32_t most) const {
+        uint32_t size = 16;
+        while (size < most && image_.Holds(start + size, 16) && !IsFunction(start + size)) size += 16;
+        return size;
+    }
+
+    void NoteGlobals(uint64_t start, uint32_t size) {
+        const uint8_t* const code = image_.At(start);
+        for (uint32_t at = 0; at + 7 <= size; ++at) {
+            if ((code[at] != 0x48 && code[at] != 0x4c) || code[at + 1] != 0x8b || (code[at + 2] & 0xc7) != 0x05) continue;
+            const uint64_t global = start + at + 7 + static_cast<uint64_t>(static_cast<int64_t>(Load<int32_t>(code + at + 3)));
+            if (global % 8 != 0 || !image_.Holds(global, 8)) continue;
+            bool known = false;
+            for (uint32_t index = 0; index < globals_.size && !known; ++index) known = globals_.items[index] == global;
+            if (!known) globals_.Add(static_cast<uint32_t>(global), MostGlobals);
+        }
     }
 
     void Follow(uint64_t start, Set<Host>& written, int depth) {
-        constexpr uint32_t MostFunctions = 2500;
-        constexpr uint32_t Size = 320;
-        if (!image_.Holds(start, Size) || written.Has(static_cast<uint32_t>(start)) || written.size >= MostFunctions) return;
+        constexpr uint32_t Largest = 2048;
+        constexpr int MostCalls = 8;
+        if (start == 0 || !image_.Holds(start, Largest + 16) || written.Has(static_cast<uint32_t>(start)) || written.size >= MostFunctions) return;
         written.Add(static_cast<uint32_t>(start));
-        const uint8_t* code = image_.At(start);
-        uint32_t size = 16;
-        while (size < Size && !(code[size - 1] == 0xcc && code[size - 2] == 0xcc) && !(size % 16 == 0 && LooksLikeCode(start + size))) ++size;
+        const uint32_t size = SizeOf(start, Largest);
         Out line;
-        line.Text("code").Hex(start).Text(" ").Bytes(code, size).Write();
+        for (uint32_t row = 0; row < size; row += CodeRow) {
+            line.Text("code").Hex(start + row);
+            if (row == 0)
+                if (const uint32_t method = MethodAt(start); method != 0xffffffff) {
+                    line.Text(" ");
+                    WriteType(line, tables_.MethodType(method));
+                    line.Text("::").Text(tables_.MethodName(method));
+                }
+            line.Text(" ").Bytes(image_.At(start + row), size - row < CodeRow ? size - row : CodeRow).Write();
+        }
+        if (depth > 0) NoteGlobals(start, size);
         if (depth == 0) return;
         int followed = 0;
-        for (uint32_t at = 0; at + 5 <= size && followed < 3; ++at) {
-            if (code[at] != 0xe8 && code[at] != 0xe9) continue;
-            const uint64_t target = start + at + 5 + static_cast<uint64_t>(static_cast<int64_t>(Load<int32_t>(code + at + 1)));
-            if (!image_.Holds(target, Size) || !(LooksLikeCode(target) || target % 16 == 0)) continue;
+        for (uint32_t at = 0; at + 5 <= size && followed < MostCalls; ++at) {
+            const uint8_t byte = image_.At(start)[at];
+            if (byte != 0xe8 && byte != 0xe9) continue;
+            const uint64_t target = start + at + 5 + static_cast<uint64_t>(static_cast<int64_t>(Load<int32_t>(image_.At(start + at + 1))));
+            if (target % 16 != 0 || !IsFunction(target)) continue;
             Follow(target, written, depth - 1);
             ++followed;
         }
     }
 
-    void Outside() {
-        constexpr uint32_t BloomBits = 1u << 22;
-        constexpr uint32_t MostTexts = 1500;
-        constexpr uint32_t MostUses = 1500;
-        List<uint32_t> texts;
-        for (uint32_t index = 0; index < names_.size; ++index) {
-            const uint32_t offset = names_.items[index].offset;
-            if (regionCount_ != 0 && offset >= regions_[strings_].begin && offset < regions_[strings_].end) continue;
-            texts.Add(offset, MostTexts);
-        }
+    void FindCallers() {
+        constexpr uint32_t MostCallers = 600;
+        constexpr uint32_t Farthest = 16384;
+        if (setters_.size == 0) return;
         Out line;
-        for (uint32_t index = 0; index < texts.size; ++index) line.Text("text").Hex(texts.items[index]).Text(" ").Text(Text(texts.items[index])).Write();
-        auto* const bloom = static_cast<uint8_t*>(Host::Allocate(BloomBits / 8));
-        if (bloom == nullptr || texts.size == 0) {
-            Host::Release(bloom);
-            return;
+        Set<Host> wanted(setters_.size);
+        Set<Host> written(MostCallers);
+        for (uint32_t index = 0; index < setters_.size; ++index) wanted.Add(setters_.items[index]);
+        uint32_t callers = 0;
+        for (uint64_t at = image_.low; at + 8 < image_.high && callers < MostCallers; ++at) {
+            const uint8_t byte = *image_.At(at);
+            if (byte != 0xe8 && byte != 0xe9) continue;
+            const uint64_t target = at + 5 + static_cast<uint64_t>(static_cast<int64_t>(Load<int32_t>(image_.At(at + 1))));
+            if (!image_.Holds(target, 16) || !wanted.Has(static_cast<uint32_t>(target))) continue;
+            uint64_t start = at / 16 * 16;
+            while (at - start < Farthest && start > image_.low && !IsFunction(start)) start -= 16;
+            if (!IsFunction(start)) continue;
+            ++callers;
+            line.Text("call at").Hex(at).Text(" in").Hex(start);
+            WriteMethodName(line, start);
+            line.Text(" to").Hex(target);
+            WriteMethodName(line, target);
+            const uint64_t from = at - start < 160 ? start : at - 160;
+            line.Text(" from").Hex(from).Text(" ").Bytes(image_.At(from), 224).Write();
+            if (at - start < 2048) Follow(start, written, 0);
         }
-        for (uint32_t index = 0; index < BloomBits / 8; ++index) bloom[index] = 0;
-        Set<Host> wanted(texts.size);
-        for (uint32_t index = 0; index < texts.size; ++index) {
-            wanted.Add(texts.items[index]);
-            bloom[(texts.items[index] % BloomBits) / 8] = static_cast<uint8_t>(bloom[(texts.items[index] % BloomBits) / 8] | 1u << (texts.items[index] % 8));
+    }
+
+    void WriteMethodName(Out& line, uint64_t code) const {
+        const uint32_t method = MethodAt(code);
+        if (method == 0xffffffff) return;
+        line.Text(" ");
+        WriteType(line, tables_.MethodType(method));
+        line.Text("::").Text(tables_.MethodName(method));
+    }
+
+    static uint32_t Bits(float value) { return __builtin_bit_cast(uint32_t, value); }
+    static bool IsPointer(uint64_t value) { return value >= 0x10000 && value % 8 == 0 && value >> 48 == 0; }
+
+    void Show(uint64_t object, uint32_t size) {
+        for (uint32_t index = 0; index < shown_.size; ++index)
+            if (shown_.items[index] == object) return;
+        shown_.Add(object, 4096);
+        Out line;
+        for (uint32_t row = 0; row < size; row += RowBytes) {
+            uint8_t bytes[RowBytes];
+            if (!Host::Read(object + row, bytes, RowBytes)) return;
+            bool empty = true;
+            for (const uint8_t byte : bytes) empty = empty && byte == 0;
+            if (!empty) line.Text("memory").Hex(object).Text(" at").Hex(row).Text(" ").Bytes(bytes, RowBytes).Write();
         }
-        uint32_t uses = 0;
-        for (uint64_t at = image_.low; at + 12 < image_.high && uses < MostUses; ++at) {
-            const uint64_t target = at + 4 + static_cast<uint64_t>(static_cast<int64_t>(Load<int32_t>(image_.At(at))));
-            bool pointer = false;
-            uint64_t text = target;
-            if (at % 8 == 0) {
-                const uint64_t pointed = image_.Offset(Load<uint64_t>(image_.At(at)));
-                pointer = pointed < image_.high && pointed >= image_.low && wanted.Has(static_cast<uint32_t>(pointed));
-                if (pointer) text = pointed;
+    }
+
+    bool Search(uint64_t object, int depth) {
+        constexpr uint32_t Root = 0x8000;
+        constexpr uint32_t ShownRoot = 0x3000;
+        constexpr uint32_t Largest = 0x6000;
+        uint64_t mark = 0;
+        if (!Host::Read(object, &mark, 8)) return false;
+        const uint32_t own = MarkedType(mark);
+        uint32_t size = own != 0 ? tables_.TypeSize(own) : Root;
+        if (size < RowBytes) size = RowBytes;
+        if (own != 0 && size > Largest) size = Largest;
+        if (own != 0) Show(object, size);
+        if (own != 0 && own == rateType_) rateObject_ = object;
+        bool found = own != 0;
+        for (uint32_t at = 0; at < size; at += RowBytes) {
+            uint64_t words[RowBytes / 8];
+            if (!Host::Read(object + at, words, sizeof(words))) break;
+            for (uint32_t word = 0; word < RowBytes / 8; ++word) {
+                const uint32_t field = at + word * 8;
+                uint64_t first = 0;
+                if (field == 0 || !IsPointer(words[word]) || !Host::Read(words[word], &first, 8)) continue;
+                uint32_t type = MarkedType(first);
+                const bool expected = type == 0 && own == 0 && field == configField_ && IsPointer(first);
+                if (type == 0 && !expected) continue;
+                found = true;
+                Out line;
+                line.Text("object").Hex(object).Text(" holds at").Hex(field).Text(" ");
+                if (expected) line.Text("perhaps ");
+                WriteType(line, expected ? configType_ : type);
+                line.Text(" at").Hex(words[word]).Write();
+                if (expected) {
+                    Show(words[word], tables_.TypeSize(configType_) < Largest ? tables_.TypeSize(configType_) : Largest);
+                    if (configType_ == rateType_) rateObject_ = words[word];
+                } else if (depth < 2) Search(words[word], depth + 1);
             }
-            if (!pointer) {
-                if (target >= image_.high || target < image_.low) continue;
-                const auto low = static_cast<uint32_t>(target);
-                if ((bloom[(low % BloomBits) / 8] >> (low % 8) & 1) == 0 || !wanted.Has(low)) continue;
-                if (at < image_.low + 3 || (image_.At(at)[-1] & 0xc7) != 0x05) continue;
-            }
-            ++uses;
-            const uint64_t from = at - image_.low < 64 ? image_.low : at - 64;
-            const uint64_t size = image_.high - from < 192 ? image_.high - from : 192;
-            line.Text(pointer ? "pointer" : "use").Hex(at).Text(" of").Hex(text).Text(" from").Hex(from).Text(" ").Bytes(image_.At(from), static_cast<uint32_t>(size)).Write();
         }
-        Host::Release(bloom);
+        if (found && own == 0) Show(object, ShownRoot);
+        return found;
     }
 };
 

@@ -1761,7 +1761,15 @@ If the log ends without any report, something outside the app closed it. iOS usu
 
 ### Reading the types of a game
 
-`tools/ios/type-database` is a second LiveContainer tweak. Some engines keep a database of their types, methods and fields in the game's image, marked `TDB`. The tweak waits until the game runs, finds the database, works out the layout of its tables and writes the types that deal with resolution and scaling to `player.log`, with the first code bytes of their methods. Every line starts with `type-database:`. By default it only reads.
+`tools/ios/type-database` is a second LiveContainer tweak. RE Engine games keep a database of their types, methods and fields in the game's image, marked `TDB`. The tweak waits until the game runs and then writes to `player.log`, each line starting with `type-database:`:
+
+- the types that deal with the render size, with their methods, parameters, fields and code addresses, and the same for methods of other types whose names fit;
+- the code of these methods, of what they call and of the places that call their setters;
+- three times, 40 seconds apart, the memory of the renderer and of the render configuration.
+
+After that it multiplies the render scale by two thirds for 40 seconds and puts the old value back, if it found the scale and its value makes sense. Apart from this it only reads.
+
+The tables have a fixed layout for versions 82 to 84, which the [REFramework](https://github.com/praydog/REFramework) project documents. Methods store the distance of their code from an unknown place. The tweak finds that place by trying every function start until the distances of 96 methods also lead to function starts.
 
 `build.sh <folder>` builds `RecompileX-TypeDatabase.dylib` on Linux like the tweak above, and `test.sh` checks the reader on the host. Import it in LiveContainer's *Tweaks*, switch it on and sign it. Switch it off after the run, because the log holds names and code bytes of the game. Do not publish such a log.
 
@@ -1770,8 +1778,8 @@ A game's *Options* line `RX_LOOK = <commands>` makes it do something else. Comma
 | Command | Effect |
 | --- | --- |
 | `after <seconds>` | waits before the next command |
-| `words <word> ...` | writes the methods and fields whose names hold one of the words |
-| `types <name> ...` | writes the types with these names |
+| `words <word> ...` | writes the methods whose names hold one of the words |
+| `types <name> ...` | writes the types with these full names, such as `via.render.RenderConfig` |
 | `uses <address>` | writes the code that refers to the address |
 | `show <address> <offset> ... : <bytes>` | writes memory |
 | `set <address> <offset> ... = <value>` | writes a value once |

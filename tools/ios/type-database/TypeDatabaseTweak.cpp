@@ -37,6 +37,12 @@ struct Host {
         return true;
     }
 
+    static int Function(uint64_t address) {
+        using FindGuest = void* (*)(uint64_t);
+        static const auto find = reinterpret_cast<FindGuest>(dlsym(reinterpret_cast<void*>(intptr_t{-2}), "_ZN2rx9FindGuestEy"));
+        return find == nullptr ? -1 : find(address) != nullptr;
+    }
+
     class Out {
     public:
         Out() { Text("type-database: "); }
@@ -105,7 +111,7 @@ void* Look(void*) {
     constexpr unsigned Poll = 50000;
     constexpr unsigned Settle = 30;
     Host::Out line;
-    line.Text("version 1, waiting for the game").Write();
+    line.Text("version 2, waiting for the game").Write();
     while (Value("rx_module_base") == nullptr || *Value("rx_module_base") == 0) usleep(Poll);
     for (unsigned second = 0; second < Settle; ++second) usleep(1000000);
     const auto* low = Value("rx_guest_image_low");
@@ -127,7 +133,20 @@ void* Look(void*) {
     if (memory == nullptr) return nullptr;
     line.Text("reading").Write();
     auto* const reader = new (memory) type_database::Reader<Host>(image, type_database::Words, type_database::Types);
-    reader->Run();
+    constexpr int Rounds = 3;
+    constexpr int BetweenRounds = 40000;
+    constexpr float Lower = 2.0f / 3.0f;
+    if (!reader->Run()) return nullptr;
+    for (int round = 0; round < Rounds; ++round) {
+        reader->Live();
+        Host::Wait(BetweenRounds);
+    }
+    if (reader->Lower(Lower)) {
+        Host::Wait(BetweenRounds);
+        reader->Restore();
+        reader->Live();
+    }
+    line.Text("finished").Write();
     return nullptr;
 }
 

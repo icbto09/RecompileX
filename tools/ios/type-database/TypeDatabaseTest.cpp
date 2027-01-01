@@ -5,10 +5,15 @@
 
 #include "Commands.hpp"
 
+#include <sys/uio.h>
+#include <unistd.h>
+
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <random>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -20,14 +25,18 @@ struct Host {
     static void* Allocate(size_t size) { return std::malloc(size); }
     static void Release(void* memory) { std::free(memory); }
     static bool Read(uint64_t address, void* value, size_t size) {
-        if (address < 4096) return false;
-        std::memcpy(value, reinterpret_cast<const void*>(address), size);
-        return true;
+        iovec to{value, size};
+        iovec from{reinterpret_cast<void*>(address), size};
+        return process_vm_readv(getpid(), &to, 1, &from, 1, 0) == static_cast<ssize_t>(size);
     }
     static bool Store(uint64_t address, const void* value, size_t size) {
         std::memcpy(reinterpret_cast<void*>(address), value, size);
         return true;
     }
+    static inline std::set<uint64_t> functions;
+    static inline const uint8_t* image = nullptr;
+    static inline bool asked = true;
+    static int Function(uint64_t address) { return asked && functions.contains(address - reinterpret_cast<uint64_t>(image)); }
     static inline uint32_t* waitedFor = nullptr;
     static inline int waits = 0;
     static bool Wait(int) {
@@ -60,11 +69,13 @@ constexpr uint64_t Low = 0x4000;
 constexpr uint32_t TypeCount = 3001;
 constexpr uint32_t MethodsPerType = 12;
 constexpr uint32_t MethodCount = TypeCount * MethodsPerType + 5;
-constexpr uint32_t WantedType = 1234;
+constexpr uint32_t ConfigType = 1234;
+constexpr uint32_t RendererType = 77;
+constexpr uint32_t GameType = 2222;
+constexpr uint32_t ConfigBytes = 0x100;
 
 struct Builder {
     std::vector<uint8_t> bytes = std::vector<uint8_t>(Low + 0x4000, 0);
-    std::vector<std::pair<uint64_t, uint64_t>> pointers;
 
     uint64_t Place(const void* data, size_t size, size_t alignment = 16) {
         while (bytes.size() % alignment != 0) bytes.push_back(0);
@@ -86,9 +97,6 @@ struct Strings {
     }
 };
 
-template <class T>
-uint64_t PlaceAll(Builder& builder, const std::vector<T>& values) { return builder.Place(values.data(), values.size() * sizeof(T)); }
-
 int failures = 0;
 
 void Check(bool condition, const char* what) {
@@ -103,99 +111,169 @@ const std::string* Line(const std::string& start, const std::string& part) {
     return nullptr;
 }
 
-enum class Form { Offset, Relative };
+enum class Form { Plain, Unknown, Damaged };
 
-void Run(Form form, bool shuffled) {
+struct Rows {
+    std::vector<uint8_t> bytes;
+    uint32_t stride;
+    template <class T>
+    void Put(uint32_t index, uint32_t field, T value) {
+        const size_t at = size_t{index} * stride + field;
+        if (bytes.size() < at + sizeof(value)) bytes.resize((size_t{index} + 1) * stride, 0);
+        std::memcpy(bytes.data() + at, &value, sizeof(value));
+    }
+};
+
+void Jump(Builder& builder, uint64_t at, uint64_t target) {
+    const auto distance = static_cast<int32_t>(static_cast<int64_t>(target) - static_cast<int64_t>(at + 5));
+    std::memcpy(builder.bytes.data() + at + 1, &distance, 4);
+}
+
+uint64_t Function(Builder& builder, std::vector<uint8_t> code) {
+    while (code.size() % 16 != 0 || code.back() != 0xcc) code.push_back(0xcc);
+    return builder.Place(code.data(), code.size());
+}
+
+void Run(Form form) {
     lines.clear();
+    Host::functions.clear();
+    Host::asked = form != Form::Unknown;
     Builder builder;
     Strings strings;
+    builder.Place("\xcc\xcc\xcc\xcc\xcc\xcc\xcc\xcc\xcc\xcc\xcc\xcc\xcc\xcc\xcc", 16);
     std::vector<uint64_t> functions;
     for (uint32_t index = 0; index < MethodCount; ++index) {
         std::vector<uint8_t> code{0x55, 0x48, 0x89, 0xe5, 0xc5, 0xfa, 0x11, 0x47, static_cast<uint8_t>(index), 0x5d, 0xc3};
-        while (code.size() < 32) code.push_back(0xcc);
-        functions.push_back(builder.Place(code.data(), code.size()));
+        code.resize(code.size() + index * 7 % 23 * 16, 0x66);
+        functions.push_back(Function(builder, code));
     }
-    const char plain[] = "engine/local_config.ini";
-    const auto plainText = builder.Place(plain, sizeof(plain));
-    std::vector<uint8_t> use{0x55, 0x48, 0x89, 0xe5, 0x48, 0x8d, 0x05, 0, 0, 0, 0, 0xc3};
-    const auto user = builder.Place(use.data(), use.size());
-    const auto distance = static_cast<int32_t>(static_cast<int64_t>(plainText) - static_cast<int64_t>(user + 11));
-    std::memcpy(builder.bytes.data() + user + 7, &distance, 4);
+    const auto inner = Function(builder, {0x55, 0x48, 0x89, 0xe5, 0xc5, 0xfa, 0x10, 0x47, 0x48, 0x5d, 0xc3});
+    const auto rate = ConfigType * MethodsPerType + 3;
+    const auto setRate = ConfigType * MethodsPerType + 4;
+    const auto apply = GameType * MethodsPerType + 1;
+    const auto config = RendererType * MethodsPerType + 2;
+    functions[rate] = Function(builder, {0x55, 0x48, 0x89, 0xe5, 0x48, 0x89, 0xf7, 0x5d, 0xe9, 0, 0, 0, 0});
+    Jump(builder, functions[rate] + 8, inner);
+    functions[apply] = Function(builder, {0x55, 0x48, 0x89, 0xe5, 0xe8, 0, 0, 0, 0, 0x5d, 0xc3});
+    Jump(builder, functions[apply] + 4, functions[setRate]);
+    functions[config] = Function(builder, {0x55, 0x48, 0x89, 0xe5, 0x48, 0x8b, 0x86, 0x20, 0x01, 0, 0, 0x5d, 0xc3});
+    const auto instance = Function(builder, {0x55, 0x48, 0x89, 0xe5, 0x48, 0x8b, 0x05, 0, 0, 0, 0, 0x48, 0x89, 0x06, 0x5d, 0xc3});
+    for (const auto function : functions) Host::functions.insert(function);
+    Host::functions.insert(inner);
+    Host::functions.insert(instance);
 
-    std::vector<uint32_t> typeDetails;
-    std::vector<uint32_t> methodDetails;
-    std::vector<uint64_t> types;
-    struct Record { uint32_t words[3]; };
-    std::vector<Record> methods;
+    Rows types{{}, 80}, typeDetails{{}, 48}, methods{{}, 12}, methodDetails{{}, 12}, fields{{}, 8}, fieldDetails{{}, 12}, parameters{{}, 12}, data{{}, 4};
+    const int64_t codeBase = static_cast<int64_t>(functions[500]);
+    parameters.Put(1, 8, ConfigType | 0x80000u);
+    parameters.Put(2, 8, uint32_t{5});
+    data.Put(0, 0, uint32_t{0});
+    for (const uint32_t word : {1u, 1u, 2u, 0u, 0u, 1u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u}) data.Put(static_cast<uint32_t>(data.bytes.size() / 4), 0, word);
     for (uint32_t type = 0; type < TypeCount; ++type) {
-        const bool wanted = type == WantedType;
         const uint32_t detail = (type * 7) % TypeCount;
-        if (typeDetails.size() < TypeCount * 12) typeDetails.resize(TypeCount * 12);
-        typeDetails[detail * 12] = strings.Add(wanted ? "RenderConfig" : "Type" + std::to_string(type));
-        typeDetails[detail * 12 + 1] = strings.Add(wanted ? "via.render" : type % 3 == 0 ? "via.test" : type % 3 == 1 ? "app.test" : "System.Test");
-        typeDetails[detail * 12 + 2] = 0x80000000u + type;
-        types.push_back(type | uint64_t{type / 10} << 19);
-        types.push_back(uint64_t{detail} << 19 | 0x7ffff);
-        for (int word = 0; word < 8; ++word) types.push_back(0x1122334455667788u * (type + 1));
+        const char* const known = type == ConfigType ? "RenderConfig" : type == RendererType ? "Renderer" : nullptr;
+        const uint64_t name = strings.Add(known != nullptr ? known : "Type" + std::to_string(type));
+        const uint64_t space = strings.Add(known != nullptr ? "via.render" : type % 3 == 1 ? "app.test" : "System.Test");
+        typeDetails.Put(detail, 0, name | space << 28 | uint64_t{5} << 56);
+        types.Put(type, 0, type | uint64_t{type / 10} << 19 | (type == GameType ? uint64_t{GameType - 1} << 38 : 0) | uint64_t{9} << 57);
+        types.Put(type, 8, uint64_t{0x3fffffffff} | uint64_t{detail} << 38 | uint64_t{3} << 56);
+        types.Put(type, 0x14, type == ConfigType ? ConfigBytes : 0x40u);
     }
-    methodDetails.resize(MethodCount * 3);
-    for (uint32_t index = 0; index < MethodCount; ++index) {
+    for (uint32_t index = 1; index < MethodCount; ++index) {
         const uint32_t detail = (index * 11) % MethodCount;
         const uint32_t type = index / MethodsPerType % TypeCount;
-        std::string name = (index % 3 == 0 ? "get_Value" : index % 3 == 1 ? "set_Value" : "run") + std::to_string(index % 97);
-        if (type == WantedType && index % MethodsPerType == 4) name = "set_ImageQualityRate";
-        methodDetails[detail * 3] = 0xabc00000u + index;
-        methodDetails[detail * 3 + 1] = 0xffff0000u | (index & 0xff);
-        methodDetails[detail * 3 + 2] = strings.Add(name);
-        const uint64_t word = type | uint64_t{detail} << 19 | uint64_t{index & 0x3ffffff} << 38;
-        methods.push_back({{static_cast<uint32_t>(word), static_cast<uint32_t>(word >> 32), static_cast<uint32_t>(functions[index])}});
+        const std::string name = index == rate ? "get_ImageQualityRate" : index == setRate ? "set_ImageQualityRate" : index == config ? "get_RenderConfig" : index == apply ? "applyGraphics" : "run" + std::to_string(index % 97);
+        methodDetails.Put(detail, 0, 0xabc00000u + index);
+        methodDetails.Put(detail, 8, strings.Add(name) | 0xa0000000u);
+        const uint32_t list = index == config ? 4u : 28u;
+        methods.Put(index, 0, type | list << 19);
+        methods.Put(index, 4, detail | list >> 13 << 19);
+        methods.Put(index, 8, static_cast<int32_t>(static_cast<int64_t>(functions[index]) - codeBase));
     }
-    std::vector<uint8_t> header(0x100, 0);
-    const auto database = builder.Place(header.data(), header.size());
-    const auto placeStrings = [&] { return builder.Place(strings.pool.data(), strings.pool.size()); };
-    uint64_t pool = shuffled ? placeStrings() : 0;
-    const auto typesAt = PlaceAll(builder, types);
-    const auto typeDetailsAt = PlaceAll(builder, typeDetails);
-    const auto methodsAt = PlaceAll(builder, methods);
-    const auto methodDetailsAt = PlaceAll(builder, methodDetails);
-    if (!shuffled) pool = placeStrings();
-    const auto tail = builder.Place("\1\2\3\4\5\6\7", 8);
-    builder.bytes.resize(builder.bytes.size() + 0x400);
-    if (form == Form::Relative)
-        for (uint32_t index = 0; index < MethodCount; ++index) {
-            const auto record = methodsAt + index * sizeof(Record);
-            const auto relative = static_cast<uint32_t>(functions[index] - record);
-            std::memcpy(builder.bytes.data() + record + 8, &relative, 4);
-        }
-    const uint32_t counts[] = {0x00424454, 81, 1, TypeCount, MethodCount, TypeCount, MethodCount, static_cast<uint32_t>(strings.pool.size())};
-    std::memcpy(builder.bytes.data() + database, counts, sizeof(counts));
-    uint64_t at = database + 0x40;
-    for (const auto region : {typesAt, typeDetailsAt, methodsAt, methodDetailsAt, pool, tail}) {
-        const auto address = reinterpret_cast<uint64_t>(builder.bytes.data()) + region;
-        std::memcpy(builder.bytes.data() + at, &address, 8);
-        at += 8;
-    }
+    fields.Put(3, 0, ConfigType | uint64_t{2} << 19 | uint64_t{5} << 38);
+    fieldDetails.Put(2, 4, 0x48u | 0xfc000000u);
+    fieldDetails.Put(2, 8, strings.Add("_ImageQualityRate") | 0x70000000u);
 
-    const type_database::Image image{builder.bytes.data(), Low, builder.bytes.size()};
+    const auto pool = builder.Place(strings.pool.data(), strings.pool.size());
+    const auto database = builder.Place(std::vector<uint8_t>(0x180, 0).data(), 0x180);
+    const auto place = [&](const Rows& rows) { return builder.Place(rows.bytes.data(), rows.bytes.size()); };
+    const auto typesAt = place(types);
+    const auto parametersAt = place(parameters);
+    const std::pair<uint32_t, uint64_t> tables[] = {{0x68, typesAt}, {0x70, place(typeDetails)}, {0x78, place(methods)}, {0x80, place(methodDetails)}, {0x88, place(fields)},
+        {0x90, place(fieldDetails)}, {0xb0, parametersAt}, {0xd8, pool}, {0xe0, place(data)}};
+    const auto global = builder.Place(std::vector<uint8_t>(64, 0).data(), 64);
+    const auto table = builder.Place(std::vector<uint8_t>(128, 0).data(), 128);
+    builder.bytes.resize(builder.bytes.size() + 0x1000);
+    auto* const bytes = builder.bytes.data();
+    const auto distance = static_cast<int32_t>(static_cast<int64_t>(global) - static_cast<int64_t>(instance + 11));
+    std::memcpy(bytes + instance + 7, &distance, 4);
+    const std::pair<uint32_t, uint32_t> counts[] = {{0, 0x00424454}, {4, 83}, {8, TypeCount}, {0x14, MethodCount}, {0x18, 4}, {0x1c, TypeCount}, {0x20, 3}, {0x24, MethodCount}, {0x34, 3},
+        {0x58, static_cast<uint32_t>(strings.pool.size())}, {0x5c, static_cast<uint32_t>(data.bytes.size())}};
+    for (const auto& [field, value] : counts) std::memcpy(bytes + database + field, &value, 4);
+    const auto put = [&](uint64_t at, uint64_t value) { std::memcpy(bytes + at, &value, 8); };
+    const auto address = [&](uint64_t offset) { return reinterpret_cast<uint64_t>(bytes) + offset; };
+    for (const auto& [field, at] : tables) put(database + field, address(at));
+
+    std::vector<uint64_t> info(4, 0), object(ConfigBytes / 8, 0), renderer(0x8000 / 8, 0), typeObject(16, 0);
+    object[0] = reinterpret_cast<uint64_t>(info.data());
+    object[9] = 0x3f800000;
+    put(table, address(instance));
+    renderer[0] = address(table);
+    renderer[0x120 / 8] = reinterpret_cast<uint64_t>(object.data());
+    typeObject[0] = address(table);
+    put(global, reinterpret_cast<uint64_t>(renderer.data()));
+    put(typesAt + RendererType * 80 + 0x38, reinterpret_cast<uint64_t>(typeObject.data()));
+    if (form == Form::Plain) put(typesAt + ConfigType * 80 + 0x40, reinterpret_cast<uint64_t>(info.data()));
+
+    const type_database::Image image{bytes, Low, builder.bytes.size()};
+    Host::image = bytes;
+    if (form == Form::Damaged) {
+        std::mt19937 random(7);
+        for (int round = 0; round < 40; ++round) {
+            auto copy = builder.bytes;
+            for (int change = 0; change < 4000; ++change) copy[parametersAt - 4000 + random() % (copy.size() - parametersAt - 0x1400)] = static_cast<uint8_t>(random());
+            const uint64_t own = reinterpret_cast<uint64_t>(copy.data());
+            for (const auto& [field, at] : tables) {
+                const uint64_t moved = own + at;
+                std::memcpy(copy.data() + database + field, &moved, 8);
+            }
+            std::memset(copy.data() + global, 0, 64);
+            std::memset(copy.data() + typesAt + RendererType * 80 + 0x38, 0, 8);
+            type_database::Reader<Host> reader({copy.data(), Low, copy.size()}, type_database::Words, type_database::Types);
+            reader.Run();
+            lines.clear();
+        }
+        return;
+    }
     type_database::Reader<Host> reader(image, type_database::Words, type_database::Types);
-    reader.Run();
-    const uint32_t method = WantedType * MethodsPerType + 4;
-    char code[32];
-    std::snprintf(code, sizeof(code), " code 0x%llx ", static_cast<unsigned long long>(functions[method]));
-    const auto* found = Line("method", "::set_ImageQualityRate");
-    Check(found != nullptr, "the wanted method is not listed");
-    Check(found != nullptr && found->find("RenderConfig|via.render") != std::string::npos, "the wanted method does not name its type");
-    Check(found != nullptr && found->find(code) != std::string::npos, "the wanted method does not name its code");
+    Check(reader.Run(), "the database was not read");
+    char text[64];
+    const auto hex = [&](const char* before, uint64_t value) {
+        std::snprintf(text, sizeof(text), "%s 0x%llx ", before, static_cast<unsigned long long>(value));
+        return std::string(text);
+    };
+    Check(Line("code base", form == Form::Unknown ? "unknown to the host" : " functions 96 of 96") != nullptr, "the code base is wrong");
+    Check(Line("type 1234 via.render.RenderConfig parent", " size 0x100") != nullptr, "a wanted type is missing");
+    Check(Line("method", "via.render.RenderConfig::set_ImageQualityRate():none" + hex(" code", functions[setRate])) != nullptr, "the setter or its code is wrong");
+    Check(Line("method", "via.render.RenderConfig::get_ImageQualityRate" ) != nullptr && Line("method", "::get_ImageQualityRate")->find(" field 0x48 bytes 4") != std::string::npos, "the getter's field is wrong");
+    Check(Line("method", "via.render.Renderer::get_RenderConfig(System.Test.Type5):via.render.RenderConfig") != nullptr, "the parameters of a method are wrong");
+    Check(Line("field via.render.RenderConfig::_ImageQualityRate at 0x48 type System.Test.Type5", "") != nullptr, "a field is missing");
     uint32_t listed = 0;
     for (const auto& line : lines)
-        if (line.starts_with("method ") && line.find("RenderConfig|via.render::") != std::string::npos) ++listed;
+        if (line.starts_with("method ") && line.find(" via.render.RenderConfig::") != std::string::npos) ++listed;
     Check(listed == MethodsPerType, "the wanted type does not list all its methods");
-    std::snprintf(code, sizeof(code), "code 0x%llx ", static_cast<unsigned long long>(functions[method]));
-    Check(Line(code, "554889e5c5fa1147") != nullptr, "the code of the wanted method is missing");
-    Check(Line("text", "engine/local_config.ini") != nullptr, "a text outside the database is missing");
-    std::snprintf(code, sizeof(code), " of 0x%llx ", static_cast<unsigned long long>(plainText));
-    Check(Line("use", code) != nullptr, "the use of a text outside the database is missing");
-    Check(Line("code base ", form == Form::Relative ? "record field 8" : "image field 8") != nullptr, "the place of the code is wrong");
+    Check(Line(hex("code", functions[setRate]) + "via.render.RenderConfig::set_ImageQualityRate", "554889e5c5fa1147") != nullptr, "the code of the wanted method is missing");
+    Check(Line(hex("code", inner), "c5fa104748") != nullptr, "the code of a called function is missing");
+    Check(Line(hex("call at", functions[apply] + 4), "app.test.Type2221.Type2222::applyGraphics to") != nullptr, "the caller of the setter is missing");
+    lines.clear();
+    reader.Live();
+    Check(Line("object at", hex(" from image", global)) != nullptr, "the renderer was not found");
+    Check(Line("object", form == Form::Plain ? " holds at 0x120 via.render.RenderConfig" : " holds at 0x120 perhaps via.render.RenderConfig") != nullptr, "the configuration was not found");
+    Check(Line("memory", " at 0x40 00000000000000000000803f") != nullptr, "the configuration is not shown");
+    Check(reader.Lower(0.5f) && static_cast<uint32_t>(object[9]) == 0x3f000000, "the render scale was not lowered");
+    reader.Restore();
+    Check(static_cast<uint32_t>(object[9]) == 0x3f800000 && Line("render scale is now", "restored") != nullptr, "the render scale was not restored");
+    object[9] = 0x7f800000;
+    Check(!reader.Lower(0.5f) && object[9] == 0x7f800000, "a senseless render scale was changed");
 }
 
 }
@@ -209,14 +287,13 @@ void RunCommands() {
     const int32_t distance = 0x5000 - (0x6003 + 4);
     std::memcpy(bytes.data() + 0x6000, "\x48\x8b\x05", 3);
     std::memcpy(bytes.data() + 0x6003, &distance, sizeof(distance));
-    std::memcpy(bytes.data() + 0x7000, "app.RenderScaleSetting", 23);
     const type_database::Image image{bytes.data(), Low, bytes.size()};
     type_database::Commands<Host> commands(image);
     commands.Run("show 0x5000 0x8 : 8; uses 0x5000;set 0x5000 0xc = 0x3f000000 ; words RenderScale; what 1; show 0x5008 0 : 4; after 2");
     Check(Line("memory", " 0300000004000000") != nullptr, "a pointer path shows the wrong memory");
     Check(Line("use 0x6003 of 0x5000", "488b05") != nullptr, "a use is missing");
     Check(object[3] == 0x3f000000 && Line("set", " from 0x4 to 0x3f000000") != nullptr, "a value was not set");
-    Check(Line("text 0x7000", "app.RenderScaleSetting") != nullptr, "a given word was not found");
+    Check(Line("no database", "") != nullptr, "a missing database was not reported");
     Check(Line("not understood: what 1", "") != nullptr, "an unknown command was accepted");
     Check(Line("unreadable 0x0", "") != nullptr, "a broken path was followed");
     Host::waitedFor = object + 5;
@@ -227,8 +304,9 @@ void RunCommands() {
 }
 
 int main(int argc, char**) {
-    Run(Form::Offset, false);
-    Run(Form::Relative, true);
+    Run(Form::Damaged);
+    Run(Form::Unknown);
+    Run(Form::Plain);
     if (argc > 1)
         for (const auto& line : lines) std::puts(line.c_str());
     RunCommands();
