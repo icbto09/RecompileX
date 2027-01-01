@@ -17,7 +17,20 @@ Both are decisions about cost or about what the title does, not errors, so they 
 
 Its first run on the phone found the database: version 83 with 119,063 types and 693,343 methods, and the names `get_ImageQualityRate` and `set_ImageQualityRate` of the render configuration. The first version worked out the layout of the tables from their contents and failed there, because several fields share one word. The second version knows the layout of this version, follows the code of the setters and looks for the live objects.
 
-Validation: `agc_driver_queued_image_overwrite_aliases` stores to an image on top of a smaller pending one with and without proof and requires that memory holds no texel of the smaller one. `agc_driver_indirect_draw_raised_gpu_uses` draws twelve times per picture with records that the GPU is still writing. The 121 driver programs give the same results as before in each combination of switches, and with the phone's switches also when both experiments are on, except for the known timing failure of `agc_driver_depth_expand_review_tests`. The second version of the tweak builds for iOS. Its reader passes tests on a made-up database with the same layout, on damaged data and with the address and undefined behaviour checks. It has not run on a phone yet.
+It worked on the phone. All of these values are plain memory that the getters read and the setters write:
+
+| Value | Where | On the title |
+| --- | --- | --- |
+| render scale | `via.render.Renderer`, field `0x12a0` | 1.0 |
+| upscaler | on, algorithm 3, quality 3 | 1920x1080 for 3840x2160, so half of each side |
+| ray tracing of indirect light, reflections and transparent surfaces | `via.render.RenderConfig`, `0xf4`, `0xf5`, `0xf7` | on |
+| ray traced shadows | `via.render.RenderConfig`, `0xf6` | off |
+
+The trial of a lower render scale did not run, because the tweak expected the scale inside the configuration object and it belongs to the renderer. The third version reads the place from the code of each getter. It then tries a lower scale, a lower upscaler quality and no ray tracing one after the other.
+
+On the title, draws take 67 ms of about 158 ms of GPU time per picture, image copies 23 ms and compute programs most of the rest.
+
+Validation: `agc_driver_queued_image_overwrite_aliases` stores to an image on top of a smaller pending one with and without proof and requires that memory holds no texel of the smaller one. `agc_driver_indirect_draw_raised_gpu_uses` draws twelve times per picture with records that the GPU is still writing. The 121 driver programs give the same results as before in each combination of switches, and with the phone's switches also when both experiments are on, except for the known timing failure of `agc_driver_depth_expand_review_tests`. The tweak builds for iOS. Its reader and the trials pass tests on a made-up database with the same layout, on damaged data and with the address and undefined behaviour checks. The getter decoder also gives the right places for the getters of the title. The trials have not run on a phone yet.
 
 ## Images that a queued dispatch replaces are no longer copied (2026-12-31)
 

@@ -1,4 +1,5 @@
 #include "TypeDatabase.hpp"
+#include "Trials.hpp"
 #include "TypeDatabaseNames.hpp"
 
 extern "C" {
@@ -112,7 +113,7 @@ void* Look(void*) {
     constexpr unsigned Poll = 50000;
     constexpr long Settle = 30;
     Host::Out line;
-    line.Text("version 3, waiting for the game").Write();
+    line.Text("version 4, waiting for the game").Write();
     while (Value("rx_module_base") == nullptr || *Value("rx_module_base") == 0) usleep(Poll);
     const long loaded = time(nullptr);
     const auto waitUntil = [loaded](long seconds) {
@@ -138,23 +139,32 @@ void* Look(void*) {
     if (memory == nullptr) return nullptr;
     line.Text("reading").Write();
     auto* const reader = new (memory) type_database::Reader<Host>(image, type_database::Words, type_database::Types);
-    constexpr long SecondLook = 150;
-    constexpr long Trial = 300;
-    constexpr long During = Trial + 30;
-    constexpr long End = Trial + 60;
-    constexpr float Lower = 2.0f / 3.0f;
-    if (!reader->Run()) return nullptr;
-    reader->Live();
-    waitUntil(SecondLook);
-    reader->Live();
-    waitUntil(Trial);
-    reader->Live();
-    if (reader->Lower(Lower)) {
-        waitUntil(During);
-        reader->Live();
-        waitUntil(End);
-        reader->Restore();
-    }
+    constexpr long First = 300;
+    constexpr long Trial = 40;
+    constexpr long Pause = 10;
+    constexpr long Last = 50;
+    if (!reader->Prepare()) return nullptr;
+    type_database::Trials<Host> trials(image, *reader);
+    trials.Show();
+    long next = First;
+    const auto until = [&next, loaded] { return time(nullptr) - loaded >= next; };
+    waitUntil(next);
+    trials.Show();
+    next += Trial;
+    trials.Scale(until);
+    next += Pause;
+    waitUntil(next);
+    next += Trial;
+    trials.Quality(until);
+    next += Pause;
+    waitUntil(next);
+    next += Trial;
+    trials.RayTracing(until);
+    next += Pause;
+    waitUntil(next);
+    next += Last;
+    trials.Together(until);
+    trials.Show();
     line.Text("finished").Write();
     return nullptr;
 }

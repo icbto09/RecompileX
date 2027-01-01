@@ -1,26 +1,8 @@
 #pragma once
 
-#include <stddef.h>
-#include <stdint.h>
+#include "GetterPath.hpp"
 
 namespace type_database {
-
-struct Image {
-    const uint8_t* base;
-    uint64_t low;
-    uint64_t high;
-
-    bool Holds(uint64_t offset, uint64_t size) const { return offset >= low && offset < high && high - offset >= size; }
-    const uint8_t* At(uint64_t offset) const { return base + offset; }
-    uint64_t Offset(uint64_t address) const { return address - reinterpret_cast<uint64_t>(base); }
-};
-
-template <class T>
-T Load(const uint8_t* at) {
-    T value;
-    __builtin_memcpy(&value, at, sizeof(value));
-    return value;
-}
 
 inline size_t Length(const char* text) {
     size_t size = 0;
@@ -244,50 +226,33 @@ void Sort(T* items, uint32_t count) {
     }
 }
 
-struct Accessor {
-    bool found = false;
-    uint8_t bytes = 0;
-    uint32_t field = 0;
-};
-
-inline Accessor DecodeAccessor(const uint8_t* code, uint32_t size, uint8_t base) {
-    const auto field = [&](uint32_t at, uint8_t bytes) {
-        Accessor accessor;
-        if (at >= size || (code[at] & 7) != base) return accessor;
-        const uint8_t form = code[at] >> 6;
-        if ((form == 1 && at + 2 > size) || (form == 2 && at + 5 > size) || form == 3) return accessor;
-        accessor.found = true;
-        accessor.bytes = bytes;
-        accessor.field = form == 0 ? 0 : form == 1 ? code[at + 1] : Load<uint32_t>(code + at + 1);
-        accessor.found = accessor.field < 0x100000;
-        return accessor;
-    };
-    for (uint32_t at = 0; at + 4 <= size; ++at) {
-        Accessor accessor;
-        if (code[at] == 0xc5 && code[at + 1] == 0xfa && code[at + 2] == 0x10) accessor = field(at + 3, 4);
-        else if (code[at] == 0xf3 && code[at + 1] == 0x0f && code[at + 2] == 0x10) accessor = field(at + 3, 4);
-        else if (code[at] == 0x48 && code[at + 1] == 0x8b) accessor = field(at + 2, 8);
-        else if (code[at] == 0x0f && (code[at + 1] == 0xb6 || code[at + 1] == 0xbe)) accessor = field(at + 2, 1);
-        else if (code[at] == 0x8a) accessor = field(at + 1, 1);
-        else if (code[at] == 0x8b) accessor = field(at + 1, 4);
-        if (accessor.found) return accessor;
-        if (code[at] == 0xe8 || code[at] == 0xe9 || code[at] == 0xc3) return {};
-    }
-    return {};
-}
-
 template <class Host>
 class Reader {
 public:
     Reader(const Image& image, const char* const* words, const char* const* types) : image_(image), words_(words), typeNames_(types) {}
 
-    bool Run() {
-        Out line;
+    bool Prepare() {
         if (!Open()) {
+            Out line;
             line.Text("no database with a known layout").Write();
             return false;
         }
         FindCodeBase();
+        return hasCode_;
+    }
+
+    uint64_t CodeNamed(const char* typeName, const char* methodName) const {
+        uint32_t type = 1;
+        while (type < tables_.typeCount && !Named(type, typeName)) ++type;
+        for (uint32_t method = 1; type < tables_.typeCount && method < tables_.methodCount; ++method)
+            if (tables_.MethodType(method) == type && Same(tables_.MethodName(method), methodName)) return CodeOf(method);
+        return 0;
+    }
+
+    bool Run() {
+        Out line;
+        Prepare();
+        if (tables_.typeCount == 0) return false;
         ChooseTypes();
         ChooseMethods();
         FindCallers();
@@ -311,31 +276,6 @@ public:
             if (shown < MostShown && Search(object, 0)) ++shown;
         }
         shown_.size = 0;
-    }
-
-    bool Lower(float factor) {
-        Out line;
-        if (rateObject_ == 0 || rateField_ == 0 || !Host::Read(rateObject_ + rateField_, &rate_, sizeof(rate_))) {
-            line.Text("no render scale to try").Write();
-            return false;
-        }
-        line.Text("render scale at").Hex(rateObject_).Text(" field").Hex(rateField_).Text(" is").Hex(Bits(rate_));
-        lowered_ = rate_ * factor;
-        const bool sensible = rate_ >= 0.25f && rate_ <= 2.0f;
-        const bool stored = sensible && Host::Store(rateObject_ + rateField_, &lowered_, sizeof(lowered_));
-        line.Text(stored ? ", trying" : ", left alone");
-        if (stored) line.Hex(Bits(lowered_));
-        line.Write();
-        return stored;
-    }
-
-    void Restore() {
-        Out line;
-        float now = 0;
-        if (!Host::Read(rateObject_ + rateField_, &now, sizeof(now))) return;
-        line.Text("render scale is now").Hex(Bits(now));
-        const bool restored = Bits(now) == Bits(lowered_) && Host::Store(rateObject_ + rateField_, &rate_, sizeof(rate_));
-        line.Text(restored ? ", restored" : ", changed by the game").Write();
     }
 
 private:
@@ -365,11 +305,6 @@ private:
     uint32_t rounds_ = 0;
     uint32_t configField_ = 0;
     uint32_t configType_ = 0;
-    uint32_t rateField_ = 0;
-    uint32_t rateType_ = 0;
-    uint64_t rateObject_ = 0;
-    float rate_ = 0;
-    float lowered_ = 0;
 
     uint64_t Address(uint64_t offset) const { return reinterpret_cast<uint64_t>(image_.base) + offset; }
 
@@ -525,21 +460,6 @@ private:
         }
     }
 
-    Accessor AccessorOf(uint32_t method) const {
-        constexpr uint32_t Size = 64;
-        const uint64_t code = CodeOf(method);
-        if (code == 0 || !image_.Holds(code, Size)) return {};
-        const auto direct = DecodeAccessor(image_.At(code), Size, 6);
-        if (direct.found) return direct;
-        for (uint32_t at = 0; at + 5 <= Size; ++at) {
-            const uint8_t byte = image_.At(code)[at];
-            if (byte != 0xe8 && byte != 0xe9) continue;
-            const uint64_t target = code + at + 5 + static_cast<uint64_t>(static_cast<int64_t>(Load<int32_t>(image_.At(code + at + 1))));
-            if (image_.Holds(target, Size) && IsFunction(target)) return DecodeAccessor(image_.At(target), Size, 7);
-        }
-        return {};
-    }
-
     void ChooseMethods() {
         constexpr uint32_t Short = 48;
         Out line;
@@ -559,15 +479,14 @@ private:
             WriteParameters(line, method);
             line.Text(" code").Hex(code);
             if (code == 0) line.Text(" stored").Hex(static_cast<uint32_t>(tables_.MethodCode(method)));
-            if (const auto accessor = AccessorOf(method); accessor.found) {
-                line.Text(" field").Hex(accessor.field).Text(" bytes").Decimal(accessor.bytes);
-                if (ofChosen && accessor.bytes == 8 && Same(name, "get_RenderConfig")) {
-                    configField_ = accessor.field;
+            if (const Path path = code != 0 ? DecodeGetter(image_, code) : Path{}; path.known && path.count != 0) {
+                line.Text(path.ofObject ? " reads object" : " reads image");
+                if (!path.ofObject) line.Hex(path.start);
+                for (uint32_t index = 0; index < path.count; ++index) line.Hex(path.fields[index]);
+                line.Text(" bytes").Decimal(path.bytes);
+                if (ofChosen && path.bytes == 8 && Same(name, "get_RenderConfig")) {
+                    configField_ = path.fields[path.count - 1];
                     configType_ = Returned(method);
-                }
-                if (ofChosen && accessor.bytes == 4 && Same(name, "get_ImageQualityRate")) {
-                    rateField_ = accessor.field;
-                    rateType_ = type;
                 }
             }
             if (code != 0 && image_.Holds(code, Short)) line.Text(" ").Bytes(image_.At(code), Short);
@@ -733,7 +652,6 @@ private:
         line.Text("::").Text(tables_.MethodName(method));
     }
 
-    static uint32_t Bits(float value) { return __builtin_bit_cast(uint32_t, value); }
     static bool IsPointer(uint64_t value) { return value >= 0x10000 && value % 8 == 0 && value >> 48 == 0; }
 
     void Show(uint64_t object, uint32_t size) {
@@ -761,7 +679,6 @@ private:
         if (size < RowBytes) size = RowBytes;
         if (own != 0 && size > Largest) size = Largest;
         if (own != 0) Show(object, size);
-        if (own != 0 && own == rateType_) rateObject_ = object;
         bool found = own != 0;
         for (uint32_t at = 0; at < size; at += RowBytes) {
             uint64_t words[RowBytes / 8];
@@ -779,10 +696,8 @@ private:
                 if (expected) line.Text("perhaps ");
                 WriteType(line, expected ? configType_ : type);
                 line.Text(" at").Hex(words[word]).Write();
-                if (expected) {
-                    Show(words[word], tables_.TypeSize(configType_) < Largest ? tables_.TypeSize(configType_) : Largest);
-                    if (configType_ == rateType_) rateObject_ = words[word];
-                } else if (depth < 2) Search(words[word], depth + 1);
+                if (expected) Show(words[word], tables_.TypeSize(configType_) < Largest ? tables_.TypeSize(configType_) : Largest);
+                else if (depth < 2) Search(words[word], depth + 1);
             }
         }
         if (found && own == 0) Show(object, ShownRoot);

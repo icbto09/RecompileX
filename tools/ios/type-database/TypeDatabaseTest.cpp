@@ -1,4 +1,5 @@
 #include "TypeDatabase.hpp"
+#include "Trials.hpp"
 #include "TypeDatabaseNames.hpp"
 
 #include <new>
@@ -72,6 +73,7 @@ constexpr uint32_t MethodCount = TypeCount * MethodsPerType + 5;
 constexpr uint32_t ConfigType = 1234;
 constexpr uint32_t RendererType = 77;
 constexpr uint32_t GameType = 2222;
+constexpr uint32_t UpscalerType = 2500;
 constexpr uint32_t ConfigBytes = 0x100;
 
 struct Builder {
@@ -158,6 +160,21 @@ void Run(Form form) {
     Jump(builder, functions[apply] + 4, functions[setRate]);
     functions[config] = Function(builder, {0x55, 0x48, 0x89, 0xe5, 0x48, 0x8b, 0x86, 0x20, 0x01, 0, 0, 0x5d, 0xc3});
     const auto instance = Function(builder, {0x55, 0x48, 0x89, 0xe5, 0x48, 0x8b, 0x05, 0, 0, 0, 0, 0x48, 0x89, 0x06, 0x5d, 0xc3});
+    std::map<uint32_t, std::string> names{{rate, "get_ImageQualityRate"}, {setRate, "set_ImageQualityRate"}, {config, "get_RenderConfig"}, {apply, "applyGraphics"}};
+    std::vector<std::pair<uint64_t, uint32_t>> globals;
+    const auto getter = [&](uint32_t type, uint32_t place, const char* name, std::vector<uint8_t> code, uint32_t ofUpscaler) {
+        const uint32_t method = type * MethodsPerType + place;
+        names[method] = name;
+        functions[method] = Function(builder, std::move(code));
+        if (type != ConfigType) globals.push_back({functions[method] + 3, ofUpscaler});
+    };
+    getter(RendererType, 3, "get_ImageQualityRate", {0x48, 0x8b, 0x05, 0, 0, 0, 0, 0xc5, 0xfa, 0x10, 0x80, 0xa0, 0x02, 0, 0, 0xc3}, 0);
+    getter(RendererType, 2, "get_RenderConfig", {0x48, 0x8b, 0x05, 0, 0, 0, 0, 0x48, 0x8b, 0x80, 0x20, 0x01, 0, 0, 0xc3}, 0);
+    getter(UpscalerType, 1, "get_UpscalingQuality", {0x48, 0x8b, 0x3d, 0, 0, 0, 0, 0xeb, 0x01, 0xcc, 0x48, 0x8b, 0x47, 0x08, 0x48, 0x8b, 0x00, 0x8b, 0x40, 0x10, 0xc3}, 1);
+    getter(UpscalerType, 2, "get_UpscalingQualityCount", {0x48, 0x8b, 0x3d, 0, 0, 0, 0, 0x48, 0x8b, 0x47, 0x08, 0x48, 0x8b, 0x00, 0x8b, 0x40, 0x20, 0xc3}, 1);
+    getter(UpscalerType, 3, "get_EnableUpscaling", {0x48, 0x8b, 0x3d, 0, 0, 0, 0, 0x48, 0x8b, 0x47, 0x08, 0x8a, 0x40, 0x0c, 0xc3}, 1);
+    getter(ConfigType, 5, "get_RayTracingGIEnable", {0x8a, 0x86, 0xf4, 0, 0, 0, 0xc3}, 0);
+    getter(ConfigType, 6, "get_RayTracingShadowEnable", {0x55, 0x48, 0x89, 0xe5, 0x48, 0x89, 0xf7, 0x0f, 0xb6, 0x87, 0xf6, 0, 0, 0, 0x5d, 0xc3}, 0);
     for (const auto function : functions) Host::functions.insert(function);
     Host::functions.insert(inner);
     Host::functions.insert(instance);
@@ -170,7 +187,7 @@ void Run(Form form) {
     for (const uint32_t word : {1u, 1u, 2u, 0u, 0u, 1u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u}) data.Put(static_cast<uint32_t>(data.bytes.size() / 4), 0, word);
     for (uint32_t type = 0; type < TypeCount; ++type) {
         const uint32_t detail = (type * 7) % TypeCount;
-        const char* const known = type == ConfigType ? "RenderConfig" : type == RendererType ? "Renderer" : nullptr;
+        const char* const known = type == ConfigType ? "RenderConfig" : type == RendererType ? "Renderer" : type == UpscalerType ? "UpscalingInterface" : nullptr;
         const uint64_t name = strings.Add(known != nullptr ? known : "Type" + std::to_string(type));
         const uint64_t space = strings.Add(known != nullptr ? "via.render" : type % 3 == 1 ? "app.test" : "System.Test");
         typeDetails.Put(detail, 0, name | space << 28 | uint64_t{5} << 56);
@@ -181,7 +198,7 @@ void Run(Form form) {
     for (uint32_t index = 1; index < MethodCount; ++index) {
         const uint32_t detail = (index * 11) % MethodCount;
         const uint32_t type = index / MethodsPerType % TypeCount;
-        const std::string name = index == rate ? "get_ImageQualityRate" : index == setRate ? "set_ImageQualityRate" : index == config ? "get_RenderConfig" : index == apply ? "applyGraphics" : "run" + std::to_string(index % 97);
+        const std::string name = names.contains(index) ? names[index] : "run" + std::to_string(index % 97);
         methodDetails.Put(detail, 0, 0xabc00000u + index);
         methodDetails.Put(detail, 8, strings.Add(name) | 0xa0000000u);
         const uint32_t list = index == config ? 4u : 28u;
@@ -206,6 +223,10 @@ void Run(Form form) {
     auto* const bytes = builder.bytes.data();
     const auto distance = static_cast<int32_t>(static_cast<int64_t>(global) - static_cast<int64_t>(instance + 11));
     std::memcpy(bytes + instance + 7, &distance, 4);
+    for (const auto& [at, ofUpscaler] : globals) {
+        const auto toGlobal = static_cast<int32_t>(static_cast<int64_t>(global + ofUpscaler * 8) - static_cast<int64_t>(at + 4));
+        std::memcpy(bytes + at, &toGlobal, 4);
+    }
     const std::pair<uint32_t, uint32_t> counts[] = {{0, 0x00424454}, {4, 83}, {8, TypeCount}, {0x14, MethodCount}, {0x18, 4}, {0x1c, TypeCount}, {0x20, 3}, {0x24, MethodCount}, {0x34, 3},
         {0x58, static_cast<uint32_t>(strings.pool.size())}, {0x5c, static_cast<uint32_t>(data.bytes.size())}};
     for (const auto& [field, value] : counts) std::memcpy(bytes + database + field, &value, 4);
@@ -216,6 +237,17 @@ void Run(Form form) {
     std::vector<uint64_t> info(4, 0), object(ConfigBytes / 8, 0), renderer(0x8000 / 8, 0), typeObject(16, 0);
     object[0] = reinterpret_cast<uint64_t>(info.data());
     object[9] = 0x3f800000;
+    std::vector<uint64_t> upscaler(4, 0), state(4, 0), choice(16, 0), choices(64, 0);
+    upscaler[1] = reinterpret_cast<uint64_t>(state.data());
+    state[0] = reinterpret_cast<uint64_t>(choice.data());
+    state[1] = 3 | uint64_t{1} << 32;
+    choice[2] = 3;
+    choice[3] = reinterpret_cast<uint64_t>(choices.data());
+    choice[4] = 5;
+    object[0xf0 / 8] = uint64_t{0x01010101} << 32;
+    const float scale = 1.0f;
+    std::memcpy(reinterpret_cast<uint8_t*>(renderer.data()) + 0x2a0, &scale, sizeof(scale));
+    put(global + 8, reinterpret_cast<uint64_t>(upscaler.data()));
     put(table, address(instance));
     renderer[0] = address(table);
     renderer[0x120 / 8] = reinterpret_cast<uint64_t>(object.data());
@@ -254,7 +286,7 @@ void Run(Form form) {
     Check(Line("code base", form == Form::Unknown ? "unknown to the host" : " functions 96 of 96") != nullptr, "the code base is wrong");
     Check(Line("type 1234 via.render.RenderConfig parent", " size 0x100") != nullptr, "a wanted type is missing");
     Check(Line("method", "via.render.RenderConfig::set_ImageQualityRate():none" + hex(" code", functions[setRate])) != nullptr, "the setter or its code is wrong");
-    Check(Line("method", "via.render.RenderConfig::get_ImageQualityRate" ) != nullptr && Line("method", "::get_ImageQualityRate")->find(" field 0x48 bytes 4") != std::string::npos, "the getter's field is wrong");
+    Check(Line("method", "via.render.RenderConfig::get_ImageQualityRate") != nullptr && Line("method", "RenderConfig::get_ImageQualityRate")->find(" reads object 0x48 bytes 4") != std::string::npos, "the getter's field is wrong");
     Check(Line("method", "via.render.Renderer::get_RenderConfig(System.Test.Type5):via.render.RenderConfig") != nullptr, "the parameters of a method are wrong");
     Check(Line("field via.render.RenderConfig::_ImageQualityRate at 0x48 type System.Test.Type5", "") != nullptr, "a field is missing");
     uint32_t listed = 0;
@@ -269,11 +301,30 @@ void Run(Form form) {
     Check(Line("object at", hex(" from image", global)) != nullptr, "the renderer was not found");
     Check(Line("object", form == Form::Plain ? " holds at 0x120 via.render.RenderConfig" : " holds at 0x120 perhaps via.render.RenderConfig") != nullptr, "the configuration was not found");
     Check(Line("memory", " at 0x40 00000000000000000000803f") != nullptr, "the configuration is not shown");
-    Check(reader.Lower(0.5f) && static_cast<uint32_t>(object[9]) == 0x3f000000, "the render scale was not lowered");
-    reader.Restore();
-    Check(static_cast<uint32_t>(object[9]) == 0x3f800000 && Line("render scale is now", "restored") != nullptr, "the render scale was not restored");
-    object[9] = 0x7f800000;
-    Check(!reader.Lower(0.5f) && object[9] == 0x7f800000, "a senseless render scale was changed");
+    lines.clear();
+    type_database::Trials<Host> trials(image, reader);
+    trials.Show();
+    Check(Line("render scale 0x3f800000 upscaler enabled 0x1 algorithm unknown quality 0x3 of 0x5 ray tracing 0x1 unknown 0x1 unknown", "") != nullptr, "the settings are not shown");
+    const auto now = [&] {
+        uint32_t value = 0;
+        std::memcpy(&value, reinterpret_cast<const uint8_t*>(renderer.data()) + 0x2a0, sizeof(value));
+        return value;
+    };
+    int looks = 0;
+    Host::waits = -100;
+    const auto until = [&](auto check) { return [&looks, check] { check(); return ++looks % 4 == 0; }; };
+    bool seen = false;
+    Check(trials.Scale(until([&] { seen = seen || now() == 0x3f2aaaab; })) && seen && now() == 0x3f800000, "the render scale was not tried and put back");
+    seen = false;
+    Check(trials.Quality(until([&] { seen = seen || choice[2] == 4; choice[2] = 1; })) && seen && choice[2] == 3, "the upscaler quality was not tried and put back");
+    Check(Line("trial ends: a lower upscaler quality, stored 3 times", "") != nullptr, "corrections are not counted");
+    seen = false;
+    Check(trials.RayTracing(until([&] { seen = seen || object[0xf0 / 8] == uint64_t{0x01000100} << 32; })) && seen && object[0xf0 / 8] == uint64_t{0x01010101} << 32, "ray tracing was not turned off and on");
+    choice[2] = 4;
+    Check(!trials.Quality(until([] {})) && choice[2] == 4, "a missing upscaler quality was chosen");
+    seen = false;
+    Check(trials.Together(until([&] { seen = seen || (now() == 0x3f2aaaab && object[0xf0 / 8] == uint64_t{0x01000100} << 32); })) && seen && now() == 0x3f800000, "the settings were not tried together");
+    Host::waits = 0;
 }
 
 }
