@@ -6,6 +6,7 @@ void* dlsym(void* handle, const char* name);
 void* malloc(size_t size);
 void free(void* memory);
 int usleep(unsigned int microseconds);
+long time(long* result);
 int pthread_create(void** thread, const void* attributes, void* (*entry)(void*), void* argument);
 long write(int descriptor, const void* bytes, size_t size);
 char* getenv(const char* name);
@@ -109,11 +110,15 @@ const uint64_t* Value(const char* name) {
 
 void* Look(void*) {
     constexpr unsigned Poll = 50000;
-    constexpr unsigned Settle = 30;
+    constexpr long Settle = 30;
     Host::Out line;
-    line.Text("version 2, waiting for the game").Write();
+    line.Text("version 3, waiting for the game").Write();
     while (Value("rx_module_base") == nullptr || *Value("rx_module_base") == 0) usleep(Poll);
-    for (unsigned second = 0; second < Settle; ++second) usleep(1000000);
+    const long loaded = time(nullptr);
+    const auto waitUntil = [loaded](long seconds) {
+        while (time(nullptr) - loaded < seconds) usleep(Poll);
+    };
+    waitUntil(Settle);
     const auto* low = Value("rx_guest_image_low");
     const auto* size = Value("rx_guest_image_size");
     if (low == nullptr || size == nullptr || *size == 0) {
@@ -133,18 +138,22 @@ void* Look(void*) {
     if (memory == nullptr) return nullptr;
     line.Text("reading").Write();
     auto* const reader = new (memory) type_database::Reader<Host>(image, type_database::Words, type_database::Types);
-    constexpr int Rounds = 3;
-    constexpr int BetweenRounds = 40000;
+    constexpr long SecondLook = 150;
+    constexpr long Trial = 300;
+    constexpr long During = Trial + 30;
+    constexpr long End = Trial + 60;
     constexpr float Lower = 2.0f / 3.0f;
     if (!reader->Run()) return nullptr;
-    for (int round = 0; round < Rounds; ++round) {
-        reader->Live();
-        Host::Wait(BetweenRounds);
-    }
+    reader->Live();
+    waitUntil(SecondLook);
+    reader->Live();
+    waitUntil(Trial);
+    reader->Live();
     if (reader->Lower(Lower)) {
-        Host::Wait(BetweenRounds);
-        reader->Restore();
+        waitUntil(During);
         reader->Live();
+        waitUntil(End);
+        reader->Restore();
     }
     line.Text("finished").Write();
     return nullptr;

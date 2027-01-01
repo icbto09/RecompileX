@@ -1765,9 +1765,9 @@ If the log ends without any report, something outside the app closed it. iOS usu
 
 - the types that deal with the render size, with their methods, parameters, fields and code addresses, and the same for methods of other types whose names fit;
 - the code of these methods, of what they call and of the places that call their setters;
-- three times, 40 seconds apart, the memory of the renderer and of the render configuration.
+- three times in the first five minutes the memory of the renderer and of the render configuration.
 
-After that it multiplies the render scale by two thirds for 40 seconds and puts the old value back, if it found the scale and its value makes sense. Apart from this it only reads.
+Five minutes after the game was loaded it multiplies the render scale by two thirds for 60 seconds and puts the old value back, if it found the scale and its value makes sense. By then a game has reached its title screen. Apart from this it only reads.
 
 The tables have a fixed layout for versions 82 to 84, which the [REFramework](https://github.com/praydog/REFramework) project documents. Methods store the distance of their code from an unknown place. The tweak finds that place by trying every function start until the distances of 96 methods also lead to function starts.
 
