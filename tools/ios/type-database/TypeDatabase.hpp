@@ -229,9 +229,24 @@ void Sort(T* items, uint32_t count) {
 template <class Host>
 class Reader {
 public:
+    using Out = typename Host::Out;
+
+    void WriteType(Out& line, uint32_t type) const {
+        if (type == 0 || type >= tables_.typeCount) {
+            line.Text("none");
+            return;
+        }
+        uint32_t chain[4];
+        uint32_t depth = 0;
+        for (uint32_t owner = type; owner != 0 && owner < tables_.typeCount && depth < 4; owner = tables_.TypeOwner(owner)) chain[depth++] = owner;
+        if (const char* space = tables_.TypeSpace(chain[depth - 1]); *space != 0) line.Text(space).Text(".");
+        while (depth-- > 0) line.Text(tables_.TypeName(chain[depth])).Text(depth == 0 ? "" : ".");
+    }
+
     Reader(const Image& image, const char* const* words, const char* const* types) : image_(image), words_(words), typeNames_(types) {}
 
     bool Prepare() {
+        if (hasCode_) return true;
         if (!Open()) {
             Out line;
             line.Text("no database with a known layout").Write();
@@ -241,11 +256,20 @@ public:
         return hasCode_;
     }
 
+    const Tables& Database() const { return tables_; }
+
+    uint32_t TypeNamed(const char* name) const {
+        for (uint32_t type = 1; type < tables_.typeCount; ++type)
+            if (Named(type, name)) return type;
+        return 0;
+    }
+
     uint64_t CodeNamed(const char* typeName, const char* methodName) const {
-        uint32_t type = 1;
-        while (type < tables_.typeCount && !Named(type, typeName)) ++type;
-        for (uint32_t method = 1; type < tables_.typeCount && method < tables_.methodCount; ++method)
-            if (tables_.MethodType(method) == type && Same(tables_.MethodName(method), methodName)) return CodeOf(method);
+        constexpr int Ancestors = 8;
+        uint32_t type = TypeNamed(typeName);
+        for (int step = 0; step < Ancestors && type != 0 && type < tables_.typeCount; ++step, type = tables_.TypeParent(type))
+            for (uint32_t method = 1; method < tables_.methodCount; ++method)
+                if (tables_.MethodType(method) == type && Same(tables_.MethodName(method), methodName)) return CodeOf(method);
         return 0;
     }
 
@@ -278,8 +302,43 @@ public:
         shown_.size = 0;
     }
 
+    bool IsFunction(uint64_t offset) const {
+        if (!image_.Holds(offset, 16)) return false;
+        const int known = asksHost_ ? Host::Function(Address(offset)) : -1;
+        return known < 0 ? LooksLikeStart(offset) : known != 0;
+    }
+
+    uint64_t CodeOf(uint32_t method) const {
+        const int32_t code = tables_.MethodCode(method);
+        if (!hasCode_ || code == 0) return 0;
+        const auto offset = static_cast<uint64_t>(codeBase_ + code);
+        return image_.Holds(offset, 16) ? offset : 0;
+    }
+
+    uint32_t MethodAt(uint64_t code) const {
+        uint32_t low = 0;
+        uint32_t high = codes_.size;
+        while (low < high) {
+            const uint32_t middle = low + (high - low) / 2;
+            if (codes_.items[middle] >> 32 < code) low = middle + 1;
+            else high = middle;
+        }
+        return low < codes_.size && codes_.items[low] >> 32 == code ? static_cast<uint32_t>(codes_.items[low]) : 0xffffffff;
+    }
+
+    uint32_t WriteCode(uint64_t start, uint32_t largest) const {
+        if (!image_.Holds(start, largest + 16)) return 0;
+        const uint32_t size = SizeOf(start, largest);
+        Out line;
+        for (uint32_t row = 0; row < size; row += CodeRow) {
+            line.Text("code").Hex(start + row);
+            if (row == 0) WriteMethodName(line, start);
+            line.Text(" ").Bytes(image_.At(start + row), size - row < CodeRow ? size - row : CodeRow).Write();
+        }
+        return size;
+    }
+
 private:
-    using Out = typename Host::Out;
     template <class T>
     using List = typename Array<Host>::template Of<T>;
 
@@ -330,12 +389,6 @@ private:
         return at[-1] == 0xcc || at[-1] == 0xc3 || at[-1] == 0x90;
     }
 
-    bool IsFunction(uint64_t offset) const {
-        if (!image_.Holds(offset, 16)) return false;
-        const int known = asksHost_ ? Host::Function(Address(offset)) : -1;
-        return known < 0 ? LooksLikeStart(offset) : known != 0;
-    }
-
     void FindCodeBase() {
         constexpr uint32_t Samples = 96;
         constexpr uint32_t Quick = 8;
@@ -382,36 +435,6 @@ private:
             ++found;
             line.Text("offset decoder at").Hex(at).Text(" base").Hex(at + 10 + static_cast<uint64_t>(static_cast<int64_t>(Load<int32_t>(code + 6)))).Write();
         }
-    }
-
-    uint64_t CodeOf(uint32_t method) const {
-        const int32_t code = tables_.MethodCode(method);
-        if (!hasCode_ || code == 0) return 0;
-        const auto offset = static_cast<uint64_t>(codeBase_ + code);
-        return image_.Holds(offset, 16) ? offset : 0;
-    }
-
-    uint32_t MethodAt(uint64_t code) const {
-        uint32_t low = 0;
-        uint32_t high = codes_.size;
-        while (low < high) {
-            const uint32_t middle = low + (high - low) / 2;
-            if (codes_.items[middle] >> 32 < code) low = middle + 1;
-            else high = middle;
-        }
-        return low < codes_.size && codes_.items[low] >> 32 == code ? static_cast<uint32_t>(codes_.items[low]) : 0xffffffff;
-    }
-
-    void WriteType(Out& line, uint32_t type) const {
-        if (type == 0 || type >= tables_.typeCount) {
-            line.Text("none");
-            return;
-        }
-        uint32_t chain[4];
-        uint32_t depth = 0;
-        for (uint32_t owner = type; owner != 0 && owner < tables_.typeCount && depth < 4; owner = tables_.TypeOwner(owner)) chain[depth++] = owner;
-        if (const char* space = tables_.TypeSpace(chain[depth - 1]); *space != 0) line.Text(space).Text(".");
-        while (depth-- > 0) line.Text(tables_.TypeName(chain[depth])).Text(depth == 0 ? "" : ".");
     }
 
     bool Named(uint32_t type, const char* name) const {
@@ -591,18 +614,7 @@ private:
         constexpr int MostCalls = 8;
         if (start == 0 || !image_.Holds(start, Largest + 16) || written.Has(static_cast<uint32_t>(start)) || written.size >= MostFunctions) return;
         written.Add(static_cast<uint32_t>(start));
-        const uint32_t size = SizeOf(start, Largest);
-        Out line;
-        for (uint32_t row = 0; row < size; row += CodeRow) {
-            line.Text("code").Hex(start + row);
-            if (row == 0)
-                if (const uint32_t method = MethodAt(start); method != 0xffffffff) {
-                    line.Text(" ");
-                    WriteType(line, tables_.MethodType(method));
-                    line.Text("::").Text(tables_.MethodName(method));
-                }
-            line.Text(" ").Bytes(image_.At(start + row), size - row < CodeRow ? size - row : CodeRow).Write();
-        }
+        const uint32_t size = WriteCode(start, Largest);
         if (depth > 0) NoteGlobals(start, size);
         if (depth == 0) return;
         int followed = 0;

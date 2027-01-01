@@ -1,6 +1,6 @@
 #include "TypeDatabase.hpp"
+#include "CodeSearch.hpp"
 #include "Trials.hpp"
-#include "TypeDatabaseNames.hpp"
 
 extern "C" {
 void* dlsym(void* handle, const char* name);
@@ -113,7 +113,7 @@ void* Look(void*) {
     constexpr unsigned Poll = 50000;
     constexpr long Settle = 30;
     Host::Out line;
-    line.Text("version 4, waiting for the game").Write();
+    line.Text("version 5, waiting for the game").Write();
     while (Value("rx_module_base") == nullptr || *Value("rx_module_base") == 0) usleep(Poll);
     const long loaded = time(nullptr);
     const auto waitUntil = [loaded](long seconds) {
@@ -138,32 +138,43 @@ void* Look(void*) {
     auto* const memory = Host::Allocate(sizeof(type_database::Reader<Host>));
     if (memory == nullptr) return nullptr;
     line.Text("reading").Write();
-    auto* const reader = new (memory) type_database::Reader<Host>(image, type_database::Words, type_database::Types);
     constexpr long First = 300;
     constexpr long Trial = 40;
     constexpr long Pause = 10;
-    constexpr long Last = 50;
+    constexpr float Smaller = 2.0f / 3.0f;
+    constexpr float Smallest = 0.5f;
+    static constexpr const char* NoWords[] = {nullptr};
+    static constexpr const char* Components[] = {type_database::Trials<Host>::Output, type_database::Trials<Host>::RayTrace, "via.Component", "via.Camera", nullptr};
+    static constexpr const char* Wanted[] = {type_database::Trials<Host>::Output, type_database::Trials<Host>::RayTrace, nullptr};
+    auto* const reader = new (memory) type_database::Reader<Host>(image, NoWords, Components);
     if (!reader->Prepare()) return nullptr;
     type_database::Trials<Host> trials(image, *reader);
     trials.Show();
+    reader->Run();
+    {
+        type_database::CodeSearch<Host> search(image, *reader);
+        search.Around("via.render.UpscalingInterface");
+        if (const uint64_t upscaler = trials.Upscaler(); upscaler != 0) search.Uses(upscaler);
+        if (const uint32_t rate = trials.RateField(); rate != 0) search.Numbers(rate);
+        search.Callers();
+        search.Write();
+    }
     long next = First;
     const auto until = [&next, loaded] { return time(nullptr) - loaded >= next; };
     waitUntil(next);
     trials.Show();
+    type_database::Objects<Host> objects(*reader, Wanted);
+    trials.Meet(objects);
     next += Trial;
-    trials.Scale(until);
+    trials.Smaller(objects, Smaller, until);
     next += Pause;
     waitUntil(next);
     next += Trial;
-    trials.Quality(until);
+    trials.NoRayTracing(objects, until);
     next += Pause;
     waitUntil(next);
     next += Trial;
-    trials.RayTracing(until);
-    next += Pause;
-    waitUntil(next);
-    next += Last;
-    trials.Together(until);
+    trials.Together(objects, Smallest, until);
     trials.Show();
     line.Text("finished").Write();
     return nullptr;

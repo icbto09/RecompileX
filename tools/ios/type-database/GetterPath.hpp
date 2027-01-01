@@ -113,10 +113,10 @@ inline Path DecodeGetter(const Image& image, uint64_t code) {
 }
 
 template <class Host>
-uint64_t Resolve(const Image& image, const Path& path) {
-    if (!path.known || path.ofObject) return 0;
-    uint64_t address = reinterpret_cast<uint64_t>(image.base) + path.start;
-    for (uint32_t index = 0; index < path.count; ++index) {
+uint64_t Resolve(const Image& image, const Path& path, uint64_t object = 0) {
+    if (!path.known || path.ofObject != (object != 0) || (path.ofObject && path.count == 0)) return 0;
+    uint64_t address = path.ofObject ? object + path.fields[0] : reinterpret_cast<uint64_t>(image.base) + path.start;
+    for (uint32_t index = path.ofObject ? 1 : 0; index < path.count; ++index) {
         uint64_t pointer = 0;
         if (!Host::Read(address, &pointer, sizeof(pointer)) || pointer < 0x10000) return 0;
         address = pointer + path.fields[index];

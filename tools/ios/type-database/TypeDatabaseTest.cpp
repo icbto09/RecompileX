@@ -1,4 +1,5 @@
 #include "TypeDatabase.hpp"
+#include "CodeSearch.hpp"
 #include "Trials.hpp"
 #include "TypeDatabaseNames.hpp"
 
@@ -74,6 +75,11 @@ constexpr uint32_t ConfigType = 1234;
 constexpr uint32_t RendererType = 77;
 constexpr uint32_t GameType = 2222;
 constexpr uint32_t UpscalerType = 2500;
+constexpr uint32_t OutputType = 2600;
+constexpr uint32_t RayTraceType = 2700;
+constexpr uint32_t ManagerType = 2800;
+constexpr uint32_t ViewType = 2900;
+constexpr uint32_t ComponentType = 2950;
 constexpr uint32_t ConfigBytes = 0x100;
 
 struct Builder {
@@ -162,19 +168,22 @@ void Run(Form form) {
     const auto instance = Function(builder, {0x55, 0x48, 0x89, 0xe5, 0x48, 0x8b, 0x05, 0, 0, 0, 0, 0x48, 0x89, 0x06, 0x5d, 0xc3});
     std::map<uint32_t, std::string> names{{rate, "get_ImageQualityRate"}, {setRate, "set_ImageQualityRate"}, {config, "get_RenderConfig"}, {apply, "applyGraphics"}};
     std::vector<std::pair<uint64_t, uint32_t>> globals;
-    const auto getter = [&](uint32_t type, uint32_t place, const char* name, std::vector<uint8_t> code, uint32_t ofUpscaler) {
+    const auto getter = [&](uint32_t type, uint32_t place, const char* name, std::vector<uint8_t> code, uint32_t whichGlobal) {
         const uint32_t method = type * MethodsPerType + place;
         names[method] = name;
+        const bool readsGlobal = code[0] == 0x48 && code[1] == 0x8b;
         functions[method] = Function(builder, std::move(code));
-        if (type != ConfigType) globals.push_back({functions[method] + 3, ofUpscaler});
+        if (readsGlobal) globals.push_back({functions[method] + 3, whichGlobal});
     };
     getter(RendererType, 3, "get_ImageQualityRate", {0x48, 0x8b, 0x05, 0, 0, 0, 0, 0xc5, 0xfa, 0x10, 0x80, 0xa0, 0x02, 0, 0, 0xc3}, 0);
     getter(RendererType, 2, "get_RenderConfig", {0x48, 0x8b, 0x05, 0, 0, 0, 0, 0x48, 0x8b, 0x80, 0x20, 0x01, 0, 0, 0xc3}, 0);
     getter(UpscalerType, 1, "get_UpscalingQuality", {0x48, 0x8b, 0x3d, 0, 0, 0, 0, 0xeb, 0x01, 0xcc, 0x48, 0x8b, 0x47, 0x08, 0x48, 0x8b, 0x00, 0x8b, 0x40, 0x10, 0xc3}, 1);
     getter(UpscalerType, 2, "get_UpscalingQualityCount", {0x48, 0x8b, 0x3d, 0, 0, 0, 0, 0x48, 0x8b, 0x47, 0x08, 0x48, 0x8b, 0x00, 0x8b, 0x40, 0x20, 0xc3}, 1);
     getter(UpscalerType, 3, "get_EnableUpscaling", {0x48, 0x8b, 0x3d, 0, 0, 0, 0, 0x48, 0x8b, 0x47, 0x08, 0x8a, 0x40, 0x0c, 0xc3}, 1);
-    getter(ConfigType, 5, "get_RayTracingGIEnable", {0x8a, 0x86, 0xf4, 0, 0, 0, 0xc3}, 0);
-    getter(ConfigType, 6, "get_RayTracingShadowEnable", {0x55, 0x48, 0x89, 0xe5, 0x48, 0x89, 0xf7, 0x0f, 0xb6, 0x87, 0xf6, 0, 0, 0, 0x5d, 0xc3}, 0);
+    getter(OutputType, 1, "get_ImageQuality", {0xc5, 0xfa, 0x10, 0x46, 0x68, 0xc3}, 0);
+    getter(ComponentType, 1, "get_Enabled", {0x55, 0x48, 0x89, 0xe5, 0x48, 0x89, 0xf7, 0x0f, 0xb6, 0x87, 0x31, 0, 0, 0, 0x5d, 0xc3}, 0);
+    getter(ManagerType, 1, "get_MainView", {0x48, 0x8b, 0x05, 0, 0, 0, 0, 0x48, 0x8b, 0x80, 0x88, 0, 0, 0, 0xc3}, 2);
+    getter(ManagerType, 2, "get_MainScene", {0x48, 0x8b, 0x05, 0, 0, 0, 0, 0x48, 0x8b, 0x80, 0x90, 0, 0, 0, 0xc3}, 2);
     for (const auto function : functions) Host::functions.insert(function);
     Host::functions.insert(inner);
     Host::functions.insert(instance);
@@ -187,13 +196,13 @@ void Run(Form form) {
     for (const uint32_t word : {1u, 1u, 2u, 0u, 0u, 1u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u}) data.Put(static_cast<uint32_t>(data.bytes.size() / 4), 0, word);
     for (uint32_t type = 0; type < TypeCount; ++type) {
         const uint32_t detail = (type * 7) % TypeCount;
-        const char* const known = type == ConfigType ? "RenderConfig" : type == RendererType ? "Renderer" : type == UpscalerType ? "UpscalingInterface" : nullptr;
+        const char* const known = type == ConfigType ? "RenderConfig" : type == RendererType ? "Renderer" : type == UpscalerType ? "UpscalingInterface" : type == OutputType ? "RenderOutput" : type == RayTraceType ? "ExperimentalRayTrace" : type == ManagerType ? "SceneManager" : nullptr;
         const uint64_t name = strings.Add(known != nullptr ? known : "Type" + std::to_string(type));
-        const uint64_t space = strings.Add(known != nullptr ? "via.render" : type % 3 == 1 ? "app.test" : "System.Test");
+        const uint64_t space = strings.Add(type == ManagerType ? "via" : known != nullptr ? "via.render" : type % 3 == 1 ? "app.test" : "System.Test");
         typeDetails.Put(detail, 0, name | space << 28 | uint64_t{5} << 56);
-        types.Put(type, 0, type | uint64_t{type / 10} << 19 | (type == GameType ? uint64_t{GameType - 1} << 38 : 0) | uint64_t{9} << 57);
+        types.Put(type, 0, type | uint64_t{type == RayTraceType ? ComponentType : type / 10} << 19 | (type == GameType ? uint64_t{GameType - 1} << 38 : 0) | uint64_t{9} << 57);
         types.Put(type, 8, uint64_t{0x3fffffffff} | uint64_t{detail} << 38 | uint64_t{3} << 56);
-        types.Put(type, 0x14, type == ConfigType ? ConfigBytes : 0x40u);
+        types.Put(type, 0x14, type == ConfigType ? ConfigBytes : type == OutputType ? 0x80u : 0x40u);
     }
     for (uint32_t index = 1; index < MethodCount; ++index) {
         const uint32_t detail = (index * 11) % MethodCount;
@@ -223,8 +232,8 @@ void Run(Form form) {
     auto* const bytes = builder.bytes.data();
     const auto distance = static_cast<int32_t>(static_cast<int64_t>(global) - static_cast<int64_t>(instance + 11));
     std::memcpy(bytes + instance + 7, &distance, 4);
-    for (const auto& [at, ofUpscaler] : globals) {
-        const auto toGlobal = static_cast<int32_t>(static_cast<int64_t>(global + ofUpscaler * 8) - static_cast<int64_t>(at + 4));
+    for (const auto& [at, whichGlobal] : globals) {
+        const auto toGlobal = static_cast<int32_t>(static_cast<int64_t>(global + whichGlobal * 8) - static_cast<int64_t>(at + 4));
         std::memcpy(bytes + at, &toGlobal, 4);
     }
     const std::pair<uint32_t, uint32_t> counts[] = {{0, 0x00424454}, {4, 83}, {8, TypeCount}, {0x14, MethodCount}, {0x18, 4}, {0x1c, TypeCount}, {0x20, 3}, {0x24, MethodCount}, {0x34, 3},
@@ -302,28 +311,58 @@ void Run(Form form) {
     Check(Line("object", form == Form::Plain ? " holds at 0x120 via.render.RenderConfig" : " holds at 0x120 perhaps via.render.RenderConfig") != nullptr, "the configuration was not found");
     Check(Line("memory", " at 0x40 00000000000000000000803f") != nullptr, "the configuration is not shown");
     lines.clear();
+    std::vector<uint64_t> marks(64, 0), manager(64, 0), view(64, 0), holder(8, 0), output(16, 0), otherOutput(16, 0), rayTrace(8, 0);
+    const auto mark = [&](std::vector<uint64_t>& thing, uint32_t type, size_t place) {
+        thing[0] = reinterpret_cast<uint64_t>(&marks[place]);
+        put(typesAt + type * 80 + 0x40, thing[0]);
+    };
+    mark(view, ViewType, 0);
+    mark(holder, GameType, 8);
+    mark(output, OutputType, 16);
+    otherOutput[0] = output[0];
+    mark(rayTrace, RayTraceType, 24);
+    const auto addressOf = [](const std::vector<uint64_t>& thing) { return reinterpret_cast<uint64_t>(thing.data()); };
+    put(global + 16, addressOf(manager));
+    manager[0x88 / 8] = addressOf(view);
+    view[5] = addressOf(holder);
+    holder[2] = addressOf(output);
+    holder[3] = addressOf(rayTrace);
+    output[2] = addressOf(holder);
+    rayTrace[4] = addressOf(otherOutput);
+    rayTrace[6] = 0xff01ff;
+    output[13] = 0xaaaaaaaa3f800000u;
+    otherOutput[13] = 0x3e000000u;
+    static constexpr const char* Wanted[] = {type_database::Trials<Host>::Output, type_database::Trials<Host>::RayTrace, nullptr};
     type_database::Trials<Host> trials(image, reader);
     trials.Show();
-    Check(Line("render scale 0x3f800000 upscaler enabled 0x1 algorithm unknown quality 0x3 of 0x5 ray tracing 0x1 unknown 0x1 unknown", "") != nullptr, "the settings are not shown");
-    const auto now = [&] {
-        uint32_t value = 0;
-        std::memcpy(&value, reinterpret_cast<const uint8_t*>(renderer.data()) + 0x2a0, sizeof(value));
-        return value;
-    };
+    Check(Line("render scale 0x3f800000 upscaler enabled 0x1 algorithm unknown quality 0x3", "") != nullptr, "the settings are not shown");
+    type_database::Objects<Host> objects(reader, Wanted);
+    trials.Meet(objects);
+    Check(objects.Count() == 3 && Line("met via.render.RenderOutput", " value 0x3f800000") != nullptr && Line("met via.render.ExperimentalRayTrace", " value 0x1") != nullptr, "the camera's components were not met");
     int looks = 0;
     Host::waits = -100;
     const auto until = [&](auto check) { return [&looks, check] { check(); return ++looks % 4 == 0; }; };
     bool seen = false;
-    Check(trials.Scale(until([&] { seen = seen || now() == 0x3f2aaaab; })) && seen && now() == 0x3f800000, "the render scale was not tried and put back");
+    Check(trials.Smaller(objects, 0.5f, until([&] { seen = seen || output[13] == 0xaaaaaaaa3f000000u; })) && seen && output[13] == 0xaaaaaaaa3f800000u && otherOutput[13] == 0x3e000000u, "the render output was not made smaller and put back");
     seen = false;
-    Check(trials.Quality(until([&] { seen = seen || choice[2] == 4; choice[2] = 1; })) && seen && choice[2] == 3, "the upscaler quality was not tried and put back");
-    Check(Line("trial ends: a lower upscaler quality, stored 3 times", "") != nullptr, "corrections are not counted");
+    Check(trials.NoRayTracing(objects, until([&] { seen = seen || rayTrace[6] == 0xff00ff; rayTrace[6] = 0xff01ff; })) && seen && rayTrace[6] == 0xff01ff, "ray tracing was not turned off and on");
+    Check(Line("trial ends: no ray tracing, stored 3 times", "") != nullptr, "corrections are not counted");
+    rayTrace[0] = 0;
     seen = false;
-    Check(trials.RayTracing(until([&] { seen = seen || object[0xf0 / 8] == uint64_t{0x01000100} << 32; })) && seen && object[0xf0 / 8] == uint64_t{0x01010101} << 32, "ray tracing was not turned off and on");
-    choice[2] = 4;
-    Check(!trials.Quality(until([] {})) && choice[2] == 4, "a missing upscaler quality was chosen");
-    seen = false;
-    Check(trials.Together(until([&] { seen = seen || (now() == 0x3f2aaaab && object[0xf0 / 8] == uint64_t{0x01000100} << 32); })) && seen && now() == 0x3f800000, "the settings were not tried together");
+    Check(!trials.NoRayTracing(objects, until([] {})), "an object that is gone was changed");
+    Check(trials.Together(objects, 0.5f, until([&] { seen = seen || output[13] == 0xaaaaaaaa3f000000u; })) && seen && rayTrace[6] == 0xff01ff, "the settings were not tried together");
+    lines.clear();
+    type_database::CodeSearch<Host> search(image, reader);
+    Check(trials.Upscaler() == global + 8 && trials.RateField() == 0x2a0, "the places for the code search are wrong");
+    search.Around("via.render.RenderConfig");
+    search.Uses(trials.Upscaler());
+    search.Numbers(trials.RateField());
+    search.Callers();
+    search.Write();
+    Check(Line(hex("code", inner), "c5fa104748") != nullptr, "a function that the configuration calls is missing");
+    Check(Line(hex("code", functions[rate]), "RenderConfig::get_ImageQualityRate") != nullptr, "a caller is missing");
+    Check(Line(hex("code", functions[UpscalerType * MethodsPerType + 2]), "UpscalingInterface::get_UpscalingQualityCount") != nullptr, "a use of the upscaler is missing");
+    Check(Line(hex("code", functions[RendererType * MethodsPerType + 3]), "Renderer::get_ImageQualityRate") != nullptr, "a reader of the render scale is missing");
     Host::waits = 0;
 }
 
