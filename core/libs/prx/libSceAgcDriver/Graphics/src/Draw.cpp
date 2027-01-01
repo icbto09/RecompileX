@@ -2911,6 +2911,7 @@ std::shared_ptr<StorageTexture> refreshResidentTarget(const Context& context, co
     const auto walkedBefore = profile ? GuestMemory::ThreadCollectedBytes() : 0;
     const auto use = profile ? describeTargetUse(state, color) : std::string();
     const StorageTexture::UseScope named(use.empty() ? nullptr : use.c_str());
+    const StorageTexture::WriteScope writes(true);
     std::shared_ptr<StorageTexture> resident;
     try {
         resident = lookup();

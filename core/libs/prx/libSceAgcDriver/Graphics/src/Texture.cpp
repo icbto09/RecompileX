@@ -3276,6 +3276,9 @@ bool StorageTexture::refresh(std::uint32_t firstLayer, std::uint32_t lastLayer) 
     const auto handOverKeys = alias == nullptr && !scoped ? clearHandOver() : std::nullopt;
     if (const auto* claim = ClaimedOverwrite(); claim != nullptr && !handOverKeys.has_value() && claim->baseAddress == descriptor.baseAddress && claim->width == descriptor.width && claim->height == descriptor.height && !DepthSurfaceOverlaps(context.device, scopeBegin, scopeBytes)) {
         static_cast<void>(DiscardPendingCovered(claim->bytes, this));
+    } else if (claim == nullptr && AssumeStaleAliases() && WrittenNext() && alias == nullptr && !scoped && !handOverKeys.has_value() && !DepthSurfaceOverlaps(context.device, scopeBegin, scopeBytes)) {
+        const std::array<std::pair<std::uint64_t, std::uint64_t>, 1> own{{{scopeBegin, scopeBegin + scopeBytes}}};
+        static_cast<void>(DiscardPendingCovered(own, this, true));
     }
     static const bool refreshOrdered = std::getenv("APS5_NO_REFRESH_GPU_ORDERED") == nullptr;
     const bool ownPending = layerPending.Any();
@@ -7994,7 +7997,21 @@ std::uint64_t StorageTexture::ReplacedImages() {
     return replacedImages.load(std::memory_order_relaxed);
 }
 
-std::size_t StorageTexture::DiscardPendingCovered(std::span<const std::pair<std::uint64_t, std::uint64_t>> ranges, const StorageTexture* self) {
+bool StorageTexture::AssumeStaleAliases() {
+    static const bool assumed = std::getenv("APS5_ASSUME_STALE_ALIASES") != nullptr;
+    return assumed;
+}
+
+bool& StorageTexture::WrittenNext() {
+    thread_local bool written = false;
+    return written;
+}
+
+std::size_t StorageTexture::DiscardPendingCovered(std::span<const std::pair<std::uint64_t, std::uint64_t>> ranges, const StorageTexture* self, bool otherSizesOnly) {
+    const auto kept = [&](const StorageTexture& texture) {
+        if (!otherSizesOnly || self == nullptr || texture.descriptor.width != self->descriptor.width) return false;
+        return texture.descriptor.height == self->descriptor.height || texture.descriptor.baseAddress == self->descriptor.baseAddress;
+    };
     const auto inside = [&](std::uint64_t begin, std::uint64_t end) {
         return std::any_of(ranges.begin(), ranges.end(), [&](const auto& range) { return range.first <= begin && end <= range.second; });
     };
@@ -8017,7 +8034,7 @@ std::size_t StorageTexture::DiscardPendingCovered(std::span<const std::pair<std:
     const auto* exempt = Refreshing::Get();
     for (auto it = pending.textures.begin(); it != pending.textures.end();) {
         auto* texture = *it;
-        if (texture == self || texture == exempt || !touches(*texture)) {
+        if (texture == self || texture == exempt || !touches(*texture) || kept(*texture)) {
             ++it;
             continue;
         }

@@ -369,6 +369,13 @@ void LeftToGpu() {
     constexpr std::uint32_t many = 12u;
     for (std::uint32_t picture = 0; picture < 2u; ++picture) static_cast<void>(DrawPicture("many draws per picture whose record the CPU wrote", false, 1u, many));
     const auto drawn = DrawPicture("many draws per picture whose record the GPU is still writing", true, 1u, many);
+    const char* uses = std::getenv("APS5_INDIRECT_GPU_USES");
+    if (uses != nullptr && std::strtoul(uses, nullptr, 10) >= many) {
+        RequirePicture("many draws per picture with a raised limit", drawn, {many, 0u, 0u});
+        const auto empty = DrawPicture("many draws per picture with a raised limit whose record is empty", true, 0u, many);
+        RequirePicture("many draws per picture with a raised limit whose record is empty", empty, {many, 0u, 0u});
+        return;
+    }
     Require(drawn.gpu == 0u && drawn.cpu == many, "many draws per picture whose record the GPU is still writing: " + std::to_string(drawn.gpu) + " of " + std::to_string(many) + " were left to the GPU");
     const auto skipped = DrawPicture("many draws per picture whose GPU-written record is empty", true, 0u, many);
     Require(skipped.gpu == 0u && skipped.skipped == many, "many draws per picture whose GPU-written record is empty: " + std::to_string(skipped.skipped) + " of " + std::to_string(many) + " were skipped");

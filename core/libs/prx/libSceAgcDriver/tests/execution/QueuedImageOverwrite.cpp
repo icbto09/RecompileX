@@ -122,6 +122,11 @@ std::uint64_t Run(std::uint8_t* block, std::uint32_t rows, Call call, const std:
         AgcDriverWaitIdle_nid_postfix();
         replaced = StorageTexture::ReplacedImages() - before;
         AgcDriver::GuestMemory::FlushGpuWrites(reinterpret_cast<std::uintptr_t>(block), ArgumentsOffset);
+        if (rows != Large.height && StorageTexture::AssumeStaleAliases()) {
+            const auto texels = std::span(reinterpret_cast<const std::uint32_t*>(block), ArgumentsOffset / 4u);
+            Check(std::ranges::all_of(texels, [&](std::uint32_t texel) { return texel == large || texel == 0u; }), what + ": memory holds texels of the small image in round " + std::to_string(round));
+            Check(std::ranges::count(texels, large) == static_cast<std::ptrdiff_t>(texels.size() / 2u), what + ": memory does not hold the stored half in round " + std::to_string(round));
+        }
         if (rows != Large.height) continue;
         const auto texels = std::span(reinterpret_cast<const std::uint32_t*>(block), ArgumentsOffset / 4u);
         Check(std::ranges::all_of(texels, [&](std::uint32_t texel) { return texel == large; }), what + ": memory does not hold the large image in round " + std::to_string(round));
@@ -142,6 +147,9 @@ int main(int argc, char** argv) {
         const bool off = mode == "off";
         if (off) setenv("APS5_NO_QUEUED_OVERWRITE", "1", 1);
         else unsetenv("APS5_NO_QUEUED_OVERWRITE");
+        const bool aliases = mode == "aliases";
+        if (aliases) setenv("APS5_ASSUME_STALE_ALIASES", "1", 1);
+        else unsetenv("APS5_ASSUME_STALE_ALIASES");
         if (assumed) setenv("APS5_ASSUME_INDIRECT_OVERWRITE", "1", 1);
         else unsetenv("APS5_ASSUME_INDIRECT_OVERWRITE");
         {
@@ -159,9 +167,9 @@ int main(int argc, char** argv) {
         const auto whole = Run(block, Large.height, Call::Direct, "a whole store");
         Check((whole >= 2u) == !off, "the queued stores over whole images dropped " + std::to_string(whole) + " replaced images");
         const auto part = Run(block, Large.height / 2u, Call::Direct, "a store of half the rows");
-        Check(off || part < whole, "a store of half the rows dropped as many images (" + std::to_string(part) + ") as a whole one");
+        Check(off || (aliases ? part >= whole : part < whole), "a store of half the rows dropped as many images (" + std::to_string(part) + ") as a whole one");
         const auto indirect = Run(block, Large.height, Call::Indirect, "an indirect store");
-        Check((indirect >= 2u) == assumed, "an indirect store dropped " + std::to_string(indirect) + " replaced images");
+        Check((indirect >= 2u) == (assumed || aliases), "an indirect store dropped " + std::to_string(indirect) + " replaced images");
         LibcRunShutdown_nid_postfix();
         std::puts("queued image overwrite tests passed");
         return 0;

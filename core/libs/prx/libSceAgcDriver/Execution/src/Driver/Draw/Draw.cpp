@@ -482,7 +482,11 @@ struct CpuIndirectProgram {
     }
 
     bool RarelyUsed(bool mesh) const {
-        const std::uint32_t most = mesh ? 4 : 8;
+        static const std::uint32_t given = [] {
+            const char* text = std::getenv("APS5_INDIRECT_GPU_USES");
+            return text != nullptr ? static_cast<std::uint32_t>(std::strtoul(text, nullptr, 10)) : 0u;
+        }();
+        const std::uint32_t most = given != 0 ? given : mesh ? 4 : 8;
         return usesBefore <= most && uses <= most;
     }
 };

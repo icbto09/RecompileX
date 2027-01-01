@@ -1759,6 +1759,24 @@ If the log ends without any report, something outside the app closed it. iOS usu
 
 `tools/ios/stop-report/build.sh <folder>` builds `RecompileX-StopReport.dylib` on Linux with clang and lld 18, without an iOS SDK, like the game libraries of `convert_game.py`. `STOP_REPORT_THOROUGH=1` makes the thorough build, for a stop that leaves no report; it delays the start by several seconds and writes megabytes. `tools/ios/stop-report/test.sh` checks the report on the host. To use it, import the library in LiveContainer's Tweaks tab, tap the signing button and start the game. Keep StopReport enabled for the PRAGMATA measurements; use the same StopReport settings in compared runs because its monitoring adds overhead. It loads into every app, so avoid using it for unrelated apps.
 
+### Reading the types of a game
+
+`tools/ios/type-database` is a second LiveContainer tweak. Some engines keep a database of their types, methods and fields in the game's image, marked `TDB`. The tweak waits until the game runs, finds the database, works out the layout of its tables and writes the types that deal with resolution and scaling to `player.log`, with the first code bytes of their methods. Every line starts with `type-database:`. By default it only reads.
+
+`build.sh <folder>` builds `RecompileX-TypeDatabase.dylib` on Linux like the tweak above, and `test.sh` checks the reader on the host. Import it in LiveContainer's *Tweaks*, switch it on and sign it. Switch it off after the run, because the log holds names and code bytes of the game. Do not publish such a log.
+
+A game's *Options* line `RX_LOOK = <commands>` makes it do something else. Commands are separated by `;`, addresses are offsets in the game's image, and a list of offsets follows pointers:
+
+| Command | Effect |
+| --- | --- |
+| `after <seconds>` | waits before the next command |
+| `words <word> ...` | writes the methods and fields whose names hold one of the words |
+| `types <name> ...` | writes the types with these names |
+| `uses <address>` | writes the code that refers to the address |
+| `show <address> <offset> ... : <bytes>` | writes memory |
+| `set <address> <offset> ... = <value>` | writes a value once |
+| `keep <address> <offset> ... = <value>` | writes a value again and again |
+
 ### Converting a game on a PC
 
 Until the player can convert games itself, `tools/ios/convert_game.py` makes a game's library on a Linux PC (or Windows with WSL). It never uses GitHub, so the game stays on the PC. It needs `clang-18`, `lld-18`, `llvm-18`, `g++`, `cmake`, `ninja-build`, `python3` and `zip`, a clone of this repository with the `3rdparty/zydis` submodule, and the unzipped `ios-libs` artifact:

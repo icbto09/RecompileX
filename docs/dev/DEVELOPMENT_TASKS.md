@@ -1,5 +1,12 @@
 # Development tasks
 
+## After the two switches for the title (2027-01-01)
+
+- Read the `type-database:` lines of the next log. Find the setter or field that holds the render scale and the object it belongs to, try it with `RX_LOOK`, then add a line for the game's *Options* that sets it. The user agreed to this for PRAGMATA only, off by default.
+- Try `APS5_ASSUME_STALE_ALIASES=1` and `APS5_INDIRECT_GPU_USES=32` one at a time. Compare `storage-upload` and `storage-writeback` in `[gputime]` and the wait of the mesh program in `[indirect-reads]` with `820e8cd6`, and look at the picture for wrong parts.
+- If the picture stays right without the copies, find out which of the programs in `[storage-pairs]` replace their whole image, and prove it in the recompiler. That throws away the shader cache, so it needs the user's agreement.
+- The GPU needs at least 60 ms per picture and the processor side about 100 ms in the first minutes. A smaller render size helps the first only.
+
 ## After the overwrite proof reached the commit thread (2026-12-31)
 
 - In the next title log compare `storage-upload` and `storage-writeback` in `[gputime]` (235 and 232 MiB per picture before) and the render passes begun because of a write-back (1,247 of 4,343 in ten seconds).

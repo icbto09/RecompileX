@@ -1721,6 +1721,7 @@ void reportHostResidency() {
 
 std::shared_ptr<Texture> cachedTexture(const Context& context, std::span<const std::uint32_t> words, const GuestTextureResource& requested, VkComponentMapping components, std::uint64_t guestBytes, bool depthCompare, VkImageViewType multisampleViewType, bool layerRows) {
     const StorageTexture::UseScope named("read as a texture");
+    const StorageTexture::WriteScope reads(false);
 #ifdef _WIN32
     reportHostResidency();
 #endif
@@ -5588,6 +5589,7 @@ ShaderResources::OwnRefreshFallback ShaderResources::refreshOwnObjects(std::span
         const auto use = i < storageMips.size() ? DescribeStorageUse(shaders, binding, element, DecodeTextureResource(words), storageMips[i], firstLayer, written) : std::string();
         const StorageTexture::UseScope named(UseName(use));
         const StorageTexture::OverwriteScope overwrite(claim ? &*claim : nullptr);
+        const StorageTexture::WriteScope writes(written);
         image->Refresh();
         return OwnRefreshFallback::Count;
     };
@@ -6250,6 +6252,7 @@ bool ShaderResources::revalidateFull(std::span<const CompiledShader> shaders, Pr
                             const auto use = DescribeStorageUse(shaders, binding, element, decoded, storageMips[storageIndex], firstLayer, storageWritten[storageIndex]);
                             const StorageTexture::UseScope named(UseName(use));
                             const StorageTexture::OverwriteScope overwrite(claim ? &*claim : nullptr);
+                            const StorageTexture::WriteScope writes(storageWritten[storageIndex]);
                             expected = cachedStorageTexture(context, words, decoded, storageMips[storageIndex], 0, storageWritten[storageIndex]);
                         }
                         if (expected != storageTextures[storageIndex]) return miss("storage image", storageIndex, true);
@@ -8026,6 +8029,7 @@ void ShaderResources::resolveImageBinding(const ShaderRecompiler::DescriptorBind
             const auto use = DescribeStorageUse(std::span<const CompiledShader>(&deferredCompute, deferredCompute.program != nullptr ? 1u : 0u), binding, element, resource, mip, firstLayer, written);
             const StorageTexture::UseScope named(UseName(use));
             const StorageTexture::OverwriteScope overwrite(claim ? &*claim : nullptr);
+            const StorageTexture::WriteScope writes(written);
             storageTextures.push_back(cachedStorageTexture(context, words, resource, mip, guestBytes, written));
         }
         storageMips.push_back(mip);

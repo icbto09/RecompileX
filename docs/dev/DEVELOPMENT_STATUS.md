@@ -1,5 +1,22 @@
 # RecompileX development status
 
+## Two switches to try on the title, and a reader for its settings (2027-01-01)
+
+Player `820e8cd6` ran the title without trouble, but not faster: 47 to 58 pictures in ten seconds. In the first minutes iOS holds the fast cores at 1,439 MHz and the GPU needs 60 to 68 ms per picture. Later the cores run at up to 3.8 GHz and the GPU needs 166 to 168 ms. The phone is limited by one side or the other the whole time, so both have to get cheaper.
+
+**What the last change did.** The sets of resources that were built again because of a changed texture fell from 280 to 367 in ten seconds to 2 to 47. Image copies fell by 15 to 20 %: 186 to 201 MiB uploaded and 180 to 195 MiB written back per picture. "stored to whole with an unknown group count" does not appear in `[storage-pairs]`, so `APS5_ASSUME_INDIRECT_OVERWRITE` has nothing to do in this scene.
+
+**What remains.** Nearly all remaining image copies join images of different size that share memory, such as a 1920x1080 target over the pages of smaller ones. The driver cannot prove that a draw or a dispatch replaces the old contents and copies them each time. A mesh program that is used about 20 times per picture waits about 31 ms once per picture for its records, because only programs with at most four uses leave them to the GPU.
+
+Both are decisions about cost or about what the title does, not errors, so they became switches that can be tried through the game's *Options* without another build. Nothing changes when they are not set.
+
+- `APS5_ASSUME_STALE_ALIASES` drops the pending results of images of another size when an image is about to be written. Wrong or missing parts of the picture are the sign that the title reads them.
+- `APS5_INDIRECT_GPU_USES` raises the number of uses. The GPU then also runs the draws that would be skipped as empty.
+
+**A smaller render size.** The title renders at 1920x1080 and the GPU time is mostly per pixel. The engine keeps a database of its types in the game's memory. `tools/ios/type-database` is a LiveContainer tweak that finds it while the game runs and writes the parts that deal with the render size to `player.log`. It changes nothing unless it is told to. It is described in [IOS.md](IOS.md#reading-the-types-of-a-game). The per-game setting that follows from it is still to be written.
+
+Validation: `agc_driver_queued_image_overwrite_aliases` stores to an image on top of a smaller pending one with and without proof and requires that memory holds no texel of the smaller one. `agc_driver_indirect_draw_raised_gpu_uses` draws twelve times per picture with records that the GPU is still writing. The 121 driver programs give the same results as before in each combination of switches, and with the phone's switches also when both experiments are on, except for the known timing failure of `agc_driver_depth_expand_review_tests`. The tweak builds for iOS and its reader passes tests on two made-up databases, on damaged data and with the address and undefined behaviour checks. It has not run on a phone yet.
+
 ## Images that a queued dispatch replaces are no longer copied (2026-12-31)
 
 Player `e51ae36e` ran the title for five minutes on battery without trouble. Memory is no longer short there: about 3 GB stay available, and `[memory-trim]` frees 2 to 9 MiB in ten seconds instead of 300 to 500. The picture rate did not improve: 51 to 62 pictures in ten seconds at first, then a steady 49 to 51 from 225 seconds on.
