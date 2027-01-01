@@ -8,6 +8,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/ShaderResources.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Texture.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/UnusedMemory.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/WorkingSetRoom.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -23,6 +24,7 @@ namespace {
 constexpr std::uint64_t LowProcessMemory = 2560ull << 20u;
 constexpr std::uint64_t ShortProcessMemory = 1536ull << 20u;
 constexpr std::uint64_t CriticalProcessMemory = 768ull << 20u;
+constexpr std::uint64_t ScarceProcessMemory = WorkingSetRoom::EmergencyAvailable;
 constexpr std::uint64_t PlanRestoreMemory = 1024ull << 20u;
 constexpr std::uint64_t ShortIdlePresents = 30;
 constexpr std::uint64_t CriticalIdlePresents = 8;
@@ -30,6 +32,7 @@ constexpr std::uint64_t CopyIdleRounds = 4;
 constexpr std::uint64_t IdleImageBatches = 128;
 constexpr auto IdleInterval = std::chrono::seconds(1);
 constexpr auto BufferIdle = std::chrono::seconds(2);
+constexpr auto CriticalBufferIdle = std::chrono::seconds(1);
 constexpr auto HeapInterval = std::chrono::seconds(10);
 constexpr auto ReportInterval = std::chrono::seconds(10);
 constexpr auto EmptyInterval = std::chrono::seconds(10);
@@ -57,7 +60,7 @@ std::uint64_t idlePresents(std::uint64_t left) {
 std::uint64_t ProcessMemoryTrim::ReleaseIdle(const Context& context, std::chrono::steady_clock::time_point now) {
     if (now - idleReleased < IdleInterval) return 0;
     const auto measured = ProcessMemoryLeft();
-    if (context.bufferPool != nullptr) context.bufferPool->LimitRetained(measured && *measured < CriticalProcessMemory);
+    if (context.bufferPool != nullptr) context.bufferPool->LimitRetained(measured && *measured < ScarceProcessMemory);
     if (measured && (*measured < CriticalProcessMemory || *measured >= PlanRestoreMemory)) ShaderRecompiler::LimitResourcePlans(*measured < CriticalProcessMemory);
     if (!measured || *measured >= LowProcessMemory) return 0;
     idleReleased = now;
@@ -68,7 +71,7 @@ std::uint64_t ProcessMemoryTrim::ReleaseIdle(const Context& context, std::chrono
     const auto batches = left < ShortProcessMemory && !byPresentsOnly ? IdleImageBatches : 0u;
     const auto images = ReleaseIdleStorageImages(presents, batches) + ReleaseIdleDepthPlaneCopies(presents, batches) + ReleaseIdleSampledTextures(presents);
     std::uint64_t buffers = ReleaseIdleUploadCopies(CopyIdleRounds) + BdaResources::ReleaseIdleFaultSlots(context.device);
-    if (context.bufferPool != nullptr) buffers += left < CriticalProcessMemory ? context.bufferPool->ReleaseRetained(WorthReturning) : context.bufferPool->ReleaseIdle(BufferIdle, now);
+    if (context.bufferPool != nullptr) buffers += left < ScarceProcessMemory ? context.bufferPool->ReleaseRetained(WorthReturning) : context.bufferPool->ReleaseIdle(left < CriticalProcessMemory ? CriticalBufferIdle : BufferIdle, now);
     returnEmpty(now);
     setTexturesAside(now);
     imageBytes += images;

@@ -2,6 +2,7 @@
 #include "ThreadOwned.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Driver.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Draw/DrawPipeline.hpp"
+#include "prx/libSceAgcDriver/Execution/include/Driver/Memory/CapturedRun.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Memory/DrawWriteRanges.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Shaders/ShaderRegistry.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Synchronization/DeferredLabels.hpp"
@@ -88,14 +89,17 @@ bool InCode(const ShaderRecompiler::MemoryRegion& region, const std::shared_ptr<
     return !code->header.empty() && region.guestAddress >= code->headerAddress && region.guestAddress < code->headerAddress + code->header.size();
 }
 
-bool OverlapsRange(std::span<const ShaderRecompiler::MemoryRegion> regions, const std::vector<std::pair<std::uint64_t, std::uint64_t>>& ranges, const std::shared_ptr<const ShaderSnapshot>& code, const PreparedShaderState::UserDataLink* linking) {
-    for (const auto& region : regions) {
-        if (InCode(region, code) && (linking == nullptr || !linking->Overlaps(region.guestAddress, region.bytes.size()))) continue;
-        for (const auto& [begin, end] : ranges) {
-            if (begin < region.guestAddress + region.bytes.size() && region.guestAddress < end) return true;
-        }
-    }
-    return false;
+bool TouchesAny(std::span<const CapturedSpan> merged, const ShaderRecompiler::MemoryRegion& region) {
+    const auto next = std::ranges::partition_point(merged, [&](const CapturedSpan& span) { return span.second <= region.guestAddress; });
+    return next != merged.end() && next->first < region.guestAddress + region.bytes.size();
+}
+
+bool OverlapsRange(std::span<const ShaderRecompiler::MemoryRegion> regions, const std::vector<CapturedSpan>& ranges, const std::shared_ptr<const ShaderSnapshot>& code, const PreparedShaderState::UserDataLink* linking) {
+    auto merged = ranges;
+    MergeCapturedSpans(merged);
+    return std::ranges::any_of(regions, [&](const ShaderRecompiler::MemoryRegion& region) {
+        return TouchesAny(merged, region) && (!InCode(region, code) || (linking != nullptr && linking->Overlaps(region.guestAddress, region.bytes.size())));
+    });
 }
 
 bool WrittenByRun(std::span<const std::uint32_t> wait, const std::vector<RunLabel>& labels) {
@@ -116,12 +120,10 @@ void NoteLabel(std::vector<RunLabel>& labels, std::uint64_t address, std::span<c
 }
 
 bool OverlapsLabel(std::span<const ShaderRecompiler::MemoryRegion> regions, const std::vector<RunLabel>& labels) {
-    for (const auto& label : labels) {
-        for (const auto& region : regions) {
-            if (label.address < region.guestAddress + region.bytes.size() && region.guestAddress < label.address + label.size) return true;
-        }
-    }
-    return false;
+    std::vector<CapturedSpan> merged;
+    for (const auto& label : labels) merged.emplace_back(label.address, label.address + label.size);
+    MergeCapturedSpans(merged);
+    return !merged.empty() && std::ranges::any_of(regions, [&](const ShaderRecompiler::MemoryRegion& region) { return TouchesAny(merged, region); });
 }
 
 }

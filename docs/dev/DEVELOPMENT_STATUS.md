@@ -1,5 +1,47 @@
 # RecompileX development status
 
+## Large texture tables are handled as one piece (2026-12-31)
+
+Player `5141cba0` shows 56 to 64 title pictures in ten seconds, the most so far, and 46 to 48 from about 210 seconds on. The grouped texture proof works: `[rescache] revalidate` fell from 2.4 to 2.7 s to 1.2 to 1.5 s in ten seconds. The title still reaches only about six pictures a second. The title's shaders read tables of about 1,500 textures whose descriptors lie in separate places, and several steps handled each of those descriptors again for every draw.
+
+**What the phone's samples show.** At the title, 9 of the packet thread's 32 % running time are spent in one place, which lists every captured range of memory for a shader stage. The same list is built twice per stage and then copied, compared and released. On the second queue, 12 % of the running time compares these lists with what earlier dispatches write. On the commit thread, one release of a texture made `ResourceCache::dropReleasedTextures` look at every texture of every cached set.
+
+**The change.**
+
+- A draw keeps a table that the recompiler hands over by reference as that reference. The list of its ranges is made only for labels, for shaders that read through addresses, for a cache entry and for dumps. Before the draw is queued, the table is vouched for by its write stamp with a fresh look at the write watch, as dispatches already do. If that fails, its words are compared as before.
+- The check of a dispatch prepared ahead against earlier writes searches merged ranges instead of comparing every range with every write.
+- A set of resources keeps a short list of the storage images its textures view. Five functions walked all textures for it at every draw.
+- Each cached set has a small filter over its textures. A released texture is looked for only in the sets that may hold it.
+- The key of a texture table is a 128-bit hash from 512 words on (8,192 before), and the hash reads 64 bytes at a time.
+
+Linux test machine, 1,500 textures in separate places, 120 draws per submission, settings of the phone, time per draw:
+
+| | Before | After |
+| --- | --- | --- |
+| Packet thread | 88 to 91 µs | 35 to 37 µs |
+| Commit thread | 57 to 59 µs | 31 to 32 µs |
+| Wall time | 104 to 108 µs | 51 to 53 µs |
+
+The commit thread's gain is smaller on the phone, because part of it is a slow loop in the Linux standard library that Apple's library does not have. These numbers say nothing about the frame rate.
+
+### Working buffers were thrown away every second
+
+The title leaves 500 to 750 MiB of memory free on the whole phone. Below 768 MiB two cleanups each released up to 64 MiB of the oldest reusable buffers once a second, whether or not the title used them in every picture, and the pools kept half their size. `[working-set]` and `[memory-trim]` show about 450 and 300 to 500 MiB in ten seconds, `[bufferpool]` about 710 large and 470 small device buffers created again. Creating them takes 5 to 12 % of the commit thread's running time.
+
+Between 384 and 768 MiB only buffers that were not used for a second are released now, and the pools keep their normal size. Below 384 MiB the old behaviour stays. The pools can hold up to 64 MiB more each during the title than before. Watch `[memory-trim]`, `[working-set]` and the end of the run for memory trouble.
+
+### The phone divides its power between processor and graphics
+
+At about 210 seconds the same draws began to take 173 ms of GPU time per picture instead of 65, while the processor went from 1.5 to 1.7 GHz back to 3.3 GHz. An earlier run did the same at about 200 seconds, others never did. iOS reports no heat and no low power mode. The memory cleanup above begins at the same moment in this run, but another run was under the limit for minutes without a slower GPU, so it is not the cause. The player now logs the battery level and whether the phone charges with its ten second report.
+
+*Ask for the fast cores (test)* was on in this run. The policy was applied at 115 seconds, and at the title the two threads still spent 1 to 8 % of their time on the fast cores at 1.44 GHz. The switch is removed. `APS5_REALTIME_AFTER_SLOW_WINDOWS` remains.
+
+### Options for one game
+
+Swiping left on a game in the library now also offers *Options*, a text with one `NAME = value` per line, kept for each title and applied when it starts. Names starting with `APS5_`, `ANYPS5_`, `RX_` or `MVK_CONFIG_` are accepted, apart from the three paths the player sets itself. `player.log` lists what was applied. The two MoltenVK settings that the driver makes give way to an option with the same name. This makes an experiment possible without a new build. It changes nothing for a game without options.
+
+Validation: the new `agc_driver_shared_table_recapture_tests` changes a whole table between the capture and the check and requires that the draw is prepared again exactly once with the new textures, and that an unchanged table is vouched for without a compare. It fails when the check is switched off on purpose. `agc_shader_memory_tests` now also requires that copied ranges and referenced tables add up to every range and that one changed table is the one that is not vouched for. `agc_buffer_pool_tests` covers the new memory limits, and `rx_game_options` the option text. The 62 driver test programs give the same results as before in three configurations and with `APS5_VERIFY_PROOFS`, and so do 59 further programs with and without it. The changed driver files pass the syntax check against iOS headers. `Player.mm` was not compiled; its new parts were type-checked against small stand-ins for UIKit. Nothing was measured on the phone, and no build was started.
+
 ## Unchanged textures are proved together (2026-12-31)
 
 Player `6f3ba8ac` shows 53 to 60 title pictures in ten seconds, against 39 to 50 in the run before and 55 to 59 in the one before that. The partial texture check of the entry below works as intended. Full walks for "memory changed" fell from about 750 to at most one in ten seconds, a draw costs 512 µs instead of 791 on average, and the free memory queries are gone from the samples. The commit thread still works for 98 to 140 ms of each title picture, so the picture rate hardly moves.

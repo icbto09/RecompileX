@@ -23,10 +23,10 @@ public:
     static constexpr std::uint64_t Extra = std::uint64_t{64} << 20u;
     static constexpr std::uint64_t Close = std::uint64_t{1} << 30u;
     static constexpr std::uint64_t DeviceReserve = std::uint64_t{704} << 20u;
-    static constexpr std::uint64_t EmergencyAvailable = Reserve;
+    static constexpr std::uint64_t EmergencyAvailable = std::uint64_t{384} << 20u;
     static constexpr auto EmergencyCheckInterval = std::chrono::milliseconds(50);
     static constexpr auto EmergencyReclaimInterval = std::chrono::seconds(1);
-    static constexpr std::uint64_t EmergencyRearmAvailable = Reserve + (std::uint64_t{256} << 20u);
+    static constexpr std::uint64_t EmergencyRearmAvailable = EmergencyAvailable + (std::uint64_t{256} << 20u);
     static constexpr auto CloseInterval = std::chrono::milliseconds(1);
     static constexpr auto FarInterval = std::chrono::milliseconds(20);
     static constexpr auto ShortestPause = std::chrono::milliseconds(100);

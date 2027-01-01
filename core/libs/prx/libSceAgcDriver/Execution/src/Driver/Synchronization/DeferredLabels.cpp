@@ -255,6 +255,20 @@ bool Driver::capturedMemoryChanged(std::span<const ShaderRecompiler::MemoryRegio
     return false;
 }
 
+bool Driver::referencedWordsChanged(const ShaderMemory::WordBlocks& blocks) {
+    if (blocks.empty() || Recapturing::Get()) return false;
+    const auto publish = Graphics::Recorder::PublishGeneration();
+    const auto pending = Graphics::StorageTexture::PendingSerial();
+    const auto forget = GuestMemory::ForgetSerial();
+    const auto layout = GuestAllocations::GuestAllocationsGeneration_nid_postfix();
+    const bool vouching = vouchedValidation() && !validateLegacy() && (forget & 1u) == 0;
+    auto open = vouching ? ShaderMemory::NotVouched(&QueryPendingSpan, blocks) : blocks;
+    if (Graphics::Recorder::PublishGeneration() != publish || Graphics::StorageTexture::PendingSerial() != pending || GuestMemory::ForgetSerial() != forget || GuestAllocations::GuestAllocationsGeneration_nid_postfix() != layout) open = blocks;
+    std::vector<ShaderRecompiler::MemoryRegion> regions;
+    for (const auto& block : open) AppendWordRegions(*block, regions);
+    return capturedMemoryChanged(regions);
+}
+
 Driver::RecaptureScope::RecaptureScope() {
     Recapturing::Set(true);
     ++captureChangeRetries;

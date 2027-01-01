@@ -3,6 +3,7 @@
 #import <objc/runtime.h>
 
 #include "DisplayMode.hpp"
+#include "GameOptions.hpp"
 #include "LiveContainerTweaks.hpp"
 #include "TaskMemoryMetrics.hpp"
 #include "ThreadUse.hpp"
@@ -35,18 +36,20 @@ std::vector<std::uint64_t> guestArguments;
 GuestEntry guestEntry = nullptr;
 EnterGuestMainStack enterGuestMainStack = nullptr;
 std::atomic<std::uint64_t> presentedFrames{0};
+std::atomic<int> batteryPercent{-1};
+std::atomic<int> batteryState{UIDeviceBatteryStateUnknown};
 
 NSString* const DiagnosticsKey = @"RXShowDiagnostics";
 NSString* const DrawThreadsKey = @"RXDrawOnMoreCores";
 NSString* const GraphicsPassesKey = @"RXFasterGraphicsPasses";
 NSString* const DisplayRateKey = @"RXHoldDisplayRate";
 NSString* const ShaderMathKey = @"RXFasterShaderMath";
-NSString* const FastCoresKey = @"RXFastCoresWhenSlow";
 NSString* const HiddenGamesKey = @"RXHiddenGames";
 NSString* const FileGamePrefix = @"RecompileX-Game-";
 NSString* const FileGameSuffix = @".dylib.disabled";
 NSString* const DisplayModeKey = @"RXDisplayMode";
 NSString* const DisplayZoomKey = @"RXDisplayZoom";
+NSString* const GameOptionsKey = @"RXGameOptions";
 
 NSString* LiveContainerTweaks() {
     static NSString* const tweaks = [] () -> NSString* {
@@ -190,6 +193,30 @@ void ReportAppState(NSString* event) {
     std::fprintf(stderr, "player: app state %s, %.0f MB free, heat %ld, low power %d\n", event.UTF8String, available, static_cast<long>(process.thermalState), process.lowPowerModeEnabled ? 1 : 0);
 }
 
+void ReadBattery() {
+    UIDevice* device = UIDevice.currentDevice;
+    const float level = device.batteryLevel;
+    batteryPercent.store(level < 0 ? -1 : static_cast<int>(level * 100.0f + 0.5f), std::memory_order_relaxed);
+    batteryState.store(static_cast<int>(device.batteryState), std::memory_order_relaxed);
+}
+
+void WatchBattery() {
+    UIDevice.currentDevice.batteryMonitoringEnabled = YES;
+    ReadBattery();
+    for (NSNotificationName name in @[UIDeviceBatteryLevelDidChangeNotification, UIDeviceBatteryStateDidChangeNotification]) {
+        [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification*) { ReadBattery(); }];
+    }
+}
+
+const char* BatteryStateName() {
+    switch (batteryState.load(std::memory_order_relaxed)) {
+    case UIDeviceBatteryStateCharging: return "charging";
+    case UIDeviceBatteryStateFull: return "full, plugged in";
+    case UIDeviceBatteryStateUnplugged: return "not plugged in";
+    default: return "unknown";
+    }
+}
+
 std::vector<rx::player::ThreadTimes> CurrentThreadTimes() {
     std::vector<rx::player::ThreadTimes> times;
     thread_act_array_t threads = nullptr;
@@ -234,7 +261,7 @@ dispatch_source_t StartThreadReports() {
         const std::string report = use.Report(CurrentThreadTimes(), before == 0 ? 0 : now - before, Shown);
         before = now;
         NSProcessInfo* process = NSProcessInfo.processInfo;
-        if (!report.empty()) std::fprintf(stderr, "player: %s; heat %ld, low power %d\n", report.c_str(), static_cast<long>(process.thermalState), process.lowPowerModeEnabled ? 1 : 0);
+        if (!report.empty()) std::fprintf(stderr, "player: %s; heat %ld, low power %d, battery %d%% %s\n", report.c_str(), static_cast<long>(process.thermalState), process.lowPowerModeEnabled ? 1 : 0, batteryPercent.load(std::memory_order_relaxed), BatteryStateName());
     });
     dispatch_resume(timer);
     return timer;
@@ -691,23 +718,102 @@ BOOL AttachWindow(UIWindow* window) {
 
 @end
 
-@interface RxFastCores : NSObject
+@interface RxGameOptions : NSObject
++ (NSString*)textForGame:(RxGame*)game;
++ (void)setText:(NSString*)text forGame:(RxGame*)game;
++ (void)applyForGame:(RxGame*)game;
 @end
 
-@implementation RxFastCores
+@implementation RxGameOptions
 
-+ (BOOL)enabled {
-    return [[NSUserDefaults standardUserDefaults] boolForKey:FastCoresKey];
++ (NSString*)textForGame:(RxGame*)game {
+    return [NSUserDefaults.standardUserDefaults stringForKey:DisplayKey(GameOptionsKey, game.titleId)] ?: @"";
 }
 
-+ (void)setEnabled:(BOOL)enabled {
-    [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:FastCoresKey];
++ (void)setText:(NSString*)text forGame:(RxGame*)game {
+    NSString* key = DisplayKey(GameOptionsKey, game.titleId);
+    if (text.length) [NSUserDefaults.standardUserDefaults setObject:text forKey:key];
+    else [NSUserDefaults.standardUserDefaults removeObjectForKey:key];
 }
 
-+ (void)apply {
-    const BOOL enabled = [RxFastCores enabled];
-    Report(enabled ? @"the drawing threads ask for the fast cores after 40 slow seconds" : @"the phone chooses the cores of the drawing threads");
-    if (enabled) setenv("APS5_REALTIME_AFTER_SLOW_WINDOWS", "4", 0);
++ (void)applyForGame:(RxGame*)game {
+    const auto options = rx::player::ParseGameOptions([RxGameOptions textForGame:game].UTF8String ?: "");
+    for (const auto& option : options.set) {
+        std::fprintf(stderr, "player: game option %s = %s\n", option.name.c_str(), option.value.c_str());
+        setenv(option.name.c_str(), option.value.c_str(), 1);
+    }
+    for (const auto& line : options.refused) std::fprintf(stderr, "player: game option not used: %s\n", line.c_str());
+}
+
+@end
+
+@interface RxGameOptionsController : UIViewController
+@property(nonatomic, strong) RxGame* game;
+@property(nonatomic, strong) UITextView* editor;
+@end
+
+@implementation RxGameOptionsController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"Game options";
+    self.view.backgroundColor = UIColor.blackColor;
+    self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemCancel target:self action:@selector(cancel)];
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemSave target:self action:@selector(save)];
+    UILabel* note = [[UILabel alloc] init];
+    note.translatesAutoresizingMaskIntoConstraints = NO;
+    note.numberOfLines = 0;
+    note.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+    note.textColor = SilverColor();
+    note.text = [NSString stringWithFormat:@"Only for %@. One option per line, as NAME = value. Names start with APS5_, ANYPS5_, RX_ or MVK_CONFIG_. A line that starts with # is a note. Leave this empty for the normal settings. Changes count from the next start of the game.",
+        [self.game displayTitle]];
+    UITextView* editor = [[UITextView alloc] init];
+    editor.translatesAutoresizingMaskIntoConstraints = NO;
+    editor.font = [UIFont monospacedSystemFontOfSize:14 weight:UIFontWeightRegular];
+    editor.textColor = UIColor.whiteColor;
+    editor.backgroundColor = PanelColor();
+    editor.layer.cornerRadius = 10;
+    editor.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    editor.autocorrectionType = UITextAutocorrectionTypeNo;
+    editor.spellCheckingType = UITextSpellCheckingTypeNo;
+    editor.smartQuotesType = UITextSmartQuotesTypeNo;
+    editor.smartDashesType = UITextSmartDashesTypeNo;
+    editor.smartInsertDeleteType = UITextSmartInsertDeleteTypeNo;
+    editor.text = [RxGameOptions textForGame:self.game];
+    self.editor = editor;
+    [self.view addSubview:note];
+    [self.view addSubview:editor];
+    UILayoutGuide* safe = self.view.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [note.topAnchor constraintEqualToAnchor:safe.topAnchor constant:12],
+        [note.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:16],
+        [note.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-16],
+        [editor.topAnchor constraintEqualToAnchor:note.bottomAnchor constant:12],
+        [editor.leadingAnchor constraintEqualToAnchor:note.leadingAnchor],
+        [editor.trailingAnchor constraintEqualToAnchor:note.trailingAnchor],
+        [editor.bottomAnchor constraintEqualToAnchor:self.view.keyboardLayoutGuide.topAnchor constant:-12],
+    ]];
+}
+
+- (void)cancel {
+    [self dismissViewControllerAnimated:YES completion:nil];
+}
+
+- (void)save {
+    NSString* text = self.editor.text ?: @"";
+    const auto options = rx::player::ParseGameOptions(text.UTF8String ?: "");
+    if (!options.refused.empty()) {
+        NSMutableString* lines = [NSMutableString string];
+        for (const auto& line : options.refused) [lines appendFormat:@"\n%@", [NSString stringWithUTF8String:line.c_str()] ?: @"?"];
+        UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"Some lines can't be used"
+            message:[@"Write each option as NAME = value, or put # in front to keep the line as a note.\n" stringByAppendingString:lines]
+            preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
+        [self presentViewController:alert animated:YES completion:nil];
+        return;
+    }
+    [RxGameOptions setText:text forGame:self.game];
+    [self dismissViewControllerAnimated:YES completion:nil];
 }
 
 @end
@@ -892,7 +998,7 @@ BOOL AttachWindow(UIWindow* window) {
 }
 
 - (NSInteger)tableView:(UITableView*)tableView numberOfRowsInSection:(NSInteger)section {
-    if (section != 0) return 6;
+    if (section != 0) return 5;
     return self.games.count > 0 ? static_cast<NSInteger>(self.games.count) : 1;
 }
 
@@ -901,17 +1007,17 @@ BOOL AttachWindow(UIWindow* window) {
 }
 
 - (NSString*)tableView:(UITableView*)tableView titleForFooterInSection:(NSInteger)section {
-    if (section == 0) return @"Copy each game's folder, the one with eboot.bin and sce_sys, into this app's Documents folder. Swipe left on a game to remove it. Pull down to refresh.";
-    return @"In a game, tap the screen with three fingers for the RecompileX menu: display size, diagnostics and quitting to this library. If a game stops or shows a wrong picture, switch \"Faster graphics passes\" off first, then \"Draw on more cores\". All switches except diagnostics count from the next start.\n\n\"Faster shader math\" makes a game's shaders smaller. The first start with it prepares all of them again, which can take many minutes and needs more storage. The present ones are kept, so switching it off brings them back at once.\n\n\"Ask for the fast cores\" is a test for slow scenes and works with the diagnostics tweak. After 40 slow seconds the two threads that draw the game ask the phone for its fast cores, until the game closes.";
+    if (section == 0) return @"Copy each game's folder, the one with eboot.bin and sce_sys, into this app's Documents folder. Swipe left on a game for its options or to remove it. Pull down to refresh.";
+    return @"In a game, tap the screen with three fingers for the RecompileX menu: display size, diagnostics and quitting to this library. If a game stops or shows a wrong picture, switch \"Faster graphics passes\" off first, then \"Draw on more cores\". All switches except diagnostics count from the next start.\n\n\"Faster shader math\" makes a game's shaders smaller. The first start with it prepares all of them again, which can take many minutes and needs more storage. The present ones are kept, so switching it off brings them back at once.";
 }
 
 - (UITableViewCell*)tableView:(UITableView*)tableView cellForRowAtIndexPath:(NSIndexPath*)indexPath {
     if (indexPath.section == 1) {
         UITableViewCell* cell = [tableView dequeueReusableCellWithIdentifier:@"setting" forIndexPath:indexPath];
         UIListContentConfiguration* content = [UIListContentConfiguration valueCellConfiguration];
-        NSArray<NSString*>* names = @[@"Show diagnostics in games", @"Draw on more cores", @"Faster graphics passes", @"Hold the display at its maximum rate", @"Faster shader math", @"Ask for the fast cores (test)"];
-        const BOOL states[] = {[RxDiagnostics enabled], [RxDrawThreads enabled], [RxGraphicsPasses enabled], [RxDisplayRate enabled], [RxShaderMath enabled], [RxFastCores enabled]};
-        const SEL actions[] = {@selector(toggleDiagnostics:), @selector(toggleDrawThreads:), @selector(toggleGraphicsPasses:), @selector(toggleDisplayRate:), @selector(toggleShaderMath:), @selector(toggleFastCores:)};
+        NSArray<NSString*>* names = @[@"Show diagnostics in games", @"Draw on more cores", @"Faster graphics passes", @"Hold the display at its maximum rate", @"Faster shader math"];
+        const BOOL states[] = {[RxDiagnostics enabled], [RxDrawThreads enabled], [RxGraphicsPasses enabled], [RxDisplayRate enabled], [RxShaderMath enabled]};
+        const SEL actions[] = {@selector(toggleDiagnostics:), @selector(toggleDrawThreads:), @selector(toggleGraphicsPasses:), @selector(toggleDisplayRate:), @selector(toggleShaderMath:)};
         content.text = names[static_cast<NSUInteger>(indexPath.row)];
         cell.contentConfiguration = content;
         UISwitch* toggle = [[UISwitch alloc] init];
@@ -979,9 +1085,24 @@ BOOL AttachWindow(UIWindow* window) {
             [self confirmRemove:game];
             done(YES);
         }];
-    UISwipeActionsConfiguration* actions = [UISwipeActionsConfiguration configurationWithActions:@[remove]];
+    UIContextualAction* options = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleNormal title:@"Options"
+        handler:^(UIContextualAction*, UIView*, void (^done)(BOOL)) {
+            [self editOptions:game];
+            done(YES);
+        }];
+    options.backgroundColor = AccentColor();
+    UISwipeActionsConfiguration* actions = [UISwipeActionsConfiguration configurationWithActions:@[remove, options]];
     actions.performsFirstActionWithFullSwipe = NO;
     return actions;
+}
+
+- (void)editOptions:(RxGame*)game {
+    RxGameOptionsController* options = [[RxGameOptionsController alloc] init];
+    options.game = game;
+    UINavigationController* screen = [[UINavigationController alloc] initWithRootViewController:options];
+    screen.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    screen.navigationBar.tintColor = AccentColor();
+    [self presentViewController:screen animated:YES completion:nil];
 }
 
 - (void)confirmRemove:(RxGame*)game {
@@ -1036,10 +1157,6 @@ BOOL AttachWindow(UIWindow* window) {
 
 - (void)toggleShaderMath:(UISwitch*)toggle {
     [RxShaderMath setEnabled:toggle.on];
-}
-
-- (void)toggleFastCores:(UISwitch*)toggle {
-    [RxFastCores setEnabled:toggle.on];
 }
 
 @end
@@ -1429,6 +1546,7 @@ BOOL AttachWindow(UIWindow* window) {
     NSString* documents = DocumentsPath();
     RedirectOutput([documents stringByAppendingPathComponent:@"player.log"]);
     Report([NSString stringWithFormat:@"starting %@ (%@) from %@", [game displayTitle], game.titleId ?: @"Game.dylib", game.library.lastPathComponent]);
+    [RxGameOptions applyForGame:game];
     NSString* failure = nil;
     NSString* root = [RxLibrary prepareRootForGame:game error:&failure];
     if (root == nil) {
@@ -1447,7 +1565,6 @@ BOOL AttachWindow(UIWindow* window) {
     [RxDrawThreads apply];
     [RxGraphicsPasses apply];
     [RxShaderMath apply];
-    [RxFastCores apply];
     if (NSString* roots = [NSBundle.mainBundle pathForResource:@"TrustedRoots" ofType:@"pem"]; roots != nil) setenv("SSL_CERT_FILE", roots.fileSystemRepresentation, 0);
     if (chdir(root.fileSystemRepresentation) != 0) {
         [self report:@"Cannot open the game's folder."];
@@ -1478,6 +1595,7 @@ BOOL AttachWindow(UIWindow* window) {
     if ([RxDiagnostics enabled]) [self.diagnostics showInScene:self.window.windowScene];
     [self.buildNotice watchInScene:self.window.windowScene];
     [self.displayRate holdOnScreen:self.window.windowScene.screen ?: UIScreen.mainScreen];
+    WatchBattery();
     self.threadReports = StartThreadReports();
     std::fprintf(stderr, "player: starting the game at %#llx\n", static_cast<unsigned long long>(*base + *entry));
     start(RunGuest, guestArguments.data());

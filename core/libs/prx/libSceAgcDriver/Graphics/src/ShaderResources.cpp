@@ -317,8 +317,26 @@ std::atomic<std::uint64_t>& ReleaseSerial() {
     return serial;
 }
 
+struct ReleasedTextures {
+    static constexpr std::size_t Limit = 128;
+    AgcDriver::Mutex mutex;
+    std::vector<const Texture*> textures;
+    bool overflowed = false;
+};
+
+ReleasedTextures& RecentlyReleased() {
+    static ReleasedTextures released;
+    return released;
+}
+
 void markReleased(const std::shared_ptr<Texture>& texture) {
     texture->MarkReleased();
+    {
+        auto& released = RecentlyReleased();
+        std::lock_guard lock(released.mutex);
+        if (released.textures.size() < ReleasedTextures::Limit) released.textures.push_back(texture.get());
+        else released.overflowed = true;
+    }
     ReleaseSerial().fetch_add(1, std::memory_order_release);
     TexturesReleased().store(true, std::memory_order_release);
 }
@@ -2897,9 +2915,17 @@ void ShaderResources::KeepStorageImageBytes(Recorder& recorder) const {
         if (image != nullptr && !image->Cached()) recorder.KeepBytes(image.get(), static_cast<std::size_t>(image->BudgetBytes()));
     };
     for (const auto& image : storageTextures) keep(image);
-    for (const auto& texture : textures) {
-        if (texture != nullptr) keep(texture->SharedStorageSource());
-    }
+    for (const auto& image : sampledStorage) keep(image);
+}
+
+void ShaderResources::noteSampledStorage(const Texture* texture) {
+    if (texture == nullptr || texture->StorageSource() == nullptr) return;
+    if (std::ranges::find(sampledStorage, texture->SharedStorageSource()) == sampledStorage.end()) sampledStorage.push_back(texture->SharedStorageSource());
+}
+
+void ShaderResources::IndexHeldTextures() {
+    heldTextures = HeldTextures(textures.size());
+    for (const auto& texture : textures) heldTextures.Add(texture.get());
 }
 
 std::size_t ShaderResources::RefreshStorageChangedOutsideWatch() {
@@ -2913,9 +2939,7 @@ std::size_t ShaderResources::RefreshStorageChangedOutsideWatch() {
         if (index != 0 && storageTextures[index] == storageTextures[index - 1]) continue;
         refresh(storageTextures[index]);
     }
-    for (const auto& texture : textures) {
-        if (texture != nullptr) refresh(texture->SharedStorageSource());
-    }
+    for (const auto& image : sampledStorage) refresh(image);
     return refreshed;
 }
 
@@ -4241,7 +4265,7 @@ void ShaderResources::reportDescriptorCaches() const {
     }
 }
 
-constexpr std::size_t CompactTableKeyWords = 8192;
+constexpr std::size_t CompactTableKeyWords = 512;
 
 struct TableKeyHash {
     static constexpr std::uint64_t P1 = 0x9e3779b185ebca87ull;
@@ -4253,18 +4277,45 @@ struct TableKeyHash {
         lane = (lane << 31u) | (lane >> 33u);
         return lane * P1;
     }
+    static constexpr std::size_t StripeLanes = 8;
+    static constexpr std::size_t StripeBytes = StripeLanes * sizeof(std::uint64_t);
+    static constexpr std::size_t BlockStripes = 16;
+    static constexpr auto Secret = [] {
+        std::array<std::uint64_t, BlockStripes + StripeLanes> secret{};
+        auto state = P2;
+        for (auto& word : secret) {
+            state += 0x9e3779b97f4a7c15ull;
+            auto mixed = (state ^ (state >> 30u)) * 0xbf58476d1ce4e5b9ull;
+            mixed = (mixed ^ (mixed >> 27u)) * 0x94d049bb133111ebull;
+            word = mixed ^ (mixed >> 31u);
+        }
+        return secret;
+    }();
+    static void stripe(std::uint64_t* sums, const unsigned char* at, const std::uint64_t* secret) {
+        std::uint64_t words[StripeLanes];
+        std::memcpy(words, at, sizeof(words));
+        for (std::size_t lane = 0; lane < StripeLanes; ++lane) {
+            const auto keyed = words[lane] ^ secret[lane];
+            sums[lane] += words[lane ^ 1u] + static_cast<std::uint64_t>(static_cast<std::uint32_t>(keyed)) * (keyed >> 32u);
+        }
+    }
     void bytes(const void* data, std::size_t size) {
         const auto* at = static_cast<const unsigned char*>(data);
-        std::size_t i = 0;
-        for (; i + 32 <= size; i += 32) {
-            std::uint64_t v[4];
-            std::memcpy(v, at + i, sizeof(v));
-            lanes[0] = round(lanes[0], v[0]);
-            lanes[1] = round(lanes[1], v[1]);
-            lanes[2] = round(lanes[2], v[2]);
-            lanes[3] = round(lanes[3], v[3]);
+        std::uint64_t sums[StripeLanes];
+        for (std::size_t lane = 0; lane < StripeLanes; ++lane) sums[lane] = Secret[lane] ^ P1;
+        std::size_t done = 0;
+        for (std::size_t count = 0; done + StripeBytes <= size; done += StripeBytes) {
+            stripe(sums, at + done, Secret.data() + count);
+            if (++count != BlockStripes) continue;
+            count = 0;
+            for (std::size_t lane = 0; lane < StripeLanes; ++lane) sums[lane] = (sums[lane] ^ (sums[lane] >> 47u) ^ Secret[BlockStripes + lane]) * 0x9e3779b1ull;
         }
-        for (; i < size; ++i) lanes[i % 4] = round(lanes[i % 4], at[i] | (static_cast<std::uint64_t>(i) << 8u));
+        if (done < size) {
+            unsigned char rest[StripeBytes]{};
+            std::memcpy(rest, at + done, size - done);
+            stripe(sums, rest, Secret.data() + BlockStripes);
+        }
+        for (std::size_t lane = 0; lane < StripeLanes; ++lane) lanes[lane % 4u] = round(lanes[lane % 4u], sums[lane] ^ (sums[lane] >> 33u));
         total += size;
         add(size);
     }
@@ -5830,7 +5881,13 @@ bool ShaderResources::reresolveElements(const std::vector<std::size_t>& elements
     for (auto& [i, texture] : replaced) {
         replacedElements.push_back(i);
         recorder->Keep(textures[i]);
+        const bool sourceChanged = (textures[i] != nullptr ? textures[i]->StorageSource() : nullptr) != texture->StorageSource();
         textures[i] = std::move(texture);
+        heldTextures.Add(textures[i].get());
+        if (sourceChanged) {
+            sampledStorage.clear();
+            for (const auto& held : textures) noteSampledStorage(held.get());
+        }
         settled = {};
         depthCopyTextures.erase(std::remove(depthCopyTextures.begin(), depthCopyTextures.end(), i), depthCopyTextures.end());
         if (textures[i]->IsDepthCopy() || textures[i]->HasReuseLookup()) depthCopyTextures.insert(std::lower_bound(depthCopyTextures.begin(), depthCopyTextures.end(), i), i);
@@ -6794,6 +6851,7 @@ void ResourceCache::Insert(const Key& key, std::shared_ptr<ShaderResources> reso
     std::lock_guard lock(mutex);
     dropReleasedTextures(evicted);
     if (!resources->HasCachedStorageImages() || resources->HoldsReleasedTexture()) return;
+    resources->IndexHeldTextures();
     if (const auto found = index.find(key); found != index.end()) {
         if (evicted != nullptr) evicted->push_back(std::move(found->second->second));
         entries.erase(found->second);
@@ -6865,8 +6923,16 @@ void ResourceCache::removeImage(const StorageTexture* image, std::vector<std::sh
 
 void ResourceCache::dropReleasedTextures(std::vector<std::shared_ptr<ShaderResources>>* evicted) {
     if (!TexturesReleased().exchange(false, std::memory_order_acq_rel)) return;
+    std::vector<const Texture*> released;
+    bool every = false;
+    {
+        auto& recent = RecentlyReleased();
+        std::lock_guard lock(recent.mutex);
+        released.swap(recent.textures);
+        every = std::exchange(recent.overflowed, false);
+    }
     for (auto it = entries.begin(); it != entries.end();) {
-        if (!it->second->HoldsReleasedTexture()) {
+        if ((!every && !it->second->MayHoldAny(released)) || !it->second->HoldsReleasedTexture()) {
             ++it;
             continue;
         }
@@ -7808,6 +7874,7 @@ void ShaderResources::resolveImageBinding(const ShaderRecompiler::DescriptorBind
                 previousSampled.layerRows = layerRows;
                 previousSampled.texture = texture;
             }
+            noteSampledStorage(texture.get());
             textures.push_back(std::move(texture));
             textureFirstLayer.push_back(firstLayer);
             textureBaseLevel.push_back(baseLevel);
@@ -8330,6 +8397,7 @@ void ShaderResources::resolveImageTables() {
             samplerKey.push_back((source.compareEnable ? 1u : 0u) | (source.unnormalized ? 2u : 0u) | (source.integerBorder ? 4u : 0u) | (BorderMappingKey(source.borderMapping) << 4u));
         }
         const auto place = [&](std::uint32_t element, std::shared_ptr<Texture> texture, const GuestTextureResource& resource, std::uint64_t guestBytes, bool firstLayer) {
+            noteSampledStorage(texture.get());
             textures.push_back(std::move(texture));
             textureFirstLayer.push_back(firstLayer);
             describedRanges.push_back({"texture", resource.baseAddress, guestBytes, resource.width, resource.height, resource.format, static_cast<int>(resource.tileMode), resource.dccAddress, true});
@@ -9819,14 +9887,12 @@ void ShaderResources::StorageImages(std::vector<std::pair<VkImage, bool>>& out) 
     for (std::size_t index = 0; index < storageTextures.size(); ++index) {
         if (storageTextures[index] != nullptr) out.emplace_back(storageTextures[index]->Image(), storageWritten[index]);
     }
-    for (const auto& texture : textures) {
-        if (texture != nullptr && texture->StorageSource() != nullptr) out.emplace_back(texture->StorageSource()->Image(), false);
-    }
+    for (const auto& image : sampledStorage) out.emplace_back(image->Image(), false);
 }
 
 bool ShaderResources::HasCachedStorageImages() const {
     if (std::any_of(storageTextures.begin(), storageTextures.end(), [](const auto& image) { return image != nullptr && !image->Cached(); })) return false;
-    return std::none_of(textures.begin(), textures.end(), [](const auto& texture) { return texture != nullptr && texture->StorageSource() != nullptr && !texture->StorageSource()->Cached(); });
+    return std::ranges::all_of(sampledStorage, [](const auto& image) { return image->Cached(); });
 }
 
 bool ShaderResources::HoldsReleasedTexture() const {
@@ -9842,10 +9908,8 @@ bool ShaderResources::ReadsImageRange(std::uint64_t address, std::size_t bytes) 
 
 bool ShaderResources::ReadsImage(const StorageTexture* image) const {
     if (image == nullptr) return false;
-    for (const auto& texture : textures) {
-        if (texture != nullptr && texture->StorageSource() == image) return true;
-    }
-    return std::any_of(storageTextures.begin(), storageTextures.end(), [&](const auto& storage) { return storage.get() == image; });
+    const auto holds = [&](const auto& held) { return held.get() == image; };
+    return std::ranges::any_of(sampledStorage, holds) || std::ranges::any_of(storageTextures, holds);
 }
 
 }

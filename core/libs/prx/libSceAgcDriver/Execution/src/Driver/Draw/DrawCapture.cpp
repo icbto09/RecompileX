@@ -19,6 +19,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <exception>
+#include <functional>
 #include <typeinfo>
 
 namespace AgcDriver::DriverDetail {
@@ -91,7 +92,7 @@ PendingMaterializes& pendingMaterializes() {
 
 }
 
-std::shared_ptr<const ShaderRecompiler::RecompileResult> MaterializeInBackground(const ShaderRecompiler::PreparedShaderInvocation& invocation, const std::shared_ptr<const ShaderRecompiler::ResourceCapture>& capture, ShaderRecompiler::MemoryRegionView memory, std::uint64_t address) {
+std::shared_ptr<const ShaderRecompiler::RecompileResult> MaterializeInBackground(const ShaderRecompiler::PreparedShaderInvocation& invocation, const std::shared_ptr<const ShaderRecompiler::ResourceCapture>& capture, const std::function<std::span<const ShaderRecompiler::MemoryRegion>()>& memory, std::uint64_t address) {
     const HostStall::Scope stall;
     if (!AsyncDrawCompile()) return invocation.Materialize(*capture);
     bool contended = false;
@@ -130,7 +131,7 @@ std::shared_ptr<const ShaderRecompiler::RecompileResult> MaterializeInBackground
         job = slot;
     }
     if (started) {
-        const auto owned = OwnRecompileRequest(invocation.Request(), memory);
+        const auto owned = OwnRecompileRequest(invocation.Request(), memory());
         const auto rebound = std::make_shared<const ShaderRecompiler::PreparedShaderInvocation>(invocation.Rebound(owned->request));
         SubmitLibraryPrebuild([job, owned, rebound, capture, address] {
             std::shared_ptr<const ShaderRecompiler::RecompileResult> result;
@@ -227,20 +228,31 @@ std::shared_ptr<const ShaderRecompiler::RecompileResult> Driver::materializeDraw
         }
     }();
 
-    stageCapture.regions = shaderMemory.TakeRecentRegions();
+    stageCapture.reads = shaderMemory.TakeRecentReads();
     stageCapture.supplied = shaderMemory.SuppliedBlocks();
     stageCapture.userDataUse = capture->userDataUse;
     stageCapture.registeredViews = std::make_shared<const std::vector<ShaderRecompiler::RegisteredImageView>>(capture->snapshot.registeredImages);
     recompiled[i] = true;
-    memory = shaderMemory.Regions();
-
-    for (std::size_t j = 0; j < programs.size(); ++j) {
-        if (matched[j] != nullptr && !recompiled[j] && (drawHit || j < i)) memory.insert(memory.end(), matchedRegions[j].begin(), matchedRegions[j].end());
-    }
+    const auto withMatched = [&](std::vector<ShaderRecompiler::MemoryRegion> regions) {
+        for (std::size_t j = 0; j < programs.size(); ++j) {
+            if (matched[j] != nullptr && !recompiled[j] && (drawHit || j < i)) regions.insert(regions.end(), matchedRegions[j].begin(), matchedRegions[j].end());
+        }
+        return regions;
+    };
+    memory = withMatched(shaderMemory.OwnRegions());
     request.context.memory = memory;
+    std::vector<ShaderRecompiler::MemoryRegion> whole;
+    const auto wholeMemory = [&]() -> std::span<const ShaderRecompiler::MemoryRegion> {
+        if (whole.empty()) whole = withMatched(shaderMemory.Regions());
+        return whole;
+    };
+    const auto wholeRequest = [&]() -> const ShaderRecompiler::RecompileRequest& {
+        request.context.memory = wholeMemory();
+        return request;
+    };
     static const bool dumpGraphics = std::getenv("APS5_DUMP_GRAPHICS_SHADERS") != nullptr;
-    if (dumpGraphics) static_cast<void>(dumpRequest(program.binary.codeAddress, request));
-    if (traceCapSync()) traceCapture("draw-capture", program.binary.codeAddress, submission.queue, memory, Graphics::Recorder::ThreadWaitedMs() - waitedBefore);
+    if (dumpGraphics) static_cast<void>(dumpRequest(program.binary.codeAddress, wholeRequest()));
+    if (traceCapSync()) traceCapture("draw-capture", program.binary.codeAddress, submission.queue, wholeMemory(), Graphics::Recorder::ThreadWaitedMs() - waitedBefore);
     if (profile) {
         ++captures;
         phaseTiming.Phase(DrawRowCapture);
@@ -252,13 +264,13 @@ std::shared_ptr<const ShaderRecompiler::RecompileResult> Driver::materializeDraw
         if (dumpTarget != 0) {
 
         const auto slot0 = (static_cast<std::uint64_t>(readRegister(queue.context, 0x390)) << 40u) | (static_cast<std::uint64_t>(readRegister(queue.context, 0x318)) << 8u);
-        if ((graphics.hasColorTarget && graphics.color.address == dumpTarget) || slot0 == dumpTarget || program.binary.codeAddress == dumpTarget) static_cast<void>(dumpRequest(program.binary.codeAddress, request));
+        if ((graphics.hasColorTarget && graphics.color.address == dumpTarget) || slot0 == dumpTarget || program.binary.codeAddress == dumpTarget) static_cast<void>(dumpRequest(program.binary.codeAddress, wholeRequest()));
         }
         if (dumpSlot1 != 0) {
         const auto value = [&](std::uint32_t offset) -> std::uint64_t { const auto it = queue.context.find(offset); return it == queue.context.end() ? 0u : it->second; };
         const auto slot1 = (value(0x391) << 40u) | (value(0x327) << 8u);
         if (slot1 == dumpSlot1) {
-            static_cast<void>(dumpRequest(program.binary.codeAddress, request));
+            static_cast<void>(dumpRequest(program.binary.codeAddress, wholeRequest()));
             if (std::FILE* file = std::fopen("draw_slot1.regs", "w")) {
                 for (const auto& [offset, value] : queue.context) std::fprintf(file, "context %x %08x\n", offset, value);
                 for (const auto& [offset, value] : queue.userConfig) std::fprintf(file, "uconfig %x %08x\n", offset, value);
@@ -272,13 +284,13 @@ std::shared_ptr<const ShaderRecompiler::RecompileResult> Driver::materializeDraw
 
     timing.Mark("capture_resources");
     try {
-        stageCapture.compiled = MaterializeInBackground(invocation, capture, request.context.memory, program.binary.codeAddress);
+        stageCapture.compiled = MaterializeInBackground(invocation, capture, wholeMemory, program.binary.codeAddress);
         stageCapture.capture = capture;
     } catch (const DrawCompilePending&) {
         throw;
     } catch (const std::exception& error) {
         TraceMaterializationFailure(traceToken, submission, packetOffset, i, "capture-or-materialize", std::current_exception());
-        throw named(error, request.context.memory);
+        throw named(error, wholeMemory());
     }
     timing.Mark("materialize");
     const auto walked = capture->userDataUse.asValue | capture->userDataUse.asBase;
@@ -309,7 +321,7 @@ std::shared_ptr<const ShaderRecompiler::RecompileResult> Driver::materializeDraw
     }
     stageCapture.userDataMask = mask;
     phaseTiming.Phase(DrawRowRecompile);
-    if (Graphics::PictureReport::Active() && stageCapture.compiled != nullptr) Graphics::PictureReport::NoteProgram(program.binary.codeAddress, stageCapture.compiled->variantId, [&] { return ShaderRecompiler::RequestSerializer{}.Serialize(request); });
+    if (Graphics::PictureReport::Active() && stageCapture.compiled != nullptr) Graphics::PictureReport::NoteProgram(program.binary.codeAddress, stageCapture.compiled->variantId, [&] { return ShaderRecompiler::RequestSerializer{}.Serialize(wholeRequest()); });
     return stageCapture.compiled;
 } catch (const DrawCompilePending&) {
     throw;
@@ -376,7 +388,7 @@ void Driver::cacheDrawStages(bool useDrawEntries, bool drawHit, const Pm4::DrawP
             variant->userDataMask = stageCapture.userDataMask;
             if (vertexInfos[i]) variant->vertexInfo = std::make_shared<const ShaderRecompiler::ShaderVertexStageInfo>(*vertexInfos[i]);
 
-            std::vector<ShaderRecompiler::MemoryRegion> regions(stageCapture.regions.begin(), stageCapture.regions.end());
+            auto regions = stageCapture.reads.Listed();
             for (const auto& read : decodeReads[i]) regions.push_back({read.address, read.Bytes()});
             std::stable_sort(regions.begin(), regions.end(), [](const ShaderRecompiler::MemoryRegion& a, const ShaderRecompiler::MemoryRegion& b) { return a.guestAddress < b.guestAddress; });
             std::uint64_t decodePointerWords = 0;
@@ -440,7 +452,7 @@ void Driver::cacheDrawStages(bool useDrawEntries, bool drawHit, const Pm4::DrawP
             }
             if (insertCompare()) {
                 const GuestMemory::ReadSiteScope site(GuestMemory::ReadSite::DrawCache);
-                if (!captureStable(stageCapture.regions)) {
+                if (!captureStable(stageCapture.reads.Listed())) {
                     ++unstable;
                     continue;
                 }

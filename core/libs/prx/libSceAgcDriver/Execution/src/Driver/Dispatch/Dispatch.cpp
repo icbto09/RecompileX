@@ -817,7 +817,7 @@ void Driver::dispatch(QueueState& queue, std::span<const std::uint32_t> packet, 
 
 
             timing.Mark("capture_resources");
-            compiledResult = MaterializeInBackground(invocation, capture, request.context.memory, address);
+            compiledResult = MaterializeInBackground(invocation, capture, [&] { return std::span<const ShaderRecompiler::MemoryRegion>(request.context.memory); }, address);
             if ((compiledResult->groupMultiplier > 1u || compiledResult->windowSelects) && !localDevice->ComputePipelineReady(*compiledResult)) {
                 stagedPlain = StartStagedBuild(localDevice, compiledResult, address);
                 request.target.windowSelects = false;
@@ -831,7 +831,7 @@ void Driver::dispatch(QueueState& queue, std::span<const std::uint32_t> packet, 
                 }();
                 captured = shaderMemory->Regions();
                 request.context.memory = captured;
-                compiledResult = MaterializeInBackground(invocation, capture, request.context.memory, address);
+                compiledResult = MaterializeInBackground(invocation, capture, [&] { return std::span<const ShaderRecompiler::MemoryRegion>(request.context.memory); }, address);
             }
             timing.Mark("materialize");
             if (AsyncDrawCompile()) NoteDispatchRecorded(address);

@@ -130,7 +130,7 @@ Captured Capture(std::byte* table) {
     Captured result;
     result.memory = std::make_unique<AgcDriver::ShaderMemory>(std::span<const MemoryRegion>{});
     result.capture = result.memory->Capture(request);
-    result.regions = result.memory->TakeRecentRegions();
+    result.regions = result.memory->TakeRecentReads().Listed();
     request.context.memory = result.regions;
     result.compiled = Recompile(request, *result.capture);
     return result;

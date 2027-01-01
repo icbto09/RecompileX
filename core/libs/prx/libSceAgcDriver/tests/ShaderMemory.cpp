@@ -4294,8 +4294,24 @@ void verifyRegionMerge(bool strided = false, bool benchmark = false) {
         };
         const auto regions = memory.Regions();
         verify(regions, false);
-        verify(memory.TakeRecentRegions(), true);
-        require(memory.TakeRecentRegions().empty(), "region merge: recent regions were not reset");
+        const auto blocks = memory.ReferencedBlocks();
+        auto listed = memory.OwnRegions();
+        if (watched) require(listed.size() == initial.size() && blocks.size() == count, "region merge: a shared table was listed among the copied regions");
+        for (const auto& block : blocks) AgcDriver::AppendWordRegions(*block, listed);
+        std::ranges::stable_sort(listed, {}, &MemoryRegion::guestAddress);
+        require(std::ranges::equal(listed, regions, [](const MemoryRegion& left, const MemoryRegion& right) { return left.guestAddress == right.guestAddress && left.bytes.data() == right.bytes.data() && left.bytes.size() == right.bytes.size(); }), "region merge: copied regions and shared tables do not add up to every region");
+        if (watched && count != 0u) {
+            require(AgcDriver::ShaderMemory::NotVouched(&NoPendingSpan, blocks).empty(), "region merge: an unchanged shared table was not vouched for");
+            auto* word = heap + (count - 1u) * SlotBytes / sizeof(std::uint32_t);
+            const auto kept = *word;
+            *word = kept ^ 1u;
+            const auto open = AgcDriver::ShaderMemory::NotVouched(&NoPendingSpan, blocks);
+            *word = kept;
+            require(std::ranges::any_of(open, [&](const auto& block) { return block->low <= reinterpret_cast<std::uintptr_t>(word) && reinterpret_cast<std::uintptr_t>(word) < block->high; }), "region merge: a changed shared table was vouched for");
+            require(open.size() == 1u || count < 3u || open.size() < count, "region merge: one changed table made every other one suspect");
+        }
+        verify(memory.TakeRecentReads().Listed(), true);
+        require(memory.TakeRecentReads().Listed().empty(), "region merge: recent regions were not reset");
         verify(memory.Regions(), false);
         if (!strided && benchmark) {
             constexpr std::size_t Iterations = 1000;
@@ -4636,9 +4652,9 @@ void verifyTableSnapshotReuse() {
         AgcDriver::ShaderMemory stages({});
         const auto suppliedBefore = AgcDriver::ShaderMemory::Supplies();
         const auto vertex = stages.Capture(request);
-        const auto vertexRecent = stages.TakeRecentRegions();
+        const auto vertexRecent = stages.TakeRecentReads().Listed();
         const auto pixel = stages.Capture(request);
-        const auto pixelRecent = stages.TakeRecentRegions();
+        const auto pixelRecent = stages.TakeRecentReads().Listed();
         const auto both = stages.Regions();
         require(sharedColumnOf(vertex, fresh) && sharedColumnOf(pixel, fresh) && sortedDisjoint(vertexRecent) && sortedDisjoint(pixelRecent) && sortedDisjoint(both) && holds(vertexRecent, heap, Bytes, original.data()) && holds(pixelRecent, heap, Bytes, original.data()) && holds(both, heap, Bytes, original.data()), "table snapshot reuse: two stages of one shader memory did not each capture the shared table once");
         alignas(4096) static TableGuest halfGuest;
@@ -4758,7 +4774,7 @@ void verifyTableSnapshotReuse() {
         AgcDriver::ShaderMemory memory({});
         static_cast<void>(memory.Capture(request));
         const auto supplied = memory.SuppliedBlocks();
-        for (const auto& region : memory.TakeRecentRegions()) {
+        for (const auto& region : memory.TakeRecentReads().Listed()) {
             variant.runs.emplace_back(region.guestAddress, region.guestAddress + region.bytes.size());
             const auto offset = variant.words.size();
             variant.words.resize(offset + region.bytes.size() / sizeof(std::uint32_t));
@@ -5026,7 +5042,7 @@ void verifyTableVouch() {
         static_cast<void>(memory.Capture(request));
         captured.calls = AgcDriver::ShaderMemory::Vouches().calls - calls;
         captured.blocks = memory.SuppliedBlocks();
-        for (const auto& region : memory.TakeRecentRegions()) {
+        for (const auto& region : memory.TakeRecentReads().Listed()) {
             const auto offset = captured.words.size();
             captured.addresses.push_back(region.guestAddress);
             captured.counts.push_back(region.bytes.size() / sizeof(std::uint32_t));

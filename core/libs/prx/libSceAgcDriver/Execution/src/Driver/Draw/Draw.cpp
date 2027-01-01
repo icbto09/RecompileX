@@ -1202,7 +1202,7 @@ DrawVerdict Driver::finishDraw(DrawTail& tail, PerformanceTimer& timing) {
     const auto fold = [&](const ShaderRecompiler::RecompileResult& main, Pm4::DrawParameters& parameters) { FoldDrawOffsets(main, programs.front(), parameters); };
 
     const auto freshRuns = [&](std::size_t i, std::vector<std::pair<std::uint64_t, std::uint64_t>>& runs, std::vector<std::uint32_t>& words) {
-        std::vector<ShaderRecompiler::MemoryRegion> regions(stageCaptures[i].regions.begin(), stageCaptures[i].regions.end());
+        auto regions = stageCaptures[i].reads.Listed();
         for (const auto& read : decodeReads[i]) regions.push_back({read.address, read.Bytes()});
         std::stable_sort(regions.begin(), regions.end(), [](const ShaderRecompiler::MemoryRegion& a, const ShaderRecompiler::MemoryRegion& b) { return a.guestAddress < b.guestAddress; });
         for (const auto& region : regions) {
@@ -1414,7 +1414,11 @@ DrawVerdict Driver::finishDraw(DrawTail& tail, PerformanceTimer& timing) {
     }
 
     if (tail.queue != nullptr && pipelined && !deferredLabels().labels.empty()) DrawPipeline::Queue0().Drain(DrawPipeline::DrainReason::Labels, 0x100, "draw_capture");
-    if (recordQueuedLabelsAfterCapture(submission.queue, memory)) return draw(*tail.queue, packet, submission, packetOffset, rejected, *tail.split);
+    const auto listReferenced = [&](std::vector<ShaderRecompiler::MemoryRegion> regions) {
+        for (const auto& block : shaderMemory->ReferencedBlocks()) AppendWordRegions(*block, regions);
+        return regions;
+    };
+    if (!deferredLabels().labels.empty() && recordQueuedLabelsAfterCapture(submission.queue, listReferenced(memory))) return draw(*tail.queue, packet, submission, packetOffset, rejected, *tail.split);
 
     bool rectListBuilt = false;
 
@@ -1515,9 +1519,13 @@ DrawVerdict Driver::finishDraw(DrawTail& tail, PerformanceTimer& timing) {
     }
     if (tail.queue != nullptr && tail.queue->splitPrepare) return DrawVerdict::Nothing;
     std::vector<Graphics::GuestMemorySnapshot> snapshots;
+    std::vector<ShaderRecompiler::MemoryRegion> listed;
     const auto snapshot = [&] {
         snapshots.clear();
-        snapshots.reserve(memory.size());
+        listed.clear();
+        if (std::ranges::none_of(stages, [](const Graphics::CompiledShader& stage) { return Graphics::ReadsAddresses(stage); })) return;
+        listed = listReferenced(memory);
+        snapshots.reserve(listed.size());
         const auto programHeader = [&](const ShaderRecompiler::MemoryRegion& region) {
             return std::ranges::any_of(programs, [&](const DrawProgram& program) {
                 if (program.snapshot == nullptr || program.snapshot->headerAddress == 0) return false;
@@ -1525,7 +1533,10 @@ DrawVerdict Driver::finishDraw(DrawTail& tail, PerformanceTimer& timing) {
                 return region.guestAddress >= begin && region.guestAddress + region.bytes.size() <= begin + program.snapshot->header.size();
             });
         };
-        for (const auto& region : memory) snapshots.push_back({region.guestAddress, region.bytes, false, programHeader(region)});
+        for (const auto& region : listed) snapshots.push_back({region.guestAddress, region.bytes, false, programHeader(region)});
+    };
+    const auto memoryChanged = [&](std::span<Graphics::GuestMemorySnapshot> compared = {}) {
+        return listed.empty() ? capturedMemoryChanged(memory) || referencedWordsChanged(shaderMemory->ReferencedBlocks()) : capturedMemoryChanged(listed, compared);
     };
     snapshot();
     localDevice->PrimeBindlessDraw(compiledStages);
@@ -1609,7 +1620,7 @@ DrawVerdict Driver::finishDraw(DrawTail& tail, PerformanceTimer& timing) {
                     drainBeforeInline();
                     lockForDraw();
                     runCaptureCheckHook();
-                    if (tail.queue != nullptr && capturedMemoryChanged(memory, snapshots)) {
+                    if (tail.queue != nullptr && memoryChanged(snapshots)) {
                         gpuLock.unlock();
                         const RecaptureScope recapture;
                         return draw(*tail.queue, tail.packet, submission, tail.packetOffset, rejected, *tail.split);
@@ -1751,7 +1762,7 @@ DrawVerdict Driver::finishDraw(DrawTail& tail, PerformanceTimer& timing) {
             }
             if (pipelined && pipelinedIndirect && record == lastDrawable && !gpuLock.owns_lock() && deferredLabels().labels.empty()) {
                 runCaptureCheckHook();
-                if (tail.queue != nullptr && capturedMemoryChanged(memory)) {
+                if (tail.queue != nullptr && memoryChanged()) {
                     const RecaptureScope recapture;
                     return draw(*tail.queue, tail.packet, submission, tail.packetOffset, rejected, *tail.split);
                 }
@@ -1777,7 +1788,7 @@ DrawVerdict Driver::finishDraw(DrawTail& tail, PerformanceTimer& timing) {
             lockForDraw();
             if (!recordedOne) {
                 runCaptureCheckHook();
-                if (tail.queue != nullptr && capturedMemoryChanged(memory, snapshots)) {
+                if (tail.queue != nullptr && memoryChanged(snapshots)) {
                     gpuLock.unlock();
                     const RecaptureScope recapture;
                     return draw(*tail.queue, tail.packet, submission, tail.packetOffset, rejected, *tail.split);
@@ -1823,7 +1834,7 @@ DrawVerdict Driver::finishDraw(DrawTail& tail, PerformanceTimer& timing) {
     }
     if (pipelined && (!drawParameters.indirect || pipelinedIndirect) && (tail.queue == nullptr || deferredLabels().labels.empty())) {
         runCaptureCheckHook();
-        if (capturedMemoryChanged(memory)) {
+        if (memoryChanged()) {
             const RecaptureScope recapture;
             if (tail.queue != nullptr) return draw(*tail.queue, tail.packet, submission, tail.packetOffset, rejected, *tail.split);
             restartFinishedDraw(tail);
@@ -1853,7 +1864,7 @@ DrawVerdict Driver::finishDraw(DrawTail& tail, PerformanceTimer& timing) {
     if (pipeline == nullptr && !gpuLock.owns_lock()) pipeline = localDevice->PrebuildDrawPipeline(graphics, stages);
     lockForDraw();
     runCaptureCheckHook();
-    if (tail.queue != nullptr && capturedMemoryChanged(memory, snapshots)) {
+    if (tail.queue != nullptr && memoryChanged(snapshots)) {
         gpuLock.unlock();
         const RecaptureScope recapture;
         return draw(*tail.queue, tail.packet, submission, tail.packetOffset, rejected, *tail.split);

@@ -74,10 +74,15 @@ public:
     std::shared_ptr<const ShaderRecompiler::ResourceCapture> Capture(const ShaderRecompiler::RecompileRequest& request, const ShaderRecompiler::SourceHandle* handle = nullptr);
     std::shared_ptr<const ShaderRecompiler::ResourceCapture> Capture(const ShaderRecompiler::PreparedShaderInvocation& invocation);
     [[nodiscard]] std::vector<ShaderRecompiler::MemoryRegion> Regions() const;
-    // The page regions read since the previous call (or construction), a word read again
-    // included, the initial regions excluded: one stage's own reads on the draw path's shared
-    // ShaderMemory (Regions() stays the union). The spans point into the pages, as Regions()'s do.
-    [[nodiscard]] std::vector<ShaderRecompiler::MemoryRegion> TakeRecentRegions();
+    using WordBlocks = std::vector<std::shared_ptr<const ShaderRecompiler::SrtGuestWords>>;
+    struct RecentReads {
+        std::vector<ShaderRecompiler::MemoryRegion> regions;
+        WordBlocks blocks;
+        [[nodiscard]] std::vector<ShaderRecompiler::MemoryRegion> Listed() const;
+    };
+    [[nodiscard]] RecentReads TakeRecentReads();
+    [[nodiscard]] std::vector<ShaderRecompiler::MemoryRegion> OwnRegions() const;
+    [[nodiscard]] WordBlocks ReferencedBlocks() const;
     // The driver's source handle memo outcomes, for the [capture] line (APS5_PROFILE_DRAW).
     static void CountHandleMemo(bool hit);
     struct SupplyCounts {
@@ -91,6 +96,7 @@ public:
     };
     static VouchCounts Vouches();
     static bool Vouched(PendingWriteQuery pending, std::uint64_t address, std::uint64_t bytes, const ShaderRecompiler::SrtWriteStamp& stamp, bool uncached = false);
+    static WordBlocks NotVouched(PendingWriteQuery pending, const WordBlocks& blocks);
     static std::uint64_t descriptorScope(void* context, std::size_t bytes);
 
 private:
@@ -163,7 +169,7 @@ private:
     bool place(std::uint64_t address, const std::uint32_t* values, std::uint64_t count, bool overwrite, bool recent);
     void spill(std::size_t index);
     void spillTouching(std::uint64_t begin, std::uint64_t end);
-    [[nodiscard]] std::vector<ShaderRecompiler::MemoryRegion> collect(bool recentOnly) const;
+    [[nodiscard]] std::vector<ShaderRecompiler::MemoryRegion> collect(bool recentOnly, bool referenced) const;
 
     // Regions given at construction (the registered shader's code and header), referenced as given:
     // the caller keeps them alive for as long as the capture is used.
@@ -213,6 +219,7 @@ struct SharedWords {
 };
 void AppendSharedWords(std::vector<SharedWords>& shared, std::size_t region, std::size_t first, std::span<const std::byte> bytes, std::span<const std::shared_ptr<const ShaderRecompiler::SrtGuestWords>> blocks);
 bool SameCapturedWords(std::span<const std::uint32_t> left, std::span<const SharedWords> leftShared, std::span<const std::uint32_t> right, std::span<const SharedWords> rightShared, std::size_t* compared = nullptr);
+void AppendWordRegions(const ShaderRecompiler::SrtGuestWords& block, std::vector<ShaderRecompiler::MemoryRegion>& regions);
 struct VouchedRegions {
     std::size_t begin = 0;
     std::size_t end = 0;

@@ -1157,6 +1157,16 @@ bool ShaderMemory::Vouched(PendingWriteQuery pending, std::uint64_t address, std
     return GuestMemory::UnchangedSince(address, static_cast<std::size_t>(bytes), stamp.generation);
 }
 
+ShaderMemory::WordBlocks ShaderMemory::NotVouched(PendingWriteQuery pending, const WordBlocks& blocks) {
+    WordBlocks open;
+    for (const auto& block : blocks) {
+        const bool good = block->low < block->high && Vouched(pending, block->low, block->high - block->low, ShaderRecompiler::LoadStamp(*block), true);
+        (good ? CaptureTotals().vouchedBlocks : CaptureTotals().refusedBlocks).fetch_add(1, std::memory_order_relaxed);
+        if (!good) open.push_back(block);
+    }
+    return open;
+}
+
 bool ShaderMemory::unchangedSince(void* context, std::uint64_t address, std::uint64_t bytes, const ShaderRecompiler::SrtWriteStamp& stamp) {
     return Vouched(static_cast<const ShaderMemory*>(context)->pendingSpan, address, bytes, stamp);
 }
@@ -1395,7 +1405,29 @@ std::shared_ptr<const ShaderRecompiler::ResourceCapture> ShaderMemory::capture(c
     return capture;
 }
 
-std::vector<ShaderRecompiler::MemoryRegion> ShaderMemory::collect(bool recentOnly) const {
+namespace {
+
+void AppendWords(std::uint64_t address, std::span<const std::uint32_t> words, std::vector<ShaderRecompiler::MemoryRegion>& regions) {
+    constexpr std::uint64_t PageBytes = 4096;
+    while (!words.empty()) {
+        const auto piece = std::min<std::size_t>(words.size(), static_cast<std::size_t>(PageBytes - address % PageBytes) / sizeof(std::uint32_t));
+        regions.push_back({address, std::as_bytes(words.first(piece))});
+        address += piece * sizeof(std::uint32_t);
+        words = words.subspan(piece);
+    }
+}
+
+}
+
+void AppendWordRegions(const ShaderRecompiler::SrtGuestWords& block, std::vector<ShaderRecompiler::MemoryRegion>& regions) {
+    std::size_t at = 0;
+    for (const auto& [address, count] : block.runs) {
+        AppendWords(address, std::span(block.words).subspan(at, count), regions);
+        at += count;
+    }
+}
+
+std::vector<ShaderRecompiler::MemoryRegion> ShaderMemory::collect(bool recentOnly, bool referenced) const {
     struct Cursor {
         const ShaderRecompiler::SrtGuestWords* words;
         std::size_t run;
@@ -1404,49 +1436,42 @@ std::vector<ShaderRecompiler::MemoryRegion> ShaderMemory::collect(bool recentOnl
     std::vector<Cursor> cursors;
     std::size_t runs = 0;
     for (const auto& entry : supplied) {
-        if ((recentOnly && !entry.recent) || entry.words->runs.empty()) continue;
+        if (!referenced || entry.words->runs.empty()) continue;
         cursors.push_back({entry.words.get(), 0u, 0u});
         runs += entry.words->runs.size() + entry.words->words.size() / PageWords;
     }
     std::vector<ShaderRecompiler::MemoryRegion> result;
     result.reserve((recentOnly ? 0u : initial.size()) + pages.size() + runs);
     auto next = recentOnly ? initial.end() : initial.begin();
-    const bool heap = cursors.size() > 1u;
     const auto later = [](const Cursor& left, const Cursor& right) {
         return left.words->runs[left.run].first > right.words->runs[right.run].first;
     };
-    if (heap) std::make_heap(cursors.begin(), cursors.end(), later);
+    std::make_heap(cursors.begin(), cursors.end(), later);
+    constexpr auto Past = std::numeric_limits<std::uint64_t>::max();
+    const auto firstOf = [](const Cursor& cursor) { return cursor.run < cursor.words->runs.size() ? cursor.words->runs[cursor.run].first : Past; };
+    const auto emitRuns = [&](Cursor& cursor, std::uint64_t limit) {
+        const auto& runs = cursor.words->runs;
+        const auto words = std::span(cursor.words->words);
+        for (; cursor.run < runs.size() && runs[cursor.run].first < limit; ++cursor.run) {
+            const auto [run, count] = runs[cursor.run];
+            AppendWords(run, words.subspan(cursor.at, count), result);
+            cursor.at += count;
+        }
+    };
     const auto emitBefore = [&](std::uint64_t address) {
         while (true) {
-            Cursor* lowest = heap && !cursors.empty() ? &cursors.front() : nullptr;
-            if (!heap) {
-                for (auto& cursor : cursors) {
-                    if (cursor.run < cursor.words->runs.size() && (lowest == nullptr || cursor.words->runs[cursor.run].first < lowest->words->runs[lowest->run].first)) lowest = &cursor;
-                }
-            }
-            const auto run = lowest != nullptr ? lowest->words->runs[lowest->run].first : std::numeric_limits<std::uint64_t>::max();
-            if (next != initial.end() && next->first < address && next->first < run) {
+            const auto other = next != initial.end() ? next->first : Past;
+            const auto run = cursors.empty() ? Past : firstOf(cursors.front());
+            if (other < address && other < run) {
                 result.push_back({next->first, next->second});
                 ++next;
-            } else if (lowest != nullptr && run < address) {
-                if (heap) {
-                    std::pop_heap(cursors.begin(), cursors.end(), later);
-                    lowest = &cursors.back();
-                }
-                const auto count = lowest->words->runs[lowest->run].second;
-                const auto words = std::span(lowest->words->words).subspan(lowest->at, count);
-                for (std::size_t done = 0; done < count;) {
-                    const auto at = run + done * sizeof(std::uint32_t);
-                    const auto piece = std::min<std::size_t>(count - done, (PageBytes - static_cast<std::size_t>(at % PageBytes)) / sizeof(std::uint32_t));
-                    result.push_back({at, std::as_bytes(words.subspan(done, piece))});
-                    done += piece;
-                }
-                lowest->at += count;
-                ++lowest->run;
-                if (heap) {
-                    if (lowest->run == lowest->words->runs.size()) cursors.pop_back();
-                    else std::push_heap(cursors.begin(), cursors.end(), later);
-                }
+            } else if (run < address) {
+                std::pop_heap(cursors.begin(), cursors.end(), later);
+                auto limit = std::min(address, other);
+                if (cursors.size() > 1u) limit = std::min(limit, firstOf(cursors.front()));
+                emitRuns(cursors.back(), std::max(limit, run + 1u));
+                if (firstOf(cursors.back()) == Past) cursors.pop_back();
+                else std::push_heap(cursors.begin(), cursors.end(), later);
             } else {
                 return;
             }
@@ -1467,14 +1492,36 @@ std::vector<ShaderRecompiler::MemoryRegion> ShaderMemory::collect(bool recentOnl
 }
 
 std::vector<ShaderRecompiler::MemoryRegion> ShaderMemory::Regions() const {
-    return collect(false);
+    return collect(false, true);
 }
 
-std::vector<ShaderRecompiler::MemoryRegion> ShaderMemory::TakeRecentRegions() {
-    auto result = collect(true);
+std::vector<ShaderRecompiler::MemoryRegion> ShaderMemory::OwnRegions() const {
+    return collect(false, false);
+}
+
+ShaderMemory::WordBlocks ShaderMemory::ReferencedBlocks() const {
+    WordBlocks blocks;
+    blocks.reserve(supplied.size());
+    for (const auto& entry : supplied) blocks.push_back(entry.words);
+    return blocks;
+}
+
+ShaderMemory::RecentReads ShaderMemory::TakeRecentReads() {
+    RecentReads recent;
+    recent.regions = collect(true, false);
     for (auto& [base, page] : pages) page->recent.Reset();
-    for (auto& entry : supplied) entry.recent = false;
-    return result;
+    for (auto& entry : supplied) {
+        if (entry.recent) recent.blocks.push_back(entry.words);
+        entry.recent = false;
+    }
+    return recent;
+}
+
+std::vector<ShaderRecompiler::MemoryRegion> ShaderMemory::RecentReads::Listed() const {
+    auto listed = regions;
+    for (const auto& block : blocks) AppendWordRegions(*block, listed);
+    if (!blocks.empty()) std::ranges::stable_sort(listed, {}, &ShaderRecompiler::MemoryRegion::guestAddress);
+    return listed;
 }
 
 void AppendSharedWords(std::vector<SharedWords>& shared, std::size_t region, std::size_t first, std::span<const std::byte> bytes, std::span<const std::shared_ptr<const ShaderRecompiler::SrtGuestWords>> blocks) {

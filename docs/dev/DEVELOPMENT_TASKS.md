@@ -1,11 +1,17 @@
 # Development tasks
 
+## After handling texture tables as one piece (2026-12-31)
+
+- In the next title log compare the packet thread's `capture` time per draw packet (210 µs before) and the commit thread's time per draw (373 to 398 µs) and per dispatch (265 µs). `ShaderMemory::collect`, the snapshot list of `finishDraw`, `OverlapsRange` and `dropReleasedTextures` should be gone from the samples.
+- Read `[bufferpool]`: the misses of the device pools (about 710 and 470 in ten seconds) should fall. If the run ends early or iOS reports memory trouble, go back to the old limit in `ProcessMemoryTrim` and `WorkingSetRoom::EmergencyAvailable` first.
+- The next cost of the packet thread is the recompiler's own work for each draw: the walk of the resource tables (about 97 µs per capture on the phone) and the copy of the whole result for a draw that differs only in its user data. Both are in `core/shader/recompiler`. A change there throws away the shader cache, so it needs the user's agreement and should be made in one go.
+- Compare the battery state in the ten second report with the moment the GPU becomes slow. Ask for one run without the charger and one with the phone cooler before drawing conclusions.
+- Lower resolution is still open, see below.
+
 ## After the grouped texture proof (2026-12-31)
 
 - In the next title log read `[rescache] settled textures`. If most textures are "proved one by one", find out which kind they are (views of storage images are the likely one) and group those as well. If many are "named by a change", look at what writes beside them.
 - Read `[rescache] revalidate of few/many textures`. It tells whether the remaining time is spent on waiting for writers, on images or on buffers, and whether the small sets matter more than the large ones.
-- If the user turned on *Ask for the fast cores (test)*, compare the clock, the share on the fast cores, the time per draw and the pictures in the windows before and after the `[thread-priority]` line at the title. Keep the switch, make it the default or remove it by that result. Watch for audio dropouts and missed touches.
-- `ResourceCache::dropReleasedTextures` still looks at every texture of every cached set when one texture is released (3 to 4 % of the commit thread's time).
 
 ## After the partial texture check (2026-12-31)
 

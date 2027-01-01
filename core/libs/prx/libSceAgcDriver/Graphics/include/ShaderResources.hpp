@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <limits>
 #include <list>
@@ -294,6 +295,39 @@ struct PresyncSurface {
     bool dccKeys;
 };
 
+class HeldTextures {
+public:
+    HeldTextures() = default;
+    explicit HeldTextures(std::size_t count) : bits(std::bit_ceil(std::max<std::size_t>(count * BitsPerTexture, 64u)) / 64u, 0u) {}
+    void Add(const Texture* texture) {
+        if (bits.empty() || texture == nullptr) return;
+        auto hash = mixed(texture);
+        for (unsigned probe = 0; probe < Probes; ++probe, hash >>= ProbeBits) bits[word(hash)] |= bit(hash);
+    }
+    [[nodiscard]] bool MayHold(const Texture* texture) const {
+        if (bits.empty()) return true;
+        auto hash = mixed(texture);
+        for (unsigned probe = 0; probe < Probes; ++probe, hash >>= ProbeBits) {
+            if ((bits[word(hash)] & bit(hash)) == 0u) return false;
+        }
+        return true;
+    }
+
+private:
+    static constexpr std::size_t BitsPerTexture = 16;
+    static constexpr unsigned Probes = 3;
+    static constexpr unsigned ProbeBits = 21;
+    static std::uint64_t mixed(const Texture* texture) {
+        auto hash = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(texture)) * 0x9e3779b97f4a7c15ull;
+        hash = (hash ^ (hash >> 32u)) * 0xd6e8feb86659fd93ull;
+        return hash ^ (hash >> 32u);
+    }
+    [[nodiscard]] std::size_t word(std::uint64_t hash) const { return static_cast<std::size_t>(hash / 64u) & (bits.size() - 1u); }
+    static std::uint64_t bit(std::uint64_t hash) { return std::uint64_t{1} << (hash % 64u); }
+
+    std::vector<std::uint64_t> bits;
+};
+
 class ShaderResources {
 public:
     ShaderResources(const Context& context, const ShaderRecompiler::RecompileResult& vertex, const ShaderRecompiler::RecompileResult& fragment, const ColorTarget& target, std::uint64_t indexAddress, std::size_t indexBytes);
@@ -430,6 +464,8 @@ public:
     bool ReadsImageRange(std::uint64_t address, std::size_t bytes) const;
     bool HasCachedStorageImages() const;
     bool HoldsReleasedTexture() const;
+    void IndexHeldTextures();
+    bool MayHoldAny(std::span<const Texture* const> released) const { return std::ranges::any_of(released, [&](const Texture* texture) { return heldTextures.MayHold(texture); }); }
     std::uint32_t TableElements() const { return tableElements[0] + tableElements[1]; }
     const std::vector<std::uint32_t>& LayoutKey() const { return layoutKey; }
     const std::vector<std::uint32_t>& FragmentLayoutKey() const { return fragmentLayoutKey; }
@@ -808,6 +844,7 @@ private:
     enum class IndexOutcome : std::uint8_t { Accepted, Partial, Fallback };
     IndexOutcome indexRevalidate(std::span<const CompiledShader> shaders, std::uint64_t serialBefore);
     void subscribeIndex(std::span<const CompiledShader> shaders);
+    void noteSampledStorage(const Texture* texture);
     void subscribeBuilt(std::span<const CompiledShader> shaders);
     void noteIndexProof(std::uint64_t generation, std::uint64_t serialBefore);
     bool reresolveElements(const std::vector<std::size_t>& elements, std::vector<std::size_t>& replacedElements);
@@ -914,6 +951,8 @@ private:
     std::uint64_t dispatchThreads = 0;
     std::optional<std::pair<std::uint64_t, std::size_t>> htileClear;
     std::vector<std::shared_ptr<Texture>> textures;
+    std::vector<std::shared_ptr<StorageTexture>> sampledStorage;
+    HeldTextures heldTextures;
     std::vector<bool> textureFirstLayer;
     std::unordered_set<std::size_t> arrayViewTextures;
     std::vector<bool> textureBaseLevel;
