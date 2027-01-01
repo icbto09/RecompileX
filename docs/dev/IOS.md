@@ -1761,18 +1761,15 @@ If the log ends without any report, something outside the app closed it. iOS usu
 
 ### Reading the types of a game
 
-`tools/ios/type-database` is a second LiveContainer tweak. RE Engine games keep a database of their types, methods and fields in the game's image, marked `TDB`. The tweak waits until the game runs, finds getters by their names and reads from the code of each getter where its value is stored. It writes to `player.log`, each line starting with `type-database:`:
+`tools/ios/type-database` is a second LiveContainer tweak. RE Engine games keep a database of their types, methods and fields in the game's image, marked `TDB`. The tweak waits until the game runs, finds getters by their names and reads from the code of each getter where its value is stored. It writes the code that works out the render size to `player.log`, each line starting with `type-database:`.
 
-- the methods of the camera's components that decide the render size and ray tracing, and the code of the upscaler and of the functions that use it or the render scale;
-- after five minutes, which of these components the current scene holds. It follows the objects from the main view and the main scene.
+After five minutes, when a game has reached its title screen, it follows the objects from the main view and the main scene to the camera's components and to the upscaler, and writes the code of the upscaler's functions. It then tries three changes of 50 seconds each, with ten seconds between them, and puts the old values back after each:
 
-It then tries three changes of 40 seconds each, with ten seconds between them, and puts the old values back after each:
+1. a picture of about a third of the output's width and height. The upscaler asks a virtual function for its scale, and the tweak puts a function of the game that returns a number close to one third in its place;
+2. the same with about a quarter;
+3. no motion blur, depth of field, god rays, bloom, lens flares, chromatic aberration, film grain and dynamic shadows.
 
-1. two thirds of the image quality of each `via.render.RenderOutput`;
-2. no `via.render.ExperimentalRayTrace`;
-3. half of the image quality and no ray tracing.
-
-The log says when each trial starts and ends, how often the game wrote another value during it, and which trials were left out. By the fifth minute a game has reached its title screen.
+The log says when each trial starts and ends, how often the game wrote another value during it, and which trials were left out.
 
 The tables have a fixed layout for versions 82 to 84, which the [REFramework](https://github.com/praydog/REFramework) project documents. Methods store the distance of their code from an unknown place. The tweak finds that place by trying every function start until the distances of 96 methods also lead to function starts.
 

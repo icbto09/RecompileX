@@ -181,7 +181,22 @@ void Run(Form form) {
     getter(UpscalerType, 2, "get_UpscalingQualityCount", {0x48, 0x8b, 0x3d, 0, 0, 0, 0, 0x48, 0x8b, 0x47, 0x08, 0x48, 0x8b, 0x00, 0x8b, 0x40, 0x20, 0xc3}, 1);
     getter(UpscalerType, 3, "get_EnableUpscaling", {0x48, 0x8b, 0x3d, 0, 0, 0, 0, 0x48, 0x8b, 0x47, 0x08, 0x8a, 0x40, 0x0c, 0xc3}, 1);
     getter(OutputType, 1, "get_ImageQuality", {0xc5, 0xfa, 0x10, 0x46, 0x68, 0xc3}, 0);
-    getter(ComponentType, 1, "get_Enabled", {0x55, 0x48, 0x89, 0xe5, 0x48, 0x89, 0xf7, 0x0f, 0xb6, 0x87, 0x31, 0, 0, 0, 0x5d, 0xc3}, 0);
+    getter(ComponentType, 1, "get_Enabled", {0xf6, 0x46, 0x30, 0x01, 0x0f, 0x95, 0xc0, 0xc3}, 0);
+    getter(ConfigType, 5, "get_BloomEnable", {0x55, 0x48, 0x89, 0xe5, 0x48, 0x89, 0xf7, 0x0f, 0xb6, 0x87, 0xd9, 0, 0, 0, 0x5d, 0xc3}, 0);
+    getter(ConfigType, 6, "get_GodRayEnable", {0x8a, 0x86, 0xda, 0, 0, 0, 0xc3}, 0);
+    const float numbers[] = {0.25f, 0.35f, 0.6f};
+    const auto numbersAt = builder.Place(numbers, sizeof(numbers));
+    std::vector<uint64_t> numberFunctions;
+    for (uint32_t index = 0; index < 3; ++index) {
+        std::vector<uint8_t> code{0xc5, 0xfa, 0x10, 0x05, 0, 0, 0, 0, 0xc3};
+        if (index == 1) code = {0x55, 0x48, 0x89, 0xe5, 0xc5, 0xfa, 0x10, 0x05, 0, 0, 0, 0, 0x5d, 0xc3};
+        const uint32_t place = index == 1 ? 8 : 4;
+        const auto at = Function(builder, code);
+        const auto toNumber = static_cast<int32_t>(static_cast<int64_t>(numbersAt + index * 4) - static_cast<int64_t>(at + place + 4));
+        std::memcpy(builder.bytes.data() + at + place, &toNumber, 4);
+        numberFunctions.push_back(at);
+        Host::functions.insert(at);
+    }
     getter(ManagerType, 1, "get_MainView", {0x48, 0x8b, 0x05, 0, 0, 0, 0, 0x48, 0x8b, 0x80, 0x88, 0, 0, 0, 0xc3}, 2);
     getter(ManagerType, 2, "get_MainScene", {0x48, 0x8b, 0x05, 0, 0, 0, 0, 0x48, 0x8b, 0x80, 0x90, 0, 0, 0, 0xc3}, 2);
     for (const auto function : functions) Host::functions.insert(function);
@@ -227,7 +242,7 @@ void Run(Form form) {
     const std::pair<uint32_t, uint64_t> tables[] = {{0x68, typesAt}, {0x70, place(typeDetails)}, {0x78, place(methods)}, {0x80, place(methodDetails)}, {0x88, place(fields)},
         {0x90, place(fieldDetails)}, {0xb0, parametersAt}, {0xd8, pool}, {0xe0, place(data)}};
     const auto global = builder.Place(std::vector<uint8_t>(64, 0).data(), 64);
-    const auto table = builder.Place(std::vector<uint8_t>(128, 0).data(), 128);
+    const auto table = builder.Place(std::vector<uint8_t>(0x400, 0).data(), 0x400);
     builder.bytes.resize(builder.bytes.size() + 0x1000);
     auto* const bytes = builder.bytes.data();
     const auto distance = static_cast<int32_t>(static_cast<int64_t>(global) - static_cast<int64_t>(instance + 11));
@@ -333,24 +348,34 @@ void Run(Form form) {
     output[13] = 0xaaaaaaaa3f800000u;
     otherOutput[13] = 0x3e000000u;
     static constexpr const char* Wanted[] = {type_database::Trials<Host>::Output, type_database::Trials<Host>::RayTrace, nullptr};
+    std::vector<uint64_t> scaler(16, 0);
+    const auto scalerTable = table + 64;
+    choice[7] = addressOf(scaler);
+    scaler[0] = address(scalerTable);
+    put(scalerTable + 0x120, address(functions[7]));
     type_database::Trials<Host> trials(image, reader);
     trials.Show();
     Check(Line("render scale 0x3f800000 upscaler enabled 0x1 algorithm unknown quality 0x3", "") != nullptr, "the settings are not shown");
+    Check(trials.FindUpscaler(), "the upscaler was not found");
     type_database::Objects<Host> objects(reader, Wanted);
     trials.Meet(objects);
-    Check(objects.Count() == 3 && Line("met via.render.RenderOutput", " value 0x3f800000") != nullptr && Line("met via.render.ExperimentalRayTrace", " value 0x1") != nullptr, "the camera's components were not met");
+    Check(objects.Count() == 3 && Line("met via.render.RenderOutput", " value 0x3f800000") != nullptr && Line("met via.render.ExperimentalRayTrace", " value 0xff") != nullptr, "the camera's components were not met");
     int looks = 0;
     Host::waits = -100;
     const auto until = [&](auto check) { return [&looks, check] { check(); return ++looks % 4 == 0; }; };
+    const auto scaleEntry = [&] {
+        uint64_t value = 0;
+        std::memcpy(&value, bytes + scalerTable + 0x120, sizeof(value));
+        return value;
+    };
     bool seen = false;
-    Check(trials.Smaller(objects, 0.5f, until([&] { seen = seen || output[13] == 0xaaaaaaaa3f000000u; })) && seen && output[13] == 0xaaaaaaaa3f800000u && otherOutput[13] == 0x3e000000u, "the render output was not made smaller and put back");
+    Check(trials.Smaller(1.0f / 3.0f, 0.45f, until([&] { seen = seen || scaleEntry() == address(numberFunctions[1]); })) && seen && scaleEntry() == address(functions[7]), "the picture was not made smaller and put back");
+    Check(Line("number function", hex("", numberFunctions[1]) + "returns 0x3eb33333") != nullptr, "the wrong number function was chosen");
+    Check(!trials.Smaller(0.1f, 0.15f, until([] {})) && scaleEntry() == address(functions[7]), "a number that is too far away was chosen");
+    object[0xd8 / 8] = 0xff00ff0101ffu;
     seen = false;
-    Check(trials.NoRayTracing(objects, until([&] { seen = seen || rayTrace[6] == 0xff00ff; rayTrace[6] = 0xff01ff; })) && seen && rayTrace[6] == 0xff01ff, "ray tracing was not turned off and on");
-    Check(Line("trial ends: no ray tracing, stored 3 times", "") != nullptr, "corrections are not counted");
-    rayTrace[0] = 0;
-    seen = false;
-    Check(!trials.NoRayTracing(objects, until([] {})), "an object that is gone was changed");
-    Check(trials.Together(objects, 0.5f, until([&] { seen = seen || output[13] == 0xaaaaaaaa3f000000u; })) && seen && rayTrace[6] == 0xff01ff, "the settings were not tried together");
+    Check(trials.FewerEffects(until([&] { seen = seen || object[0xd8 / 8] == 0xff00ff0000ffu; object[0xd8 / 8] |= 0x0100u; })) && seen && object[0xd8 / 8] == 0xff00ff0101ffu, "the effects were not turned off and on");
+    Check(Line("trial ends: fewer effects, stored 1 3 times", "") != nullptr, "corrections are not counted");
     lines.clear();
     type_database::CodeSearch<Host> search(image, reader);
     Check(trials.Upscaler() == global + 8 && trials.RateField() == 0x2a0, "the places for the code search are wrong");

@@ -23,7 +23,7 @@ It worked on the phone. All of these values are plain memory that the getters re
 | --- | --- | --- |
 | render scale | `via.render.Renderer`, field `0x12a0` | 1.0 |
 | upscaler | on, algorithm 3, quality 4 | 1920x1080 for 3840x2160, so half of each side |
-| ray tracing of indirect light, reflections and transparent surfaces | `via.render.RenderConfig`, `0xf4`, `0xf5`, `0xf7` | on |
+| ray tracing of indirect light, reflections and transparent surfaces | `via.render.RenderConfig`, `0xf4`, `0xf5`, `0xf7` | allowed, but the camera's component is off |
 | ray traced shadows | `via.render.RenderConfig`, `0xf6` | off |
 
 The trial of a lower render scale did not run, because the tweak expected the scale inside the configuration object and it belongs to the renderer. The third version reads the place from the code of each getter.
@@ -31,6 +31,13 @@ The trial of a lower render scale did not run, because the tweak expected the sc
 Its trials ran and changed nothing. With two thirds of the renderer's scale, and with the three ray tracing switches off, the title kept its image sizes, its number of draws and dispatches and its GPU time (140 to 165 ms per picture), and the game did not write the values back. So the engine does not read these values for each picture while its upscaler is on. The upscaler already has its lowest quality, 4 of 0 to 4 ("Performance"). The value 3 in the table is its algorithm.
 
 The engine also has an image quality for each render output of a camera (`via.render.RenderOutput`, `0x68`) and a ray tracing component on the camera (`via.render.ExperimentalRayTrace`). REFramework changes both while other games of this engine run. The fourth version finds these components in the running scene and tries them, and writes the code that works out the render size to the log, so that the next step does not depend on a guess.
+
+It found one render output and one ray tracing component. The game wrote its own image quality back for each picture, so that trial changed nothing. The logged code explains the earlier results:
+
+- `0xb9ba40` works out the scale of each render output. It multiplies the renderer's scale with the output's quality, and then replaces the product with the upscaler's scale when the upscaler is on. The upscaler gives this scale through the virtual function at `0x120` of its table. Only this function decides the size while the upscaler is on.
+- `app.CameraBlender::applyRenderSetting` (`0xb29600`) writes the output's quality for each picture, and it sees ray tracing as on when bit 0 of field `0x30` of the component is set. That bit is clear on the title (`0x24`), so the title runs without ray tracing in the frame rate mode, and there is nothing to gain from turning it off there.
+
+The log also shows that a faster GPU alone does not help. For about a minute the GPU took 55 to 60 ms per picture instead of 145 to 165 ms, and the title still ran at 5 to 6 pictures per second, because the processor was slower in that minute. Work has to go away on both sides. The fifth version of the tweak therefore tries two smaller scales through the upscaler's function, which shows how much of the time depends on the number of pixels, and then the title without its optional effects.
 
 On the title, draws take 67 ms of about 158 ms of GPU time per picture, image copies 23 ms and compute programs most of the rest.
 

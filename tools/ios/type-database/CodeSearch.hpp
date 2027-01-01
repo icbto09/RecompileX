@@ -85,7 +85,7 @@ public:
 private:
     static constexpr uint32_t MostFunctions = 3000;
     static constexpr uint32_t MostFar = 400;
-    static constexpr uint32_t Largest = 6144;
+    static constexpr uint32_t Largest = 16384;
     static constexpr uint32_t Window = 640;
 
     Image image_;
