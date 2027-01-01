@@ -41,6 +41,7 @@ NSString* const DrawThreadsKey = @"RXDrawOnMoreCores";
 NSString* const GraphicsPassesKey = @"RXFasterGraphicsPasses";
 NSString* const DisplayRateKey = @"RXHoldDisplayRate";
 NSString* const ShaderMathKey = @"RXFasterShaderMath";
+NSString* const FastCoresKey = @"RXFastCoresWhenSlow";
 NSString* const HiddenGamesKey = @"RXHiddenGames";
 NSString* const FileGamePrefix = @"RecompileX-Game-";
 NSString* const FileGameSuffix = @".dylib.disabled";
@@ -690,6 +691,27 @@ BOOL AttachWindow(UIWindow* window) {
 
 @end
 
+@interface RxFastCores : NSObject
+@end
+
+@implementation RxFastCores
+
++ (BOOL)enabled {
+    return [[NSUserDefaults standardUserDefaults] boolForKey:FastCoresKey];
+}
+
++ (void)setEnabled:(BOOL)enabled {
+    [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:FastCoresKey];
+}
+
++ (void)apply {
+    const BOOL enabled = [RxFastCores enabled];
+    Report(enabled ? @"the drawing threads ask for the fast cores after 40 slow seconds" : @"the phone chooses the cores of the drawing threads");
+    if (enabled) setenv("APS5_REALTIME_AFTER_SLOW_WINDOWS", "4", 0);
+}
+
+@end
+
 @interface RxDisplayRate : NSObject
 @property(nonatomic, strong) CADisplayLink* link;
 @property(nonatomic, assign) NSUInteger refreshes;
@@ -870,7 +892,7 @@ BOOL AttachWindow(UIWindow* window) {
 }
 
 - (NSInteger)tableView:(UITableView*)tableView numberOfRowsInSection:(NSInteger)section {
-    if (section != 0) return 5;
+    if (section != 0) return 6;
     return self.games.count > 0 ? static_cast<NSInteger>(self.games.count) : 1;
 }
 
@@ -880,16 +902,16 @@ BOOL AttachWindow(UIWindow* window) {
 
 - (NSString*)tableView:(UITableView*)tableView titleForFooterInSection:(NSInteger)section {
     if (section == 0) return @"Copy each game's folder, the one with eboot.bin and sce_sys, into this app's Documents folder. Swipe left on a game to remove it. Pull down to refresh.";
-    return @"In a game, tap the screen with three fingers for the RecompileX menu: display size, diagnostics and quitting to this library. If a game stops or shows a wrong picture, switch \"Faster graphics passes\" off first, then \"Draw on more cores\". All switches except diagnostics count from the next start.\n\n\"Faster shader math\" makes a game's shaders smaller. The first start with it prepares all of them again, which can take many minutes and needs more storage. The present ones are kept, so switching it off brings them back at once.";
+    return @"In a game, tap the screen with three fingers for the RecompileX menu: display size, diagnostics and quitting to this library. If a game stops or shows a wrong picture, switch \"Faster graphics passes\" off first, then \"Draw on more cores\". All switches except diagnostics count from the next start.\n\n\"Faster shader math\" makes a game's shaders smaller. The first start with it prepares all of them again, which can take many minutes and needs more storage. The present ones are kept, so switching it off brings them back at once.\n\n\"Ask for the fast cores\" is a test for slow scenes and works with the diagnostics tweak. After 40 slow seconds the two threads that draw the game ask the phone for its fast cores, until the game closes.";
 }
 
 - (UITableViewCell*)tableView:(UITableView*)tableView cellForRowAtIndexPath:(NSIndexPath*)indexPath {
     if (indexPath.section == 1) {
         UITableViewCell* cell = [tableView dequeueReusableCellWithIdentifier:@"setting" forIndexPath:indexPath];
         UIListContentConfiguration* content = [UIListContentConfiguration valueCellConfiguration];
-        NSArray<NSString*>* names = @[@"Show diagnostics in games", @"Draw on more cores", @"Faster graphics passes", @"Hold the display at its maximum rate", @"Faster shader math"];
-        const BOOL states[] = {[RxDiagnostics enabled], [RxDrawThreads enabled], [RxGraphicsPasses enabled], [RxDisplayRate enabled], [RxShaderMath enabled]};
-        const SEL actions[] = {@selector(toggleDiagnostics:), @selector(toggleDrawThreads:), @selector(toggleGraphicsPasses:), @selector(toggleDisplayRate:), @selector(toggleShaderMath:)};
+        NSArray<NSString*>* names = @[@"Show diagnostics in games", @"Draw on more cores", @"Faster graphics passes", @"Hold the display at its maximum rate", @"Faster shader math", @"Ask for the fast cores (test)"];
+        const BOOL states[] = {[RxDiagnostics enabled], [RxDrawThreads enabled], [RxGraphicsPasses enabled], [RxDisplayRate enabled], [RxShaderMath enabled], [RxFastCores enabled]};
+        const SEL actions[] = {@selector(toggleDiagnostics:), @selector(toggleDrawThreads:), @selector(toggleGraphicsPasses:), @selector(toggleDisplayRate:), @selector(toggleShaderMath:), @selector(toggleFastCores:)};
         content.text = names[static_cast<NSUInteger>(indexPath.row)];
         cell.contentConfiguration = content;
         UISwitch* toggle = [[UISwitch alloc] init];
@@ -1014,6 +1036,10 @@ BOOL AttachWindow(UIWindow* window) {
 
 - (void)toggleShaderMath:(UISwitch*)toggle {
     [RxShaderMath setEnabled:toggle.on];
+}
+
+- (void)toggleFastCores:(UISwitch*)toggle {
+    [RxFastCores setEnabled:toggle.on];
 }
 
 @end
@@ -1421,6 +1447,7 @@ BOOL AttachWindow(UIWindow* window) {
     [RxDrawThreads apply];
     [RxGraphicsPasses apply];
     [RxShaderMath apply];
+    [RxFastCores apply];
     if (NSString* roots = [NSBundle.mainBundle pathForResource:@"TrustedRoots" ofType:@"pem"]; roots != nil) setenv("SSL_CERT_FILE", roots.fileSystemRepresentation, 0);
     if (chdir(root.fileSystemRepresentation) != 0) {
         [self report:@"Cannot open the game's folder."];

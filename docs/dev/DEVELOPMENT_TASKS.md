@@ -1,5 +1,12 @@
 # Development tasks
 
+## After the grouped texture proof (2026-12-31)
+
+- In the next title log read `[rescache] settled textures`. If most textures are "proved one by one", find out which kind they are (views of storage images are the likely one) and group those as well. If many are "named by a change", look at what writes beside them.
+- Read `[rescache] revalidate of few/many textures`. It tells whether the remaining time is spent on waiting for writers, on images or on buffers, and whether the small sets matter more than the large ones.
+- If the user turned on *Ask for the fast cores (test)*, compare the clock, the share on the fast cores, the time per draw and the pictures in the windows before and after the `[thread-priority]` line at the title. Keep the switch, make it the default or remove it by that result. Watch for audio dropouts and missed touches.
+- `ResourceCache::dropReleasedTextures` still looks at every texture of every cached set when one texture is released (3 to 4 % of the commit thread's time).
+
 ## After the partial texture check (2026-12-31)
 
 - In the next title log, compare the `[rescache] revalidate` line with `fb9af861`: full walks for "memory changed" should fall from about 750 to few, and "proved after refreshing only what changed" should take their place. If many still walk, look at whether more than a quarter of the set changed or a snapshot texture was replaced.

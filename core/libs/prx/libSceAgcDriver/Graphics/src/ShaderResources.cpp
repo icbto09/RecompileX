@@ -312,8 +312,14 @@ void countIndex(IndexCount which, std::uint64_t amount = 1) {
     IndexCounts()[which].fetch_add(amount, std::memory_order_relaxed);
 }
 
+std::atomic<std::uint64_t>& ReleaseSerial() {
+    static std::atomic<std::uint64_t> serial{1};
+    return serial;
+}
+
 void markReleased(const std::shared_ptr<Texture>& texture) {
     texture->MarkReleased();
+    ReleaseSerial().fetch_add(1, std::memory_order_release);
     TexturesReleased().store(true, std::memory_order_release);
 }
 
@@ -4505,6 +4511,20 @@ struct RevalidateProfile {
     std::atomic<std::uint64_t> perUsePartial{0};
     std::atomic<std::uint64_t> changedRefreshed{0};
     std::atomic<std::uint64_t> changedElements{0};
+    struct Steps {
+        std::atomic<std::uint64_t> calls{0};
+        std::atomic<std::uint64_t> writers{0};
+        std::atomic<std::uint64_t> proof{0};
+        std::atomic<std::uint64_t> buffers{0};
+    };
+    std::array<Steps, 2> steps{};
+    std::atomic<std::uint64_t> settledProofs{0};
+    std::atomic<std::uint64_t> settledTextures{0};
+    std::atomic<std::uint64_t> settledSpans{0};
+    std::atomic<std::uint64_t> settledAreas{0};
+    std::atomic<std::uint64_t> settledOthers{0};
+    std::atomic<std::uint64_t> settledSuspects{0};
+    std::atomic<std::uint64_t> settledGroups{0};
     std::atomic<std::uint64_t> importSkips{0};
     // Elements with DCC keys the fast path accepted through the images' key proofs.
     std::atomic<std::uint64_t> keysProven{0};
@@ -4616,6 +4636,20 @@ bool ChangedRefreshEnabled() {
     return enabled;
 }
 
+constexpr std::size_t ManyTextures = 48;
+
+std::size_t SettledProofsFrom() {
+    static const std::size_t textures = [] {
+        const char* value = std::getenv("APS5_SETTLED_PROOFS_FROM");
+        return value != nullptr ? static_cast<std::size_t>(std::strtoull(value, nullptr, 10)) : ManyTextures;
+    }();
+    return textures;
+}
+
+bool SettledProofs() {
+    return SettledProofsFrom() != 0;
+}
+
 bool PerUsePartialWalk() {
     static const bool enabled = std::getenv("APS5_NO_PER_USE_PARTIAL_WALK") == nullptr;
     return enabled;
@@ -4634,6 +4668,24 @@ bool SameKeySurface(const StorageTexture* source, const GuestTextureResource& re
     if (source == nullptr) return false;
     const auto& own = source->Descriptor();
     return own.dccAddress == resource.dccAddress && source->GuestBytes() == guestBytes && own.format == resource.format && own.dccAlphaOnMsb == resource.dccAlphaOnMsb;
+}
+
+struct RevalidateSteps {
+    std::chrono::steady_clock::time_point start;
+    std::chrono::steady_clock::time_point written;
+    std::chrono::steady_clock::time_point proved;
+};
+
+void countRevalidateSteps(std::size_t textures, const RevalidateSteps& steps) {
+    const auto now = std::chrono::steady_clock::now();
+    const auto written = steps.written < steps.start ? now : steps.written;
+    const auto proved = steps.proved < steps.start ? now : steps.proved;
+    const auto spent = [](auto from, auto to) { return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(to - from).count()); };
+    auto& sum = Revalidations().steps[textures < ManyTextures ? 0 : 1];
+    sum.calls.fetch_add(1, std::memory_order_relaxed);
+    sum.writers.fetch_add(spent(steps.start, written), std::memory_order_relaxed);
+    sum.proof.fetch_add(spent(written, proved), std::memory_order_relaxed);
+    sum.buffers.fetch_add(spent(proved, now), std::memory_order_relaxed);
 }
 
 void countRevalidate(bool fast, bool ok, std::chrono::steady_clock::time_point start) {
@@ -4674,6 +4726,18 @@ void countRevalidate(bool fast, bool ok, std::chrono::steady_clock::time_point s
         profile.refusedSurfaces.clear();
     }
     AgcDriver::ProfilePrint_nid_no_patch("[rescache] revalidate (10 s): %llu calls %.1f ms: fast %llu, full %llu, failed %llu; fast-fail by reason:%s; full walks: T1 refreshed %llu (%llu storage images, %llu view sources, %llu views served by their own pending source, %llu overlaps left by the refresh accepted), full by reason:%s, T1 fallback by reason:%s, proofs verified %llu; fast-fail pending image: own 0 (the query excepts the own object), foreign %llu, snapshot %llu, T1 eligible %llu; keys proven: %llu sampled, %llu storage; epoch gate: %llu registry scans skipped, %llu import loops skipped; lookup log: %llu builds and full walks kept their records past the bound; full walk ms by reason:%s; collect refusals: sampled %llu, storage %llu (uncommitted pages %llu, unwatched %llu, other %llu) over %llu surfaces, %.1f MiB; per-use partial walks %llu; proved after refreshing only what changed %llu (%llu elements)\n", static_cast<unsigned long long>(profile.calls.exchange(0, std::memory_order_relaxed)), profile.nanoseconds.exchange(0, std::memory_order_relaxed) / 1e6, static_cast<unsigned long long>(profile.fast.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(profile.full.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(profile.failed.exchange(0, std::memory_order_relaxed)), reasons.c_str(), static_cast<unsigned long long>(profile.ownRefreshed.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(profile.ownStorageRefreshes.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(profile.ownViewRefreshes.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(profile.ownSourceViews.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(profile.refreshedOverlaps.exchange(0, std::memory_order_relaxed)), fullReasons.c_str(), fallbacks.c_str(), static_cast<unsigned long long>(profile.proofsVerified.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(profile.pendingForeign.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(profile.pendingSnapshot.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(profile.pendingT1Eligible.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(profile.keysProven.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(profile.storageKeysProven.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(profile.serialSkips.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(profile.importSkips.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(lookupBuildsPastBound.exchange(0, std::memory_order_relaxed)), walkMs.c_str(), static_cast<unsigned long long>(profile.refusedSampled.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(profile.refusedStorage.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(profile.refusedUncommitted.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(profile.refusedUnwatched.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(profile.refusedOther.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(refusedSurfaces), static_cast<double>(refusedBytes) / 1048576.0, static_cast<unsigned long long>(profile.perUsePartial.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(profile.changedRefreshed.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(profile.changedElements.exchange(0, std::memory_order_relaxed)));
+    for (std::size_t large = 0; large < profile.steps.size(); ++large) {
+        auto& sum = profile.steps[large];
+        const auto calls = sum.calls.exchange(0, std::memory_order_relaxed);
+        const auto milliseconds = [](std::atomic<std::uint64_t>& total) { return static_cast<double>(total.exchange(0, std::memory_order_relaxed)) / 1e6; };
+        const auto writers = milliseconds(sum.writers);
+        const auto proof = milliseconds(sum.proof);
+        const auto buffers = milliseconds(sum.buffers);
+        AgcDriver::ProfilePrint_nid_no_patch("[rescache] revalidate of %s textures (10 s): %llu calls, waiting for writers %.1f ms, images %.1f ms, buffers %.1f ms\n", large != 0 ? "many" : "few", static_cast<unsigned long long>(calls), writers, proof, buffers);
+    }
+    if (const auto proofs = profile.settledProofs.exchange(0, std::memory_order_relaxed); proofs != 0) {
+        AgcDriver::ProfilePrint_nid_no_patch("[rescache] settled textures (10 s): %llu proofs over %llu textures in %llu spans of %llu areas, %llu proved one by one, %llu named by a change; %llu sets grouped\n", static_cast<unsigned long long>(proofs), static_cast<unsigned long long>(profile.settledTextures.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(profile.settledSpans.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(profile.settledAreas.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(profile.settledOthers.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(profile.settledSuspects.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(profile.settledGroups.exchange(0, std::memory_order_relaxed)));
+    }
     if (!GuestMemory::WriteIndexEnabled()) return;
     const auto index = GuestMemory::WriteIndexCounted();
     GuestMemory::ResetWriteIndexCounts();
@@ -4807,6 +4871,7 @@ bool ShaderResources::recordsEveryTexture() const {
 // ValidatedSurface); the last record of an object is the freshest.
 void ShaderResources::captureValidation(bool spaceReusable) {
     depthSerialSeen = 0;
+    settled = {};
     if (!keepsTemplateRecords() && !(spaceReusable && !RuntimeSwitches::Set(RuntimeSwitch::NoSpaceReuseRecords))) {
         validatedTextures.clear();
         lookupLog().clear();
@@ -4875,6 +4940,183 @@ std::size_t ShaderResources::LookupLogCapacity() {
     return lookupLog().capacity();
 }
 
+bool ShaderResources::settles(const ValidatedSurface& surface) {
+    return surface.valid && !surface.depth && surface.source == nullptr && surface.resource.dccAddress == 0 && surface.keys == DccKeys::Uncompressed && surface.committedGeneration == 0 && surface.generation != 0 && surface.bytes != 0 && surface.bytes <= std::numeric_limits<std::uint64_t>::max() - surface.resource.baseAddress;
+}
+
+void ShaderResources::groupSettled() {
+    constexpr std::uint64_t SpanGapBytes = 65536;
+    constexpr std::uint64_t AreaGapBytes = std::uint64_t{4} << 20u;
+    settled = {};
+    for (std::size_t i = 0; i < validatedTextures.size(); ++i) {
+        if (settles(validatedTextures[i])) settled.order.push_back(static_cast<std::uint32_t>(i));
+        else settled.others.push_back(i);
+    }
+    std::ranges::sort(settled.order, {}, [&](std::uint32_t element) { return validatedTextures[element].resource.baseAddress; });
+    const auto join = [](std::vector<std::pair<std::uint64_t, std::uint64_t>>& groups, std::vector<SettledRun>& runs, std::uint64_t begin, std::uint64_t end, std::size_t index, std::uint64_t most) {
+        const auto reached = groups.empty() ? 0 : groups.back().second;
+        if (!groups.empty() && (begin <= reached || (begin - reached <= most && GuestMemory::Watched(reached, static_cast<std::size_t>(begin - reached))))) {
+            groups.back().second = std::max(reached, end);
+            ++runs.back().count;
+            return;
+        }
+        groups.emplace_back(begin, end);
+        runs.push_back({static_cast<std::uint32_t>(index), 1u});
+    };
+    for (std::size_t k = 0; k < settled.order.size(); ++k) {
+        const auto& surface = validatedTextures[settled.order[k]];
+        join(settled.spans, settled.spanElements, surface.resource.baseAddress, surface.resource.baseAddress + surface.bytes, k, SpanGapBytes);
+    }
+    for (std::size_t k = 0; k < settled.spans.size(); ++k) join(settled.areas, settled.areaSpans, settled.spans[k].first, settled.spans[k].second, k, AreaGapBytes);
+    settled.spans.shrink_to_fit();
+    settled.spanElements.shrink_to_fit();
+    settled.areas.shrink_to_fit();
+    settled.areaSpans.shrink_to_fit();
+    settled.others.shrink_to_fit();
+    settled.grouped = true;
+    if (BuildProfiled()) Revalidations().settledGroups.fetch_add(1, std::memory_order_relaxed);
+}
+
+void ShaderResources::unsettledTextures(std::uint64_t depthSerial, bool registryUnchanged, std::vector<std::size_t>& unsettled, SettledProof& proof) {
+    unsettled.assign(settled.others.begin(), settled.others.end());
+    const auto addressOf = [&](std::uint32_t element) { return validatedTextures[element].resource.baseAddress; };
+    const auto elementsOf = [&](std::size_t span) { return std::span(settled.order).subspan(settled.spanElements[span].first, settled.spanElements[span].count); };
+    if (proof.releases != settled.releases) {
+        for (const auto element : settled.order) {
+            if (textures[element]->Released()) unsettled.push_back(element);
+        }
+    }
+    if (depthSerialSeen != depthSerial) {
+        struct DepthTag {};
+        auto& depth = ThreadScratch<std::vector<std::uint64_t>, DepthTag>();
+        DepthSurfaceAddresses(depth);
+        for (const auto address : depth) {
+            const auto at = std::ranges::equal_range(settled.order, address, {}, addressOf);
+            unsettled.insert(unsettled.end(), at.begin(), at.end());
+        }
+    }
+    struct IndicesTag {};
+    auto& indices = ThreadScratch<std::vector<std::size_t>, IndicesTag>();
+    struct SpansTag {};
+    auto& spans = ThreadScratch<std::vector<std::size_t>, SpansTag>();
+    struct ElementsTag {};
+    auto& elements = ThreadScratch<std::vector<std::uint32_t>, ElementsTag>();
+    if (!settled.spans.empty() && StaleDepthPlanesOver(settled.spans.front().first, settled.areas.back().second)) {
+        for (std::size_t span = 0; span < settled.spans.size(); ++span) {
+            const auto [begin, end] = settled.spans[span];
+            if (FlushDepthPlanes(begin, static_cast<std::size_t>(end - begin)).empty()) continue;
+            const auto all = elementsOf(span);
+            unsettled.insert(unsettled.end(), all.begin(), all.end());
+        }
+    }
+    proof.generation = GuestMemory::CollectWritesAll(settled.spans, indices);
+    proof.refused = !indices.empty();
+    for (const auto span : indices) {
+        const auto all = elementsOf(span);
+        unsettled.insert(unsettled.end(), all.begin(), all.end());
+    }
+    struct QueriesTag {};
+    auto& queries = ThreadScratch<std::vector<GuestMemory::UnchangedQuery>, QueriesTag>();
+    const auto query = [&](const std::pair<std::uint64_t, std::uint64_t>& range) { queries.push_back({range.first, static_cast<std::size_t>(range.second - range.first), settled.generation}); };
+    const auto spansOf = [&](std::size_t area) {
+        const auto [first, count] = settled.areaSpans[area];
+        for (std::uint32_t k = 0; k < count; ++k) spans.push_back(first + k);
+    };
+    queries.clear();
+    for (const auto& area : settled.areas) query(area);
+    if (!GuestMemory::UnchangedSinceAll(queries)) {
+        GuestMemory::ChangedSince(queries, indices);
+        spans.clear();
+        for (const auto area : indices) spansOf(area);
+        queries.clear();
+        for (const auto span : spans) query(settled.spans[span]);
+        GuestMemory::ChangedSince(queries, indices);
+        queries.clear();
+        elements.clear();
+        for (const auto k : indices) {
+            for (const auto element : elementsOf(spans[k])) {
+                query({addressOf(element), addressOf(element) + validatedTextures[element].bytes});
+                elements.push_back(element);
+            }
+        }
+        GuestMemory::ChangedSince(queries, indices);
+        for (const auto k : indices) unsettled.push_back(elements[k]);
+    }
+    if (!registryUnchanged) {
+        struct RegionsTag {};
+        auto& regions = ThreadScratch<std::vector<StorageTexture::PendingQuery>, RegionsTag>();
+        regions.clear();
+        for (const auto& [begin, end] : settled.areas) regions.push_back({begin, end, nullptr, nullptr, false});
+        if (!regions.empty()) StorageTexture::ScanPending(regions);
+        spans.clear();
+        for (std::size_t area = 0; area < regions.size(); ++area) {
+            if (regions[area].overlaps) spansOf(area);
+        }
+        regions.clear();
+        for (const auto span : spans) regions.push_back({settled.spans[span].first, settled.spans[span].second, nullptr, nullptr, false});
+        if (!regions.empty()) StorageTexture::ScanPending(regions);
+        elements.clear();
+        for (std::size_t k = 0; k < regions.size(); ++k) {
+            if (!regions[k].overlaps) continue;
+            const auto all = elementsOf(spans[k]);
+            elements.insert(elements.end(), all.begin(), all.end());
+        }
+        regions.clear();
+        for (const auto element : elements) regions.push_back({addressOf(element), addressOf(element) + validatedTextures[element].bytes, nullptr, nullptr, false});
+        if (!regions.empty()) StorageTexture::ScanPending(regions);
+        for (std::size_t k = 0; k < regions.size(); ++k) {
+            if (regions[k].overlaps) unsettled.push_back(elements[k]);
+        }
+    }
+    std::ranges::sort(unsettled);
+    const auto repeated = std::ranges::unique(unsettled);
+    unsettled.erase(repeated.begin(), repeated.end());
+    if (!BuildProfiled()) return;
+    auto& profile = Revalidations();
+    profile.settledProofs.fetch_add(1, std::memory_order_relaxed);
+    profile.settledTextures.fetch_add(settled.order.size(), std::memory_order_relaxed);
+    profile.settledSpans.fetch_add(settled.spans.size(), std::memory_order_relaxed);
+    profile.settledAreas.fetch_add(settled.areas.size(), std::memory_order_relaxed);
+    profile.settledOthers.fetch_add(settled.others.size(), std::memory_order_relaxed);
+    profile.settledSuspects.fetch_add(unsettled.size() - settled.others.size(), std::memory_order_relaxed);
+}
+
+bool ShaderResources::tableWritesPending() {
+    if (!SettledProofs()) return true;
+    if (!AnyPendingCpuWrites(context)) return false;
+    if (!tableRangesMerged) {
+        constexpr std::uint64_t MostGapBytes = 65536;
+        for (const auto& range : describedRanges) {
+            if (!range.imageTable) continue;
+            if (range.bytes != 0) tableRangeSpans.emplace_back(range.address, range.address + range.bytes);
+            if (const auto keys = range.dccAddress != 0 ? DccKeyBytes(range.bytes) : 0; keys != 0) tableRangeSpans.emplace_back(range.dccAddress, range.dccAddress + keys);
+        }
+        std::ranges::sort(tableRangeSpans);
+        std::size_t kept = 0;
+        for (const auto& [begin, end] : tableRangeSpans) {
+            if (kept != 0 && begin <= tableRangeSpans[kept - 1].second + MostGapBytes) tableRangeSpans[kept - 1].second = std::max(tableRangeSpans[kept - 1].second, end);
+            else tableRangeSpans[kept++] = {begin, end};
+        }
+        tableRangeSpans.resize(kept);
+        tableRangeSpans.shrink_to_fit();
+        tableRangesMerged = true;
+    }
+    const auto* recorder = Recorder::Active();
+    return std::ranges::any_of(tableRangeSpans, [&](const auto& span) { return recorder->PendingWriteOverlaps(span.first, static_cast<std::size_t>(span.second - span.first)); });
+}
+
+void ShaderResources::noteSettled(const SettledProof& proof) {
+    if (!SettledProofs() || validatedTextures.size() < SettledProofsFrom()) return;
+    auto generation = proof.generation;
+    if (!proof.partial || proof.refused) {
+        if (!settled.grouped || proof.refused) groupSettled();
+        generation = std::numeric_limits<std::uint64_t>::max();
+        for (const auto element : settled.order) generation = std::min(generation, validatedTextures[element].generation);
+    }
+    settled.generation = generation == std::numeric_limits<std::uint64_t>::max() ? 0 : generation;
+    settled.releases = proof.releases;
+}
+
 // Proves every texture and storage image still current without repeating its lookup: exactly the
 // "unchanged" branches of cachedTexture and StorageTexture::Refresh, evaluated from write stamps,
 // the pending-results registry and the DCC keys. Per element: collect first (stamps come only from
@@ -4898,8 +5140,6 @@ bool ShaderResources::fastRevalidate(std::uint64_t serialBefore, std::span<const
     if (!EpochRevalidate()) return fastRevalidateEach();
     const auto depthSerial = DepthSurfacesSerial();
     const bool depthMoved = depthSerialSeen != depthSerial;
-    const auto elementCount = only != nullptr ? only->size() : textures.size();
-    const auto elementAt = [only](std::size_t k) { return only != nullptr ? (*only)[k] : k; };
     const auto fail = [&reason](FastFail why) {
         reason = why;
         countFastFail(why);
@@ -4907,6 +5147,17 @@ bool ShaderResources::fastRevalidate(std::uint64_t serialBefore, std::span<const
     };
     if (validatedTextures.size() != textures.size()) return fail(FastFail::NoRecord);
     const bool unchanged = pendingSerialSeen != 0 && pendingSerialSeen == serialBefore;
+    const bool whole = only == nullptr;
+    SettledProof settledProof{0, ReleaseSerial().load(std::memory_order_acquire), whole && settled.grouped && settled.generation != 0, false};
+    struct UnsettledTag {};
+    auto& unsettled = ThreadScratch<std::vector<std::size_t>, UnsettledTag>();
+    if (settledProof.partial) {
+        unsettledTextures(depthSerial, unchanged, unsettled, settledProof);
+        only = &unsettled;
+    }
+    const auto elementCount = only != nullptr ? only->size() : textures.size();
+    if (whole) examined = elementCount;
+    const auto elementAt = [only](std::size_t k) { return only != nullptr ? (*only)[k] : k; };
     const bool keyProofs = KeyFastPath();
     struct QueriesTag {};
     auto& queries = ThreadScratch<std::vector<GuestMemory::UnchangedQuery>, QueriesTag>();
@@ -5103,7 +5354,10 @@ bool ShaderResources::fastRevalidate(std::uint64_t serialBefore, std::span<const
         }
         surface.keys = scannedKeys[i];
     }
-    if (only == nullptr) depthSerialSeen = depthSerial;
+    if (whole) {
+        depthSerialSeen = depthSerial;
+        noteSettled(settledProof);
+    }
     return true;
 }
 
@@ -5300,7 +5554,12 @@ bool ShaderResources::lookUpSnapshots(std::span<const CompiledShader> shaders, s
         const auto last = std::find_if(logged.rbegin(), logged.rend(), [&](const LookupRecord& entry) { return entry.object == texture.get(); });
         if (last == logged.rend()) return false;
         const auto& record = *last;
-        validatedTextures[index] = {record.resource, record.bytes, record.keys, record.generation, 0, record.source, record.depth, true, record.committedGeneration, record.committed};
+        auto& surface = validatedTextures[index];
+        const bool grouped = settles(surface);
+        const auto address = surface.resource.baseAddress;
+        const auto bytes = surface.bytes;
+        surface = {record.resource, record.bytes, record.keys, record.generation, 0, record.source, record.depth, true, record.committedGeneration, record.committed};
+        if (settled.grouped && (settles(surface) != grouped || surface.resource.baseAddress != address || surface.bytes != bytes)) settled = {};
         ++found;
         return true;
     };
@@ -5572,6 +5831,7 @@ bool ShaderResources::reresolveElements(const std::vector<std::size_t>& elements
         replacedElements.push_back(i);
         recorder->Keep(textures[i]);
         textures[i] = std::move(texture);
+        settled = {};
         depthCopyTextures.erase(std::remove(depthCopyTextures.begin(), depthCopyTextures.end(), i), depthCopyTextures.end());
         if (textures[i]->IsDepthCopy() || textures[i]->HasReuseLookup()) depthCopyTextures.insert(std::lower_bound(depthCopyTextures.begin(), depthCopyTextures.end(), i), i);
         const auto first = std::lower_bound(indexImagePositions.begin(), indexImagePositions.end(), i, [](const ImagePosition& entry, std::size_t texture) { return entry.texture < texture; });
@@ -5592,6 +5852,7 @@ bool ShaderResources::reresolveElements(const std::vector<std::size_t>& elements
             return false;
         }
         validatedTextures[i] = {found->resource, found->bytes, found->keys, found->generation, 0, found->source, found->depth, true, found->committedGeneration, found->committed};
+        settled = {};
     }
     lookupLog().clear();
     return true;
@@ -5755,14 +6016,20 @@ bool ShaderResources::revalidateFull(std::span<const CompiledShader> shaders, Pr
         static_cast<void>(FlushDepthPlanes(region.begin, static_cast<std::size_t>(region.end - region.begin)));
         if (cpuWriters) CompletePendingCpuWrites(context, region.begin, static_cast<std::size_t>(region.end - region.begin));
     }
-    for (const auto& range : describedRanges) {
-        if (!range.imageTable) {
-            if (range.storedWords) claimStoredMultisampleMemory(context, DecodeTextureResource(*range.storedWords), range.bytes, range.storedMip);
-            RequireNoMultisampleColorTarget(range.address, static_cast<std::size_t>(range.bytes), "a cached image access");
-        }
-        if (!cpuWriters) continue;
+    const auto completeRange = [&](const DescribedRange& range) {
         CompletePendingCpuWrites(context, range.address, static_cast<std::size_t>(range.bytes));
         if (range.dccAddress != 0) CompletePendingCpuWrites(context, range.dccAddress, DccKeyBytes(range.bytes));
+    };
+    for (const auto& range : describedRanges) {
+        if (range.imageTable) continue;
+        if (range.storedWords) claimStoredMultisampleMemory(context, DecodeTextureResource(*range.storedWords), range.bytes, range.storedMip);
+        RequireNoMultisampleColorTarget(range.address, static_cast<std::size_t>(range.bytes), "a cached image access");
+        if (cpuWriters) completeRange(range);
+    }
+    if (cpuWriters && tableWritesPending()) {
+        for (const auto& range : describedRanges) {
+            if (range.imageTable) completeRange(range);
+        }
     }
     for (const auto& image : storageTextures) {
         if (!cpuWriters) break;
@@ -5771,8 +6038,12 @@ bool ShaderResources::revalidateFull(std::span<const CompiledShader> shaders, Pr
     }
     // APS5_NO_FAST_REVALIDATE=1 always repeats the lookups.
     static const bool noFast = std::getenv("APS5_NO_FAST_REVALIDATE") != nullptr;
+    RevalidateSteps steps{start, profile ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{}, {}};
     const auto finish = [&](bool fast, bool ok, ProofFailure failure = ProofFailure::Other) {
-        if (profile) countRevalidate(fast, ok, start);
+        if (profile) {
+            countRevalidateSteps(textures.size(), steps);
+            countRevalidate(fast, ok, start);
+        }
         if (report != nullptr) report->failure = ok ? ProofFailure::None : failure;
         return ok;
     };
@@ -6046,6 +6317,7 @@ bool ShaderResources::revalidateFull(std::span<const CompiledShader> shaders, Pr
     if (report != nullptr) {
         report->path = !fast ? ProofPath::Full : ownRefreshed ? ProofPath::OwnRefreshed : ProofPath::Fast;
         report->audited = !fast && reason == FastFail::Audit;
+        report->examined = fast ? examined : textures.size();
     }
     if (fast && perUseTextures) {
         if (VerifyProofs() && !fullWalk(false)) {
@@ -6073,7 +6345,7 @@ bool ShaderResources::revalidateFull(std::span<const CompiledShader> shaders, Pr
             }();
             return finish(false, false, failure);
         }
-    } else if (ownRefreshed || accepted) {
+    } else if (ownRefreshed || accepted || (VerifyProofs() && examined < textures.size())) {
         if (profile && ownRefreshed) Revalidations().ownRefreshed.fetch_add(1, std::memory_order_relaxed);
         if (VerifyProofs()) {
             // The walk after the refresh, or beside a proof that accepted a foreign overlap, must
@@ -6119,6 +6391,7 @@ bool ShaderResources::revalidateFull(std::span<const CompiledShader> shaders, Pr
             }
         }
     }
+    if (profile) steps.proved = std::chrono::steady_clock::now();
     // (2) The imported buffers the set reads in place: results of storage images pending in them go
     // to guest memory first (as an upload does), then each import must still be the one the set was
     // written against. This comes last because the lookups and flushes above can reconcile imports

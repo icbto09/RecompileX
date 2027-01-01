@@ -5618,6 +5618,10 @@ bool DepthSurfacePendingResultsOverlap(std::uint64_t address, std::size_t bytes)
     });
 }
 
+bool StaleDepthPlanesOver(std::uint64_t begin, std::uint64_t end) {
+    return overlapsStalePlane(begin, end);
+}
+
 std::vector<std::pair<std::uint64_t, std::uint64_t>> FlushDepthPlanes(std::uint64_t address, std::size_t bytes, DepthPlaneScope scope) {
     struct FlushingSlot {};
     const bool flushing = HostThreadSlot<bool, FlushingSlot>::Get();
@@ -6679,6 +6683,21 @@ bool DepthSurfaceStoreBack(const Context& context, const StorageTexture& storage
 bool DepthSurfaceAt(std::uint64_t address) {
     std::lock_guard lock(surfacesMutex());
     return std::any_of(surfaces().begin(), surfaces().end(), [&](const auto& surface) { return surface->active->load(std::memory_order_acquire) && !surface->retired && (surface->target.address == address || surface->target.stencilAddress == address); });
+}
+
+void DepthSurfaceAddresses(std::vector<std::uint64_t>& addresses) {
+    addresses.clear();
+    {
+        const std::lock_guard lock(surfacesMutex());
+        for (const auto& surface : surfaces()) {
+            if (!surface->active->load(std::memory_order_acquire) || surface->retired) continue;
+            addresses.push_back(surface->target.address);
+            addresses.push_back(surface->target.stencilAddress);
+        }
+    }
+    std::ranges::sort(addresses);
+    const auto repeated = std::ranges::unique(addresses);
+    addresses.erase(repeated.begin(), repeated.end());
 }
 
 bool Depth16SurfaceAt(std::uint64_t address) {

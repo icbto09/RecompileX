@@ -194,6 +194,7 @@ std::uint64_t CollectPrefetchWalks();
 std::uint64_t ThreadCollectEpoch();
 std::uint64_t UnwatchSerial();
 std::uint64_t CollectWritesUncached(std::uint64_t address, std::size_t bytes);
+std::uint64_t CollectWritesAll(std::span<const std::pair<std::uint64_t, std::uint64_t>> ranges, std::vector<std::size_t>& refused);
 struct GpuUseObservation {
     std::uint64_t address = 0;
     std::size_t bytes = 0;

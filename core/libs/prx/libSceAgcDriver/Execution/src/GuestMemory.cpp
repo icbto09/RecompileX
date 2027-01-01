@@ -2549,6 +2549,46 @@ std::uint64_t CollectWrites(std::uint64_t address, std::size_t bytes) {
     return observation.status == Observation::Status::Complete ? observation.generation : 0;
 }
 
+std::uint64_t CollectWritesAll(std::span<const std::pair<std::uint64_t, std::uint64_t>> ranges, std::vector<std::size_t>& refused) {
+    refused.clear();
+    constexpr std::uint64_t page = 4096;
+    auto& tracker = Tracker();
+    const auto epoch = currentCollectEpoch();
+    const bool shared = collectMemoEnabled() && HostThreadSlot<std::uint64_t, CollectEpochSlot>::Get() != 0;
+    const auto since = shared && sharedCollectWalks.load(std::memory_order_relaxed) ? HostThreadSlot<std::uint64_t, CollectSinceSlot>::Get() : 0;
+    const auto unwatched = unwatchSerial.load(std::memory_order_acquire);
+    const auto mapping = GuestAllocations::GuestAllocationsGeneration_nid_postfix();
+    auto generation = std::numeric_limits<std::uint64_t>::max();
+    std::uint64_t hits = 0;
+    const auto observed = [&](std::uint64_t begin, std::uint64_t end) {
+        if (!shared || end <= begin || end > std::numeric_limits<std::uint64_t>::max() - page) return false;
+        const auto first = begin & ~(page - 1);
+        const auto stop = (end + page - 1) & ~(page - 1);
+        return tracker.observedSince(first, stop, epoch, since, unwatched, mapping);
+    };
+    const auto walk = [&](std::size_t index) {
+        const auto [begin, end] = ranges[index];
+        const auto observation = end > begin ? observe(begin, static_cast<std::size_t>(end - begin), true) : Observation{};
+        if (observation.status == Observation::Status::Complete && observation.generation != 0) generation = std::min(generation, observation.generation);
+        else refused.push_back(index);
+    };
+    for (std::size_t index = 0; index < ranges.size(); ++index) {
+        if (!observed(ranges[index].first, ranges[index].second)) {
+            walk(index);
+            continue;
+        }
+        generation = std::min(generation, tracker.stable.load(std::memory_order_acquire));
+        ++hits;
+    }
+    if (hits != 0 && (unwatchSerial.load(std::memory_order_acquire) != unwatched || GuestAllocations::GuestAllocationsGeneration_nid_postfix() != mapping)) {
+        refused.clear();
+        for (std::size_t index = 0; index < ranges.size(); ++index) walk(index);
+        hits = 0;
+    }
+    if (hits != 0) collectMemoHits.fetch_add(hits, std::memory_order_relaxed);
+    return generation;
+}
+
 std::uint64_t CollectWritesUncached(std::uint64_t address, std::size_t bytes) {
     const auto observation = observe(address, bytes, false);
     return observation.status == Observation::Status::Complete ? observation.generation : 0;

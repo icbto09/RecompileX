@@ -30,6 +30,7 @@ SampleOrderTarget DepthSurfaceOrderTarget(const Context& context, const DepthTar
 SampleOrderTarget DepthSurfaceMaskedTarget(const Context& context, const DepthTarget& target);
 DepthSampleLocations DepthSurfaceSampleLocations(const Context& context, const DepthTarget& target);
 enum class DepthPlaneScope { Overlapped, Whole };
+bool StaleDepthPlanesOver(std::uint64_t begin, std::uint64_t end);
 std::vector<std::pair<std::uint64_t, std::uint64_t>> FlushDepthPlanes(std::uint64_t address, std::size_t bytes, DepthPlaneScope scope = DepthPlaneScope::Overlapped);
 bool DepthPlanesStale();
 std::uint64_t NextRecordOrder();
@@ -87,6 +88,7 @@ struct WrittenStorageExtent {
 };
 void RetireCoveredDepthSurfaces(VkDevice device, std::span<const std::pair<std::uint64_t, std::uint64_t>> written, std::span<const WrittenStorageExtent> extents);
 bool DepthSurfaceAt(std::uint64_t address);
+void DepthSurfaceAddresses(std::vector<std::uint64_t>& addresses);
 bool Depth16SurfaceAt(std::uint64_t address);
 std::size_t DropReplacedDepthSurfaces(VkDevice device, std::span<const std::pair<std::uint64_t, std::uint64_t>> replaced);
 std::uint64_t ReleaseIdleDepthPlaneCopies(std::uint64_t idlePresents, std::uint64_t idleBatches = 0);

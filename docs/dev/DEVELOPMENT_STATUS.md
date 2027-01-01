@@ -1,5 +1,34 @@
 # RecompileX development status
 
+## Unchanged textures are proved together (2026-12-31)
+
+Player `6f3ba8ac` shows 53 to 60 title pictures in ten seconds, against 39 to 50 in the run before and 55 to 59 in the one before that. The partial texture check of the entry below works as intended. Full walks for "memory changed" fell from about 750 to at most one in ten seconds, a draw costs 512 µs instead of 791 on average, and the free memory queries are gone from the samples. The commit thread still works for 98 to 140 ms of each title picture, so the picture rate hardly moves.
+
+**What is left of the check.** `[rescache] revalidate` still totals 2.4 to 2.7 s in ten seconds. Nothing changed for most of these proofs, but each one asks the same questions for every texture of the set: was it released, is a depth surface at its address, were its pages written, is a GPU result pending over it. At the title that is about 54,000 remembered page lookups per picture.
+
+**The change.** After a set of 48 or more sampled textures has been proved once, its plain snapshot textures are grouped by address, first into spans of neighbouring textures and then into wider areas. The next proof asks the page lookups per span and the write stamps and pending results per area. It looks at a single texture only when its span reports a change, a pending result or a failed lookup, when textures left the cache since the last proof, or when a depth surface took its address. Such a texture goes through the unchanged path for one texture, with its refresh and its reasons for a full walk. Textures that view a storage image, carry compression metadata, are depth surfaces or lie in partly committed memory are still proved one by one every time. The wait for earlier writers of an image table is asked per range as well. `APS5_SETTLED_PROOFS_FROM=0` restores the old proof.
+
+Time per proof of 1,500 textures of 256 KiB on the Linux test machine, with the phone's kind of write watch:
+
+| Case | One by one | Together |
+| --- | --- | --- |
+| Textures side by side, page lookups remembered | 134 µs | 6 µs |
+| Textures 128 KiB apart, page lookups remembered | 134 µs | 27 µs |
+| Textures 128 KiB apart, a new page lookup every 12 proofs | 208 µs | 95 µs |
+| One texture stored to with the same bytes every 12 proofs, side by side | 225 µs | 30 µs |
+
+These numbers say nothing about the frame rate. They cover one part of the commit thread's work, and the share of the title's textures that can be grouped is not known yet. The new line `[rescache] settled textures` shows it, and `[rescache] revalidate of few/many textures` splits the time into waiting for writers, images and buffers.
+
+**Why not the write index.** `APS5_TABLE_INDEX`, which the upstream project offers for the same purpose, was measured first and is as fast in this test. It registers every set at every 64 KiB block it covers, notifies all of them at each store, and walks those lists again when a set is dropped. It also reads the pages between textures up to 1 MiB apart, and looks at the whole set again when the descriptor table is written. With hundreds of large sets and a title that drops many of them, that moves the cost to other places and takes memory that the phone does not have. It stays off.
+
+### The phone runs the title on its slow cores
+
+StopReport alternates windows with and without sampling. At the title they show 58 and 56 pictures, so the diagnostics cost no measurable frame rate. The same lines show something else. For the first minute and a half the processor runs at 3.1 to 4 GHz with 39 to 77 % of the time on the fast cores. From then on it runs at 1.7 GHz with 7 to 15 % on the fast cores, which themselves drop to 1.44 GHz, although iOS reports no heat. The commit thread, which limits the picture, therefore runs mostly on the small cores.
+
+A time-constraint policy for the packet and the commit thread was added on December 28 to test this and taken out of the player's defaults on December 29 before any run measured it. It is now a switch in the player's settings, *Ask for the fast cores (test)*, off by default. After four slow windows of ten seconds it applies the policy once, so a single run shows both states. `[thread-priority]` marks the moment.
+
+Validation: the new `agc_driver_settled_textures_tests` requires that an unchanged set is proved without looking at one texture, that stores beside the textures name none, that a store over one texture looks at that one alone, and that changed bytes and textures that left the cache fail the proof. With the grouped proof forced on for every set (`APS5_SETTLED_PROOFS_FROM=1`), the 62 driver test programs give the same results as before in three configurations, and with the write watch and `APS5_VERIFY_PROOFS`, which runs the full walk beside each grouped proof. The same holds for 59 further programs around proofs, image tables, depth surfaces and pending results. Each of four faults built in on purpose (ignoring changed memory, pending results, depth surfaces or released textures) is caught by at least one of these tests. The changed driver files pass the syntax check against iOS headers; `Player.mm` was not compiled. Nothing was measured on the phone, and no build was started.
+
 ## One changed texture no longer checks a thousand others (2026-12-31)
 
 Player `fb9af861` stayed on PRAGMATA's title screen for about two minutes, on a warm phone, at 39 to 50 pictures in ten seconds. Its `[picture]` lines show twelve title pictures of 203 ms on average. The commit thread works for 117 ms of each and is what the packet thread waits for most. The largest single stop, 42 ms before the counted multi draw, is mostly the time the commit thread needs for a few very slow draws just ahead of it.
