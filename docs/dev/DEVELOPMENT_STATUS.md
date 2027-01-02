@@ -1,5 +1,24 @@
 # RecompileX development status
 
+## Cleared depth memory that the title uses again (2027-01-01)
+
+With `RX_RENDER_SCALE=0.25` from the start, player `820e8cd6` stopped twice before the title, 58 and 91 seconds into the run. Memory was not short: 2.5 to 4.3 GB were available. Both logs end with a refusal of the driver:
+
+- `guest writes over native multisample depth are not implemented`
+- `external GPU writes over native multisample depth are not implemented`
+
+The scenes before the title use a multisampled depth image. At the smaller size the engine packs its images differently, and other images use the memory of this one after it was cleared. A fill of the HTILE clears such an image: from then on neither its old samples nor the bytes of its depth plane mean anything, until something is drawn to it again. The driver kept the plane under watch all the same. It refused when a color target over this memory asked for the depth image to be stored first.
+
+The driver now accepts writes over planes that a proven full clear replaced:
+
+- When the memory is read or used for another image, the depth image ends and stores nothing. Storing it, as the driver does when nothing was written, would have put depth values into the other image.
+- When the title draws to the depth image again, it starts from the clear value.
+- When the HTILE itself is written again after a fill that is proved to have landed, the depth image ends as well.
+
+Writes over a separate stencil plane that the HTILE does not clear, and over samples that were drawn and not cleared, are refused as before. This is a general rule of the driver and depends on no title.
+
+Validation: `CheckReuseAfterClear` in `agc_driver_native_multisample_depth_tests` covers depth with and without stencil, 4 and 8 samples, fills that are queued or stored, and writes to the plane that are direct, queued or landed, to the HTILE and to both. On the old code it stops with the first message above. The other modes give the same results as before; expectations of the old refusal in four modes were replaced by checks of the new rule. The 121 driver programs give the same results as before, with and without the switches that the phone uses. The fix has not run on a phone yet.
+
 ## Two switches to try on the title, and a reader for its settings (2027-01-01)
 
 Player `820e8cd6` ran the title without trouble, but not faster: 47 to 58 pictures in ten seconds. In the first minutes iOS holds the fast cores at 1,439 MHz and the GPU needs 60 to 68 ms per picture. Later the cores run at up to 3.8 GHz and the GPU needs 166 to 168 ms. The phone is limited by one side or the other the whole time, so both have to get cheaper.
@@ -62,7 +81,7 @@ The eighth version of the tweak makes the size a setting. `RX_RENDER_SCALE` and 
 
 On the title, draws take 67 ms of about 158 ms of GPU time per picture, image copies 23 ms and compute programs most of the rest.
 
-Validation: `agc_driver_queued_image_overwrite_aliases` stores to an image on top of a smaller pending one with and without proof and requires that memory holds no texel of the smaller one. `agc_driver_indirect_draw_raised_gpu_uses` draws twelve times per picture with records that the GPU is still writing. The 121 driver programs give the same results as before in each combination of switches, and with the phone's switches also when both experiments are on, except for the known timing failure of `agc_driver_depth_expand_review_tests`. The tweak builds for iOS. Its reader and the trials pass tests on a made-up database with the same layout, on damaged data and with the address and undefined behaviour checks. The getter decoder also gives the right places for the getters of the title. The eighth version has not run on a phone yet.
+Validation: `agc_driver_queued_image_overwrite_aliases` stores to an image on top of a smaller pending one with and without proof and requires that memory holds no texel of the smaller one. `agc_driver_indirect_draw_raised_gpu_uses` draws twelve times per picture with records that the GPU is still writing. The 121 driver programs give the same results as before in each combination of switches, and with the phone's switches also when both experiments are on, except for the known timing failure of `agc_driver_depth_expand_review_tests`. The tweak builds for iOS. Its reader and the trials pass tests on a made-up database with the same layout, on damaged data and with the address and undefined behaviour checks. The getter decoder also gives the right places for the getters of the title. The eighth version applied the size on the phone about half a minute into each run, and both runs then stopped in the driver, as described above.
 
 ## Images that a queued dispatch replaces are no longer copied (2026-12-31)
 

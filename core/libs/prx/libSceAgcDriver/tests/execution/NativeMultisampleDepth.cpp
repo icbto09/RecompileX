@@ -3695,6 +3695,80 @@ void CheckClearSupersedesPlaneWrites(Context context, std::uint32_t fragments, b
     std::printf("Native depth samples=%u: a %s write to the depth plane before a full HTILE clear is superseded by it, and one after it still refuses\n", fragments, queued ? "queued" : "landed");
 }
 
+enum class ClearedReuse { Plane, QueuedPlane, LandedPlane, Htile, Everything };
+enum class ClearedFill { Stored, Queued };
+
+void CheckReuseAfterClear(Context context, std::uint32_t samples, bool withStencil, ClearedReuse reuse, ClearedFill fill) {
+    constexpr VkExtent2D extent{129u, 3u};
+    const auto depthBytes = static_cast<std::size_t>(MultisampledDepthBytes_nid_no_patch(extent, 4u, samples));
+    const auto stencilBytes = static_cast<std::size_t>(MultisampledDepthBytes_nid_no_patch(extent, 1u, samples));
+    const auto metadataBytes = static_cast<std::size_t>(HtileMetadataBytes(extent));
+    const MultisampleTextureLayout depthLayout(TextureTileMode::kZ64KBX, 4u, samples, extent.width, extent.height, 1u, 0u);
+    for (const bool drawnAgain : {false, true}) {
+        if (drawnAgain && (reuse == ClearedReuse::Htile || reuse == ClearedReuse::Everything)) continue;
+        TargetMemory memory(depthBytes, true), stencil(stencilBytes, true), metadata(65536u, true);
+        std::memset(memory.Data(), 0xa5, depthBytes);
+        std::memset(stencil.Data(), 0x5a, stencilBytes);
+        std::memset(metadata.Data(), 0, metadataBytes);
+        DepthTarget target{memory.Address(), withStencil ? stencil.Address() : 0u, extent, withStencil ? VK_FORMAT_D32_SFLOAT_S8_UINT : VK_FORMAT_D32_SFLOAT, 0.0f, 0u, metadata.Address(), withStencil, samples};
+        target.depthSwizzle = 24u;
+        target.iterate256 = samples != 8u;
+        target.htilePipeAligned = true;
+        target.htileDepthOnly = !withStencil;
+        Recorder recorder(context);
+        recorder.Activate();
+        std::unique_ptr<DepthRaster> raster;
+        struct Cleanup {
+            Recorder& recorder;
+            Context context;
+            ~Cleanup() { recorder.Sync(); ClearCachedTextures(context.device); ClearDepthSurfaces(context.device); ClearMultisampleTargets(context.device); }
+        } cleanup{recorder, context};
+        const auto draw = [&](float depth) {
+            const auto view = DepthSurfaceView(context, target);
+            NoteDepthSurfaceWrite(context, target);
+            raster = std::make_unique<DepthRaster>(context, target, view, StencilUse{VK_COMPARE_OP_ALWAYS, VK_STENCIL_OP_KEEP, 0u});
+            raster->Run(recorder.Commands(), depth);
+        };
+        draw(0.375f);
+        if (fill == ClearedFill::Queued) QueueTargetWordFill(context, recorder, target.htileAddress, metadataBytes, 0u);
+        NoteDepthMetadataFill(target.htileAddress, metadataBytes, 0u);
+        if (fill == ClearedFill::Stored) AgcDriver::GuestMemory::StoreOwnBytes(target.htileAddress, metadataBytes, [&] { std::memset(metadata.Data(), 0, metadataBytes); });
+        std::vector<std::byte> expected(memory.Data(), memory.Data() + depthBytes);
+        constexpr auto Written = std::byte{0x7eu};
+        constexpr std::size_t Place = 64u;
+        if (reuse == ClearedReuse::QueuedPlane || reuse == ClearedReuse::LandedPlane) {
+            QueueTargetByteWrite(context, recorder, target.address + Place, Written);
+            if (reuse == ClearedReuse::LandedPlane) recorder.Sync();
+            expected[Place] = Written;
+        }
+        if (reuse == ClearedReuse::Plane || reuse == ClearedReuse::Everything) {
+            AgcDriver::GuestMemory::StoreOwnBytes(target.address, depthBytes, [&] { std::memset(memory.Data(), 0x7e, depthBytes); });
+            std::ranges::fill(expected, Written);
+        }
+        if (reuse == ClearedReuse::Htile || reuse == ClearedReuse::Everything) {
+            recorder.Sync();
+            AgcDriver::GuestMemory::StoreOwnBytes(target.htileAddress, metadataBytes, [&] { std::memset(metadata.Data(), 0x3c, metadataBytes); });
+        }
+        if (drawnAgain) draw(0.25f);
+        std::vector<std::byte> seen(depthBytes);
+        AgcDriver::GuestMemory::Read(target.address, seen);
+        if (!drawnAgain) {
+            Require(seen == expected, "a cleared native depth target stored over memory that was written again");
+            std::vector<std::byte> table(metadataBytes);
+            AgcDriver::GuestMemory::Read(target.htileAddress, table);
+            const auto word = reuse == ClearedReuse::Htile || reuse == ClearedReuse::Everything ? std::byte{0x3c} : std::byte{0};
+            Require(std::ranges::all_of(table, [&](std::byte value) { return value == word; }), "a cleared native depth target stored over its reused HTILE");
+            continue;
+        }
+        for (std::uint32_t sample = 0u; sample < samples; ++sample) {
+            float value = 0.0f;
+            std::memcpy(&value, seen.data() + depthLayout.Offset(0u, 0u, 0u, sample), sizeof(value));
+            Require(value == 0.25f + static_cast<float>(sample + 1u) / 16.0f, "a native depth target drawn to after its cleared memory was written again lost the new samples");
+        }
+    }
+    std::printf("Native depth samples=%u stencil=%u reuse=%u fill=%u: memory written again after a full clear keeps its bytes, and a later draw starts from the clear\n", samples, withStencil, static_cast<std::uint32_t>(reuse), static_cast<std::uint32_t>(fill));
+}
+
 void CheckInitialOwner(Context context, VkFormat format, std::uint32_t samples, bool one, bool depthOnly) {
     constexpr VkExtent2D extent{5u, 3u};
     const auto bytes = static_cast<std::size_t>(MultisampledDepthBytes_nid_no_patch(extent, format == VK_FORMAT_D16_UNORM ? 2u : 4u, samples));
@@ -6400,8 +6474,9 @@ int CheckD32ClearPublication() {
             NoteDepthMetadataFill(target.htileAddress, metadataBytes, 0u);
             AgcDriver::GuestMemory::StoreOwnBytes(target.htileAddress, metadataBytes, [&] { std::memset(metadata.Data(), 0, metadataBytes); });
             *reinterpret_cast<volatile std::byte*>(target.address) = std::byte{0x7eu};
-            std::array<std::byte, 1> probe{};
-            TargetRefuses([&] { AgcDriver::GuestMemory::Read(target.address, probe); }, "guest writes over native multisample depth");
+            std::array<std::byte, 2> probe{};
+            AgcDriver::GuestMemory::Read(target.address, probe);
+            Require(probe[0] == std::byte{0x7eu} && probe[1] == std::byte{0xa5}, "a read after a cleared depth plane was written again did not see the guest's bytes");
         }
     }
     if (DepthSupported(publishing, VK_FORMAT_D16_UNORM, 4u)) {
@@ -7001,7 +7076,14 @@ int main(int argc, char** argv) {
                     CheckDepthPublication(publishing, samples, PublicationWrite::None, true, PublicationUnmap::None, PublicationClear::Stencil, nullptr, timing);
                 }
             }
-            TargetRefuses([&] { CheckDepthPublication(publishing, 4u, PublicationWrite::Pages, false, PublicationUnmap::None, PublicationClear::Clear, nullptr, PublicationClearTiming::Deferred); }, "guest writes over native multisample depth");
+            for (const auto samples : {2u, 4u, 8u}) {
+                if (!supported(samples)) continue;
+                for (const bool stencil : {false, true}) {
+                    for (const auto reuse : {ClearedReuse::Plane, ClearedReuse::QueuedPlane, ClearedReuse::LandedPlane, ClearedReuse::Htile, ClearedReuse::Everything}) {
+                        for (const auto fill : {ClearedFill::Stored, ClearedFill::Queued}) CheckReuseAfterClear(publishing, samples, stencil, reuse, fill);
+                    }
+                }
+            }
             for (const auto clear : {PublicationClear::Stencil, PublicationClear::StencilSameRedraw, PublicationClear::QueuedStencilRedraw}) CheckDepthPublication(publishing, 4u, PublicationWrite::None, true, PublicationUnmap::None, clear);
             CheckGuardedWrite();
             for (const auto write : {PublicationWrite::CopyRace, PublicationWrite::Retired, PublicationWrite::ColorAcquisition, PublicationWrite::DrawAlias, PublicationWrite::DrawPending, PublicationWrite::DriverSameDepth, PublicationWrite::DriverSameStencil, PublicationWrite::DriverSameHtile}) CheckDepthPublication(publishing, 4u, write, true);
@@ -7033,7 +7115,6 @@ int main(int argc, char** argv) {
             for (const auto& [fault, expected] : std::array{
                      std::pair{ClearFault::PartialStore, "no complete tracked HTILE store"},
                      std::pair{ClearFault::CpuWrite, "CPU writes raced"},
-                     std::pair{ClearFault::DepthWrite, "guest writes"},
                      std::pair{ClearFault::BadMetadata, "does not prove its clear value"},
                      std::pair{ClearFault::PossibleStore, "no complete tracked HTILE store"},
                      std::pair{ClearFault::UnprovenDispatch, "incomplete or unproven"},
@@ -7046,7 +7127,6 @@ int main(int argc, char** argv) {
             std::puts("Native depth clear superseded by a metadata fill before arming was accepted");
             for (const auto& [fault, expected] : std::array{
                      std::pair{ClearFault::CpuWrite, "CPU writes raced"},
-                     std::pair{ClearFault::DepthWrite, "guest writes"},
                      std::pair{ClearFault::BadMetadata, "does not prove its clear value"},
                      std::pair{ClearFault::PendingWrite, "external GPU writes"}}) {
                 TargetRefuses([&] { CheckDepthTarget(context, VK_FORMAT_D32_SFLOAT, 4u, false, true, false, fault, ClearSource::QueuedFill, lock); }, expected);
@@ -7322,7 +7402,6 @@ int main(int argc, char** argv) {
                      std::tuple{StencilFault::FillStencilWord, true, "native multisample stencil completed HTILE does not prove its clear value"},
                      std::tuple{StencilFault::FillPartialStore, true, "no complete tracked HTILE store"},
                      std::tuple{StencilFault::FillCpuWrite, true, "CPU writes raced"},
-                     std::tuple{StencilFault::FillStencilWrite, true, "guest writes over native multisample depth"},
                      std::tuple{StencilFault::MaskClear, true, "HTILE mask clear of a stencil surface"}}) {
                 TargetRefuses([&] { CheckStencilTarget(context, 4u, false, filling, fault); }, expected);
                 std::printf("Native depth-stencil fault=%u refused: %s\n", static_cast<std::uint32_t>(fault), expected);

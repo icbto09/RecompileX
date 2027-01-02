@@ -1364,14 +1364,16 @@ public:
         const bool queuedStencilFill = stencilClearValue.has_value() && stencilFillNote != 0u && newestStencilNote == stencilFillNote;
         const bool separatePlane = target.stencilAddress != 0u && !target.htileStencil && target.htileDepthOnly && sampling.initial.size() > 2u;
         bool stencilPlaneAliased = false;
+        bool planesReused = false;
         for (std::size_t index = 0u; index < sampling.initial.size(); ++index) {
             const auto& range = sampling.initial[index];
             for (const auto& part : mappedParts(range)) Require(GuestMemory::Accessible(reinterpret_cast<const void*>(part.address), part.bytes) && GuestMemory::Watched(part.address, part.bytes), "native multisample depth requires watched accessible guest memory");
             if (recorder != nullptr && !(index == 1u && queuedFill) && !(index == 2u && queuedStencilFill) && !OrderedBefore(*recorder, index) && recorder->PendingWriteOverlaps(range.address, range.bytes)) {
-                Require(!recorder->PendingStoreOverlaps(range.address, range.bytes), "external GPU writes over native multisample depth are not implemented");
+                const bool replaced = ClearReplacesPlane(index);
+                Require(replaced || !recorder->PendingStoreOverlaps(range.address, range.bytes), "external GPU writes over native multisample depth are not implemented");
                 const auto settled = GuestMemory::TrackerGeneration();
                 RecorderFor(context)->SyncThrough(range.address, range.bytes);
-                Require(!GuestMemory::WrittenSince(range.address, range.bytes, settled), "external GPU writes over native multisample depth are not implemented");
+                Require(replaced || !GuestMemory::WrittenSince(range.address, range.bytes, settled), "external GPU writes over native multisample depth are not implemented");
             }
             GuestMemory::CollectWritesForGpuUse(range, samplingObservations[index]);
             const auto alias = MultisampleColorTargetOver(range.address, range.bytes);
@@ -1416,7 +1418,9 @@ public:
             const bool gpuFill = clearPattern.has_value() && clearFillNote != 0u && (queuedFill || newestHtileNote == 0u);
             for (std::size_t index = 0u; index < sampling.initial.size(); ++index) {
                 const auto& plane = sampling.initial[index];
-                if (index != 1u) Require(GuestMemory::UnchangedSince(plane.address, plane.bytes, clearedPlane(index) ? clearPlaneGeneration[index] : plane.generation), "guest writes over native multisample depth are not implemented");
+                if (index == 1u || GuestMemory::UnchangedSince(plane.address, plane.bytes, clearedPlane(index) ? clearPlaneGeneration[index] : plane.generation)) continue;
+                Require(ClearReplacesPlane(index), "guest writes over native multisample depth are not implemented");
+                planesReused = true;
             }
             Require(GuestMemory::UnchangedSinceCollected(metadata.address, metadata.bytes, clearGeneration), "CPU writes raced native multisample depth clear");
             Require(gpuFill || clearStored || GuestMemory::StoredAllSince_nid_no_patch(metadata.address, metadata.bytes, clearGeneration), "native multisample depth clear has no complete tracked HTILE store");
@@ -1446,6 +1450,7 @@ public:
             clearAspects = 0u;
             clearPlaneGeneration = {};
             pendingClear = 0u;
+            if (planesReused) hostWritten->store(false, std::memory_order_release);
         }
         if (!GuestMemory::UnchangedSinceAll(sampling.initial)) RefuseGuestWrites();
     }
@@ -1519,6 +1524,35 @@ public:
     bool clearedPlane(std::size_t index) const {
         if (clearGeneration == 0u || index == 1u || index >= sampling.initial.size() || clearPlaneGeneration[index] == 0u) return false;
         return index == 0u ? (clearAspects & VK_IMAGE_ASPECT_DEPTH_BIT) != 0u : (clearAspects & VK_IMAGE_ASPECT_STENCIL_BIT) != 0u;
+    }
+
+    bool ClearReplacesPlane(std::size_t index) const {
+        return clearedPlane(index) && (clearAspects & VK_IMAGE_ASPECT_DEPTH_BIT) != 0u && (target.stencilAddress == 0u || (clearAspects & VK_IMAGE_ASPECT_STENCIL_BIT) != 0u);
+    }
+
+    bool ReusedSinceClear() {
+        if (clearPending || !clearPattern.has_value() || !sampling.refusal.empty() || sampling.initial.size() <= 1u || !ClearReplacesPlane(0u)) return false;
+        const auto pattern = *clearPattern;
+        if (!htileProvesClear(pattern, target.htileDepthOnly, 0.0f) && !htileProvesClear(pattern, target.htileDepthOnly, 1.0f)) return false;
+        if (target.stencilAddress != 0u && !htileProvesStencilClear(pattern)) return false;
+        const auto& metadata = sampling.initial[1];
+        auto* recorder = RecorderFor(context);
+        if (recorder != nullptr && clearFillNote == 0u) clearFillNote = fillNoteAfter(*recorder, metadata, clearFillFloor, pattern);
+        if (clearFillNote == 0u && !clearStored && !GuestMemory::StoredAllSince_nid_no_patch(metadata.address, metadata.bytes, clearGeneration)) return false;
+        bool planeWritten = false;
+        for (std::size_t index = 0u; index < sampling.initial.size(); ++index) {
+            const auto& range = sampling.initial[index];
+            if (!GuestMemory::Accessible(reinterpret_cast<const void*>(range.address), range.bytes) || !GuestMemory::Watched(range.address, range.bytes)) return false;
+            if (recorder != nullptr && recorder->PendingWriteOverlaps(range.address, range.bytes)) recorder->SyncThrough(range.address, range.bytes);
+            GuestMemory::CollectWritesUncached(range.address, range.bytes);
+            if (index != 1u && !GuestMemory::UnchangedSince(range.address, range.bytes, clearPlaneGeneration[index])) planeWritten = true;
+        }
+        if (planeWritten) return true;
+        const auto* words = reinterpret_cast<const volatile std::uint32_t*>(metadata.address);
+        for (std::size_t index = 0u; index < metadata.bytes / sizeof(std::uint32_t); ++index) {
+            if (words[index] != pattern) return true;
+        }
+        return false;
     }
 
     void RequireStencilProven() const {
@@ -2620,6 +2654,7 @@ private:
     }
 
     bool PublishInOrder();
+    void EndOwner();
 
     bool publicationDeferred = false;
 
@@ -4196,6 +4231,14 @@ bool DepthSurface::PublishInOrder() {
     return true;
 }
 
+void DepthSurface::EndOwner() {
+    std::unique_lock guardLock(depthGuardMutex());
+    active->store(false, std::memory_order_release);
+    publication.clear();
+    const auto removed = std::erase_if(depthGuards(), [&](const auto& range) { return range.active == active; });
+    publishDepthGuards(removed != 0u);
+}
+
 bool DepthSurface::PublishToGuest(DepthReadCause cause) {
     Require(!Recorder::InCompletion(), "native multisample depth publication inside a GPU completion is not implemented");
     Require(!publicationInProgress, "recursive native multisample depth publication is not implemented");
@@ -4217,7 +4260,14 @@ bool DepthSurface::PublishToGuest(DepthReadCause cause) {
     if (!clearPending && (clearGeneration != 0u || stencilClearGeneration != 0u) &&
         publishable && hostFormat == target.format &&
         sampling.refusal.empty() && sampleable && context.detiler != nullptr) {
-        CheckCurrent();
+        const bool reused = ReusedSinceClear();
+        if (!reused) CheckCurrent();
+        if (reused || !hostWritten->load(std::memory_order_acquire)) {
+            EndOwner();
+            static std::atomic<std::uint32_t> reports{0};
+            if (reports.fetch_add(1) < 8) std::fprintf(stderr, "[gpu] native multisample depth 0x%llx (%ux%u, %u samples) ended at a publication: it was cleared and its memory was written again since\n", static_cast<unsigned long long>(target.address), target.extent.width, target.extent.height, target.samples);
+            return false;
+        }
         if (publicationFailure) std::rethrow_exception(publicationFailure);
     }
     Require(publishable && hostFormat == target.format, "sample-preserving guest publication of native multisample depth is not implemented for this owner");
@@ -4416,10 +4466,7 @@ bool DepthSurface::PublishToGuest(DepthReadCause cause) {
     if (superseded[0]) RetireMultisampleColorTarget(sampling.depthAlias->active);
     if (superseded[2]) RetireMultisampleColorTarget(sampling.stencilAlias->active);
     if (rewritten) {
-        active->store(false, std::memory_order_release);
-        std::unique_lock guardLock(depthGuardMutex());
-        const auto removed = std::erase_if(depthGuards(), [&](const auto& range) { return range.active == active; });
-        publishDepthGuards(removed != 0u);
+        EndOwner();
         static std::atomic<std::uint32_t> reports{0};
         if (reports.fetch_add(1) < 8) std::fprintf(stderr, "[gpu] native multisample depth 0x%llx (%ux%u, %u samples) ended at a publication: the guest rewrote its planes and %zu bytes it may have stored were left as the guest's\n", static_cast<unsigned long long>(target.address), target.extent.width, target.extent.height, target.samples, undecided[0].size() + undecided[1].size() + undecided[2].size());
     }
@@ -6091,6 +6138,8 @@ void ArmHtileDepthClear(std::uint64_t htileAddress, std::size_t bytes) {
         const auto& metadata = surface->sampling.initial[1];
         if (bytes < metadata.bytes) continue;
         surface->clearGeneration = GuestMemory::CollectWritesUncached(metadata.address, metadata.bytes);
+        surface->clearPlaneGeneration = {};
+        surface->clearPlaneGeneration[0] = GuestMemory::CollectWritesUncached(surface->sampling.initial[0].address, surface->sampling.initial[0].bytes);
         surface->clearPending = false;
         if (surface->clearGeneration == 0u) surface->sampling.Refuse("native multisample depth clear requires tracked HTILE generations");
     }
