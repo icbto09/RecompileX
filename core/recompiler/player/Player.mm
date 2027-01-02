@@ -1460,6 +1460,14 @@ BOOL AttachWindow(UIWindow* window) {
             [weakSelf closeMenu];
         }]];
     }
+    if (RenderSwitches().DetailOffered()) {
+        const bool low = RenderSwitches().LowDetail();
+        [menu addAction:[UIAlertAction actionWithTitle:low ? @"Low detail: On" : @"Low detail: Off" style:UIAlertActionStyleDefault handler:^(UIAlertAction*) {
+            Report(low ? @"low detail switched off" : @"low detail switched on");
+            RenderSwitches().SetLowDetail(!low);
+            [weakSelf closeMenu];
+        }]];
+    }
     [menu addAction:[UIAlertAction actionWithTitle:@"Report picture problem" style:UIAlertActionStyleDefault handler:^(UIAlertAction*) {
         [weakSelf closeMenu];
         [weakSelf reportPicture];
@@ -1491,7 +1499,7 @@ BOOL AttachWindow(UIWindow* window) {
     const float scale = type_database::SceneSettings<rx::player::MachHost>::Scale(text);
     if (text != nullptr && scale == 0) Report(@"RX_RENDER_SCALE is not a number from 0.2 to 1");
     const type_database::Image image{reinterpret_cast<const std::uint8_t*>(base), *low, *low + std::min(*size, Largest)};
-    RenderSwitches().Start(image, scale, std::chrono::seconds(30), std::chrono::seconds(1));
+    RenderSwitches().Start(image, scale, std::getenv("RX_LOW_DETAIL"), std::chrono::seconds(30), std::chrono::seconds(1));
 }
 
 - (void)reportPicture {

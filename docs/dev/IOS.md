@@ -1682,7 +1682,7 @@ On Linux, linking Dreaming Sarah's objects against the real base with the update
 4. It writes everything the game and the libraries print to `Documents/player.log` (the logs of the three runs before move to `player-previous.log`, `player-previous-2.log` and `player-previous-3.log`), points `ANYPS5_VULKAN_LIBRARY` and `SDL_VULKAN_LIBRARY` at the bundled MoltenVK, makes the game root the working folder, so `/app0` is `<root>/app0`, and loads the game's library.
 5. It starts the guest with `Aps5StartGuest_nid_no_patch`, which runs the game on its own thread while the main thread serves the run loop that UIKit and SDL need. The game thread enters the guest's entry point through `EnterGuestMainStack_nid_no_patch`, which on Apple with `APS5_RX_GUEST` gives the guest an 8 MiB stack.
 
-A **three-finger tap** on the game opens the in-game menu: *Display*, *Show/Hide diagnostics*, *Quit to library* and *Resume*. Games with RE Engine archives (`re_chunk_*` in `app0`) also get [two picture settings](#in-game-menu-picture-settings).
+A **three-finger tap** on the game opens the in-game menu: *Display*, *Show/Hide diagnostics*, *Quit to library* and *Resume*. Games with RE Engine archives (`re_chunk_*` in `app0`) also get [three picture settings](#in-game-menu-picture-settings).
 
 *Display* offers Fit (the AGC driver's letterboxed picture, unchanged), Fill (scaled evenly until the bars are gone, cropping the overflow), Stretch (scaled separately across and down to fill the window) and Zoom (100–300% in 10% steps, starting from the current scale). The player applies it as a transform of SDL's Metal view. SDL2 makes that view the game window's root view (SDL_uikitmetalview replaces the view controller's view), so the player scales it within its superview, the window: it gives the view the window's bounds and centre, turns off its autoresizing, sets the scale from `core/recompiler/player/DisplayMode.hpp`, and has the window clip. The drawable keeps the window's size, so no library or swapchain changes. The player watches the window's bounds and the view's bounds and position, and applies the transform again when UIKit or SDL lays the view out (folding, rotation, scene moves); it only sets values that differ, so its own changes end the loop. The scale assumes the PS5's 16:9 output. The mode and zoom level are kept per title in `NSUserDefaults` (`RXDisplayMode.<title ID>`, `RXDisplayZoom.<title ID>`). `rx_display_mode` tests the scale math on the host. Quitting asks for confirmation, calls `SyncWrittenPaths_nid_no_patch` and ends the process; opening RecompileX again shows the library. A running guest cannot be unloaded, so there is no return without ending the process.
 
@@ -1761,14 +1761,26 @@ If the log ends without any report, something outside the app closed it. iOS usu
 
 ### In-game menu: picture settings
 
-Two switches in the three-finger menu change how an RE Engine game renders. They work at once and last until the game is closed; each start begins with the game's own settings.
+Three switches in the three-finger menu change how an RE Engine game renders. They work at once and last until the game is closed; each start begins with the game's own settings.
 
 - *Smaller picture* renders a quarter of the output's width and height before the game's own upscaler makes it larger. `RX_RENDER_SCALE` in the game's *Options* changes the size that the switch uses: numbers from 0.2 to 1, rounded so that the sizes are whole numbers, 0.33 is a third. It never makes the picture larger than the game's own choice. The upscaler keeps one scale for each quality in a table, and the player changes the number for the chosen quality. It then chooses another quality for a moment, because the engine sets its image sizes only when the choice changes.
 - *Shadows and effects* turns dynamic shadows, motion blur, depth of field, god rays, bloom, lens flares, chromatic aberration and film grain off and on. Only effects that the game had switched on come back.
+- *Low detail* asks the engine for smaller textures, simpler models and shadows, fewer small objects and no ray tracing. It saves the game's own values and puts them back when it is switched off. Textures and models that are already loaded may stay until the game loads them again, so switch it on before a level loads.
 
 PRAGMATA's scenes before the title screen can stop in the driver with the smaller picture, so switch it on at the title screen or later.
 
-The player reads the game's type database half a minute after the start (`core/recompiler/player/type-database`, [`RenderSwitches.hpp`](../../core/recompiler/player/RenderSwitches.hpp)). A switch that is used earlier waits for that. If the database or the upscaler is not known, the switches disappear from the menu. `player.log` tells each change in lines with `player: render settings:`.
+The player reads the game's type database half a minute after the start (`core/recompiler/player/type-database`, [`RenderSwitches.hpp`](../../core/recompiler/player/RenderSwitches.hpp)). A switch that is used earlier waits for that. If the database or a switch's settings are not known, the switch disappears from the menu. `player.log` tells each change in lines with `player: render settings:`.
+
+*Low detail* follows a list of rules ([`DetailSettings.hpp`](../../core/recompiler/player/type-database/DetailSettings.hpp)). An *Options* line changes single rules without a new build, for example `RX_LOW_DETAIL = StreamingTextureLoadLevelBias>3; MeshQuality-`. Each rule is the name of a setting of `via.render.RenderConfig` or `via.render.Renderer`, a sign and a value:
+
+| Rule | Effect |
+| --- | --- |
+| `name=number` or `name=word` | sets the value; a word is a name from the setting's own list, and `lowest` also takes `VeryLow` or `Low` |
+| `name>number` | raises the value to at least this number |
+| `name+number`, `name*number` | adds to the game's own value or multiplies it |
+| `name-` | leaves the setting alone |
+
+`RenderConfig.` or `Renderer.` in front of a name picks one of the two types. After the start the log lists every setting with its value, the value *Low detail* would give it, and the names of its list, in lines with `detail`. A setting that the game writes again gets its low value back within a second, and the log counts how often that happened.
 
 ### Reading the types of a game
 

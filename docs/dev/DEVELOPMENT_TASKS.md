@@ -1,5 +1,13 @@
 # Development tasks
 
+## After the switch for low detail (2027-01-01)
+
+- In the next gameplay log read the `detail` lines: which settings were found, the names of the quality values, and how often the game wrote a setting again. Compare `[gpu-memory]`, `[working-set]`, the free memory of the phone and the draws per picture with the entry for `15f1cb03` in the status.
+- If textures shrink but the phone stays full, look at the imports next: they are the largest part of the graphics memory.
+- Make address-based draws cheaper. They cost 4.5 to 5.8 ms each in gameplay against 0.17 to 0.35 ms for a draw that reuses its template. Find out first how much of that is the copied memory and how much the lookup of ranges.
+- Then prepare draws on more than one core. Recording order, guest-memory order and the limits of the staging memory must stay as they are.
+- If cheaper draws do not bring gameplay near ten pictures per second, 30 is out of reach for this title. Say so and decide about the next release without it.
+
 ## After the two switches for the title (2027-01-01)
 
 - Order the results of a storage image against the draws to a multisampled depth image over the same memory (`DepthSurface::PublishToGuest`, "publication over pending storage image writes"). Keep a mark of the last draw to the depth image and of the last write to the image. Store the older one first, and end the depth image when all its memory was written later. Test both orders, and a partial overlap. Then check the scenes before the title with *Smaller picture* on.

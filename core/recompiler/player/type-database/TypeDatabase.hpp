@@ -15,6 +15,19 @@ inline bool Same(const char* left, const char* right) {
     return *left == *right;
 }
 
+inline char Small(char letter) { return letter >= 'A' && letter <= 'Z' ? static_cast<char>(letter - 'A' + 'a') : letter; }
+
+inline bool SameWord(const char* left, const char* right) {
+    for (;;) {
+        while (*left == '_') ++left;
+        while (*right == '_') ++right;
+        if (Small(*left) != Small(*right)) return false;
+        if (*left == 0) return true;
+        ++left;
+        ++right;
+    }
+}
+
 inline bool Starts(const char* text, const char* start) {
     while (*start != 0)
         if (*text++ != *start++) return false;
@@ -124,6 +137,7 @@ struct Tables {
     uint32_t parameterCount = 0;
     uint32_t stringBytes = 0;
     uint32_t dataBytes = 0;
+    uint32_t constantCount = 0;
     uint64_t types = 0;
     uint64_t typeDetails = 0;
     uint64_t methods = 0;
@@ -133,6 +147,7 @@ struct Tables {
     uint64_t parameters = 0;
     uint64_t strings = 0;
     uint64_t data = 0;
+    uint64_t constants = 0;
 
     bool Open(const Image& from, uint64_t database) {
         image = from;
@@ -161,6 +176,8 @@ struct Tables {
         if (!Table(types, typeCount, TypeBytes) || !Table(typeDetails, typeDetailCount, TypeDetailBytes) || !Table(methods, methodCount, MethodBytes)) return false;
         if (!Table(methodDetails, methodDetailCount, MethodDetailBytes) || !Table(fields, fieldCount, FieldBytes) || !Table(fieldDetails, fieldDetailCount, FieldDetailBytes)) return false;
         if (!Table(parameters, parameterCount, ParameterBytes) || !Table(strings, stringBytes, 1) || !Table(data, dataBytes, 1)) return false;
+        constants = Place(0xc0);
+        constantCount = Table(constants, Word(0x3c), 4) ? Word(0x3c) : 0;
         return (Load<uint32_t>(Type(1)) & TypeMask) == 1;
     }
 
@@ -201,6 +218,21 @@ struct Tables {
     const uint8_t* FieldDetail(uint32_t field) const {
         const uint32_t detail = static_cast<uint32_t>(FieldWord(field) >> 19) & TypeMask;
         return detail < fieldDetailCount ? image.At(fieldDetails + uint64_t{detail} * FieldDetailBytes) : nullptr;
+    }
+    const char* FieldName(uint32_t field) const {
+        const uint8_t* detail = FieldDetail(field);
+        return detail == nullptr ? "" : Text(Load<uint32_t>(detail + 8) & NameMask);
+    }
+    bool FieldConstant(uint32_t field, uint32_t bytes, uint32_t& value) const {
+        const uint8_t* detail = FieldDetail(field);
+        if (detail == nullptr) return false;
+        const auto index = Load<uint32_t>(detail + 4) >> 26 | Load<uint32_t>(detail + 8) >> 28 << 6 | (static_cast<uint32_t>(FieldWord(field) >> 57) & 0x3f) << 10;
+        if (index == 0 || index >= constantCount || bytes == 0 || bytes > sizeof(value)) return false;
+        const auto at = Load<int32_t>(image.At(constants + uint64_t{index} * 4));
+        if (at < 0 || static_cast<uint32_t>(at) >= dataBytes || dataBytes - static_cast<uint32_t>(at) < bytes) return false;
+        value = 0;
+        __builtin_memcpy(&value, image.At(data + static_cast<uint32_t>(at)), bytes);
+        return true;
     }
 };
 
@@ -264,13 +296,41 @@ public:
         return 0;
     }
 
-    uint64_t CodeNamed(const char* typeName, const char* methodName) const {
+    uint32_t MethodNamed(const char* typeName, const char* methodName) const {
         constexpr int Ancestors = 8;
         uint32_t type = TypeNamed(typeName);
         for (int step = 0; step < Ancestors && type != 0 && type < tables_.typeCount; ++step, type = tables_.TypeParent(type))
             for (uint32_t method = 1; method < tables_.methodCount; ++method)
-                if (tables_.MethodType(method) == type && Same(tables_.MethodName(method), methodName)) return CodeOf(method);
+                if (tables_.MethodType(method) == type && Same(tables_.MethodName(method), methodName)) return method;
         return 0;
+    }
+
+    uint64_t CodeNamed(const char* typeName, const char* methodName) const {
+        const uint32_t method = MethodNamed(typeName, methodName);
+        return method == 0 ? 0 : CodeOf(method);
+    }
+
+    uint32_t Returned(uint32_t method) const {
+        const uint32_t at = tables_.MethodParameters(method);
+        const uint32_t type = at < tables_.dataBytes && tables_.dataBytes - at >= 8 ? ReturnType(image_.At(tables_.data + at)) : 0;
+        return type < tables_.typeCount ? type : 0;
+    }
+
+    bool ConstantNamed(uint32_t type, const char* name, uint32_t bytes, uint32_t& value) const {
+        for (uint32_t field = 1; type != 0 && field < tables_.fieldCount; ++field)
+            if ((tables_.FieldWord(field) & Tables::TypeMask) == type && SameWord(tables_.FieldName(field), name) && tables_.FieldConstant(field, bytes, value)) return true;
+        return false;
+    }
+
+    void WriteConstants(Out& line, uint32_t type, uint32_t bytes) const {
+        constexpr uint32_t Most = 12;
+        uint32_t written = 0;
+        uint32_t value = 0;
+        for (uint32_t field = 1; type != 0 && field < tables_.fieldCount && written < Most; ++field) {
+            if ((tables_.FieldWord(field) & Tables::TypeMask) != type || !tables_.FieldConstant(field, bytes, value)) continue;
+            line.Text(" ").Text(tables_.FieldName(field)).Hex(value);
+            ++written;
+        }
     }
 
     bool Run() {
@@ -557,12 +617,6 @@ private:
         }
         line.Text("):");
         WriteType(line, ReturnType(list));
-    }
-
-    uint32_t Returned(uint32_t method) const {
-        const uint32_t at = tables_.MethodParameters(method);
-        const uint32_t type = at < tables_.dataBytes && tables_.dataBytes - at >= 8 ? ReturnType(image_.At(tables_.data + at)) : 0;
-        return type < tables_.typeCount ? type : 0;
     }
 
     uint32_t ReturnType(const uint8_t* list) const {

@@ -8,6 +8,7 @@ struct Path {
     static constexpr uint32_t Most = 8;
     bool known = false;
     bool ofObject = false;
+    bool real = false;
     uint64_t start = 0;
     uint32_t count = 0;
     uint32_t bytes = 0;
@@ -22,6 +23,7 @@ struct Path {
     bool Append(const Path& next) {
         if (!known || !next.known || !next.ofObject) return false;
         bytes = next.bytes;
+        real = next.real;
         for (uint32_t index = 0; index < next.count; ++index)
             if (!Add(next.fields[index])) return false;
         return true;
@@ -105,6 +107,7 @@ inline Path DecodeGetter(const Image& image, uint64_t code) {
             if (!loaded.Add(field)) return {};
         }
         loaded.bytes = bytes;
+        loaded.real = number;
         if (!number) registers[left] = loaded;
         if (left == Result) result = loaded;
         code += size;

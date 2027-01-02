@@ -1,5 +1,19 @@
 # RecompileX development status
 
+## A switch for low detail (2027-01-01)
+
+Player `15f1cb03` ran PRAGMATA with the switches of the entry below. They work, and the run did not stop by itself. Gameplay stays at 0.1 to 0.9 pictures per second.
+
+**The clean-up runs in gameplay now, but it is not enough.** It ran four times after the title and freed about 430 MiB. The whole phone still had only 100 to 150 MiB left, Metal counted 7.2 to 7.5 of 8.2 GB, and 630 to 1,050 MiB of draw inputs were copied in ten seconds.
+
+**Without the memory trouble gameplay would still be slow.** One picture of gameplay has about 1,150 draws and 350 dispatches; the title has about 90 draws. A draw costs the commit thread at least 0.22 to 0.35 ms, which makes 0.3 seconds per picture. Draws that read their data by address cost 4.5 to 5.8 ms each in gameplay and take most of its time.
+
+The order of work follows from that: first less memory and fewer draws by the game's own settings, then cheaper draws (spread over cores, and kept from one picture to the next), then the GPU's work.
+
+**Low detail.** A third switch in the menu lowers the engine's own settings for textures, models, shadows, small objects and ray tracing, and puts the game's values back when it is switched off ([IOS.md](IOS.md#in-game-menu-picture-settings)). It is a list of rules; `RX_LOW_DETAIL` in the game's *Options* changes it without a build. The names of a quality setting's values come from the type database.
+
+Validation: `tools/ios/type-database/test.sh` covers every kind of rule, a game that writes its settings again, and the way back, also with the address and undefined behaviour checks. The thread check reports only the made-up game's own memory. The player's side compiles for iOS. How much memory the switch saves, and whether the engine follows it in a level that is already loaded, is not known before a run on the phone.
+
 ## Picture switches in the menu, and memory in gameplay (2027-01-01)
 
 With the settings applied after four minutes, the title ran at 9 to 10 pictures per second with the smaller picture, without wrong colors reported. The user then started the game. It fell to 0.3 to 2.4 pictures per second and stopped after 6.3 minutes: Metal refused a command buffer with `kIOGPUCommandBufferCallbackErrorOutOfMemory`.
