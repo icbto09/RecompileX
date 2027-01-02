@@ -5,6 +5,8 @@
 #include "DisplayMode.hpp"
 #include "GameOptions.hpp"
 #include "LiveContainerTweaks.hpp"
+#include "MachHost.hpp"
+#include "RenderSwitches.hpp"
 #include "TaskMemoryMetrics.hpp"
 #include "ThreadUse.hpp"
 
@@ -14,7 +16,9 @@
 #include <os/proc.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -50,6 +54,11 @@ NSString* const FileGameSuffix = @".dylib.disabled";
 NSString* const DisplayModeKey = @"RXDisplayMode";
 NSString* const DisplayZoomKey = @"RXDisplayZoom";
 NSString* const GameOptionsKey = @"RXGameOptions";
+
+rx::player::RenderSwitches<rx::player::MachHost>& RenderSwitches() {
+    static auto* const switches = new rx::player::RenderSwitches<rx::player::MachHost>();
+    return *switches;
+}
 
 NSString* LiveContainerTweaks() {
     static NSString* const tweaks = [] () -> NSString* {
@@ -1008,7 +1017,7 @@ BOOL AttachWindow(UIWindow* window) {
 
 - (NSString*)tableView:(UITableView*)tableView titleForFooterInSection:(NSInteger)section {
     if (section == 0) return @"Copy each game's folder, the one with eboot.bin and sce_sys, into this app's Documents folder. Swipe left on a game for its options or to remove it. Pull down to refresh.";
-    return @"In a game, tap the screen with three fingers for the RecompileX menu: display size, diagnostics and quitting to this library. If a game stops or shows a wrong picture, switch \"Faster graphics passes\" off first, then \"Draw on more cores\". All switches except diagnostics count from the next start.\n\n\"Faster shader math\" makes a game's shaders smaller. The first start with it prepares all of them again, which can take many minutes and needs more storage. The present ones are kept, so switching it off brings them back at once.";
+    return @"In a game, tap the screen with three fingers for the RecompileX menu: display size, picture settings of some games, diagnostics and quitting to this library. If a game stops or shows a wrong picture, switch \"Faster graphics passes\" off first, then \"Draw on more cores\". All switches except diagnostics count from the next start.\n\n\"Faster shader math\" makes a game's shaders smaller. The first start with it prepares all of them again, which can take many minutes and needs more storage. The present ones are kept, so switching it off brings them back at once.";
 }
 
 - (UITableViewCell*)tableView:(UITableView*)tableView cellForRowAtIndexPath:(NSIndexPath*)indexPath {
@@ -1437,6 +1446,20 @@ BOOL AttachWindow(UIWindow* window) {
         style:UIAlertActionStyleDefault handler:^(UIAlertAction*) {
         [weakSelf showDisplayMenu];
     }]];
+    if (RenderSwitches().Offered()) {
+        const bool small = RenderSwitches().SmallPicture();
+        const bool effects = RenderSwitches().Effects();
+        [menu addAction:[UIAlertAction actionWithTitle:small ? @"Smaller picture: On" : @"Smaller picture: Off" style:UIAlertActionStyleDefault handler:^(UIAlertAction*) {
+            Report(small ? @"smaller picture switched off" : @"smaller picture switched on");
+            RenderSwitches().SetSmallPicture(!small);
+            [weakSelf closeMenu];
+        }]];
+        [menu addAction:[UIAlertAction actionWithTitle:effects ? @"Shadows and effects: On" : @"Shadows and effects: Off" style:UIAlertActionStyleDefault handler:^(UIAlertAction*) {
+            Report(effects ? @"shadows and effects switched off" : @"shadows and effects switched on");
+            RenderSwitches().SetEffects(!effects);
+            [weakSelf closeMenu];
+        }]];
+    }
     [menu addAction:[UIAlertAction actionWithTitle:@"Report picture problem" style:UIAlertActionStyleDefault handler:^(UIAlertAction*) {
         [weakSelf closeMenu];
         [weakSelf reportPicture];
@@ -1452,6 +1475,23 @@ BOOL AttachWindow(UIWindow* window) {
 
 - (void)closeMenu {
     self.menuWindow.hidden = YES;
+}
+
+- (void)offerRenderSwitchesForLibrary:(void*)library base:(std::uint64_t)base root:(NSString*)root {
+    constexpr std::uint64_t Largest = std::uint64_t{1} << 31;
+    NSArray<NSString*>* files = [NSFileManager.defaultManager contentsOfDirectoryAtPath:[root stringByAppendingPathComponent:@"app0"] error:nil];
+    const NSUInteger archive = [files indexOfObjectPassingTest:^BOOL(NSString* name, NSUInteger, BOOL*) {
+        return [name hasPrefix:@"re_chunk_"];
+    }];
+    if (files == nil || archive == NSNotFound) return;
+    const auto* low = static_cast<const std::uint64_t*>(dlsym(library, "rx_guest_image_low"));
+    const auto* size = static_cast<const std::uint64_t*>(dlsym(library, "rx_guest_image_size"));
+    if (low == nullptr || size == nullptr || *size == 0) return;
+    const char* const text = std::getenv("RX_RENDER_SCALE");
+    const float scale = type_database::SceneSettings<rx::player::MachHost>::Scale(text);
+    if (text != nullptr && scale == 0) Report(@"RX_RENDER_SCALE is not a number from 0.2 to 1");
+    const type_database::Image image{reinterpret_cast<const std::uint8_t*>(base), *low, *low + std::min(*size, Largest)};
+    RenderSwitches().Start(image, scale, std::chrono::seconds(30), std::chrono::seconds(1));
 }
 
 - (void)reportPicture {
@@ -1589,6 +1629,7 @@ BOOL AttachWindow(UIWindow* window) {
     }
     guestEntry = reinterpret_cast<GuestEntry>(*base + *entry);
     BuildGuestArguments();
+    [self offerRenderSwitchesForLibrary:handle base:*base root:root];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(windowBecameVisible:) name:UIWindowDidBecomeVisibleNotification object:nil];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(windowBecameVisible:) name:UIWindowDidBecomeKeyNotification object:nil];
     [self watchWindows];

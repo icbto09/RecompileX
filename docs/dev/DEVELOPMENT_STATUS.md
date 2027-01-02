@@ -1,5 +1,27 @@
 # RecompileX development status
 
+## Picture switches in the menu, and memory in gameplay (2027-01-01)
+
+With the settings applied after four minutes, the title ran at 9 to 10 pictures per second with the smaller picture, without wrong colors reported. The user then started the game. It fell to 0.3 to 2.4 pictures per second and stopped after 6.3 minutes: Metal refused a command buffer with `kIOGPUCommandBufferCallbackErrorOutOfMemory`.
+
+**The switches.** *Smaller picture* and *Shadows and effects* are now in the player's three-finger menu and need no tweak ([IOS.md](IOS.md#in-game-menu-picture-settings)). The reader of the type database moved from the tweak into the player. The timed trials, the walk over the game's objects and the search in its code are gone from the tweak.
+
+**What limits gameplay.** Not the picture size: the GPU is busy for 1.1 to 1.6 of 10 seconds. Graphics memory is full.
+
+| MiB | Title, smaller picture | Gameplay, before the stop |
+| --- | --- | --- |
+| game memory imported for the GPU | 3,305 | 4,153 |
+| sampled textures | 392 | 916 |
+| buffers and their pools | 425 | 726 |
+| storage images | 523 | 515 |
+| all, as Metal counts it | 5,572 | 7,312 |
+
+The whole phone had 553 MiB left. `[working-set]` made room ten times in ten seconds and found too little seven times. `[draw-copies]` released 1,000 to 1,170 MiB of copied draw inputs in ten seconds that were then copied again. A draw took the commit thread 3.3 to 10.7 ms instead of 0.3 to 0.7 ms.
+
+**Memory that only textures were read from.** Once a texture is copied, the game's own memory under it can leave the GPU's imports. This freed 484 MiB at the title in 18 ms, but it did not run once in gameplay. It was tied to the memory that the app may still use, which stayed above its mark of 2,560 MiB most of the time since the game's memory lies in a file, and its waiting time had grown to 160 seconds at the title. In earlier runs it set 140 to 220 MiB more aside in gameplay when it did run. It now also runs when the GPU or the whole phone is short of memory, and its waiting time stays at ten seconds then.
+
+Validation: `tools/ios/type-database/test.sh` covers the settings and the switches on a made-up game, also with the address, undefined behaviour and thread checks; the thread check reports only the made-up game's own memory, which the game and the player share by design. The phone's side of the switches compiles for iOS, and the menu code was checked with stand-ins for Apple's classes. `agc_buffer_pool_tests` covers the new waiting times. Nothing of this has run on a phone yet.
+
 ## Cleared depth memory that the title uses again (2027-01-01)
 
 With `RX_RENDER_SCALE=0.25` from the start, player `820e8cd6` stopped twice before the title, 58 and 91 seconds into the run. Memory was not short: 2.5 to 4.3 GB were available. Both logs end with a refusal of the driver:

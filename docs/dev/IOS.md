@@ -1682,7 +1682,7 @@ On Linux, linking Dreaming Sarah's objects against the real base with the update
 4. It writes everything the game and the libraries print to `Documents/player.log` (the logs of the three runs before move to `player-previous.log`, `player-previous-2.log` and `player-previous-3.log`), points `ANYPS5_VULKAN_LIBRARY` and `SDL_VULKAN_LIBRARY` at the bundled MoltenVK, makes the game root the working folder, so `/app0` is `<root>/app0`, and loads the game's library.
 5. It starts the guest with `Aps5StartGuest_nid_no_patch`, which runs the game on its own thread while the main thread serves the run loop that UIKit and SDL need. The game thread enters the guest's entry point through `EnterGuestMainStack_nid_no_patch`, which on Apple with `APS5_RX_GUEST` gives the guest an 8 MiB stack.
 
-A **three-finger tap** on the game opens the in-game menu: *Display*, *Show/Hide diagnostics*, *Quit to library* and *Resume*.
+A **three-finger tap** on the game opens the in-game menu: *Display*, *Show/Hide diagnostics*, *Quit to library* and *Resume*. Games with RE Engine archives (`re_chunk_*` in `app0`) also get [two picture settings](#in-game-menu-picture-settings).
 
 *Display* offers Fit (the AGC driver's letterboxed picture, unchanged), Fill (scaled evenly until the bars are gone, cropping the overflow), Stretch (scaled separately across and down to fill the window) and Zoom (100–300% in 10% steps, starting from the current scale). The player applies it as a transform of SDL's Metal view. SDL2 makes that view the game window's root view (SDL_uikitmetalview replaces the view controller's view), so the player scales it within its superview, the window: it gives the view the window's bounds and centre, turns off its autoresizing, sets the scale from `core/recompiler/player/DisplayMode.hpp`, and has the window clip. The drawable keeps the window's size, so no library or swapchain changes. The player watches the window's bounds and the view's bounds and position, and applies the transform again when UIKit or SDL lays the view out (folding, rotation, scene moves); it only sets values that differ, so its own changes end the loop. The scale assumes the PS5's 16:9 output. The mode and zoom level are kept per title in `NSUserDefaults` (`RXDisplayMode.<title ID>`, `RXDisplayZoom.<title ID>`). `rx_display_mode` tests the scale math on the host. Quitting asks for confirmation, calls `SyncWrittenPaths_nid_no_patch` and ends the process; opening RecompileX again shows the library. A running guest cannot be unloaded, so there is no return without ending the process.
 
@@ -1759,18 +1759,22 @@ If the log ends without any report, something outside the app closed it. iOS usu
 
 `tools/ios/stop-report/build.sh <folder>` builds `RecompileX-StopReport.dylib` on Linux with clang and lld 18, without an iOS SDK, like the game libraries of `convert_game.py`. `STOP_REPORT_THOROUGH=1` makes the thorough build, for a stop that leaves no report; it delays the start by several seconds and writes megabytes. `tools/ios/stop-report/test.sh` checks the report on the host. To use it, import the library in LiveContainer's Tweaks tab, tap the signing button and start the game. Keep StopReport enabled for the PRAGMATA measurements; use the same StopReport settings in compared runs because its monitoring adds overhead. It loads into every app, so avoid using it for unrelated apps.
 
+### In-game menu: picture settings
+
+Two switches in the three-finger menu change how an RE Engine game renders. They work at once and last until the game is closed; each start begins with the game's own settings.
+
+- *Smaller picture* renders a quarter of the output's width and height before the game's own upscaler makes it larger. `RX_RENDER_SCALE` in the game's *Options* changes the size that the switch uses: numbers from 0.2 to 1, rounded so that the sizes are whole numbers, 0.33 is a third. It never makes the picture larger than the game's own choice. The upscaler keeps one scale for each quality in a table, and the player changes the number for the chosen quality. It then chooses another quality for a moment, because the engine sets its image sizes only when the choice changes.
+- *Shadows and effects* turns dynamic shadows, motion blur, depth of field, god rays, bloom, lens flares, chromatic aberration and film grain off and on. Only effects that the game had switched on come back.
+
+PRAGMATA's scenes before the title screen can stop in the driver with the smaller picture, so switch it on at the title screen or later.
+
+The player reads the game's type database half a minute after the start (`core/recompiler/player/type-database`, [`RenderSwitches.hpp`](../../core/recompiler/player/RenderSwitches.hpp)). A switch that is used earlier waits for that. If the database or the upscaler is not known, the switches disappear from the menu. `player.log` tells each change in lines with `player: render settings:`.
+
 ### Reading the types of a game
 
 `tools/ios/type-database` is a second LiveContainer tweak. RE Engine games keep a database of their types, methods and fields in the game's image, marked `TDB`. The tweak waits until the game runs, finds getters by their names and reads from the code of each getter where its value is stored. It writes the code that works out the render size to `player.log`, each line starting with `type-database:`.
 
-Two lines in a game's *Options* change how the game renders. The tweak has to be switched on and signed. They apply four minutes after the game was loaded, when PRAGMATA has reached its title screen, because its scenes before that stop in the driver at a smaller size. `RX_RENDER_AFTER=300` applies them after 300 seconds instead; the tweak needs about half a minute in any case:
-
-- `RX_RENDER_SCALE=0.25` renders a quarter of the output's width and height before the game's own upscaler makes it larger. Numbers from 0.2 to 1 are accepted and rounded so that the sizes are whole numbers; 0.33 is a third. It only makes the picture smaller than the game's own choice, never larger. The upscaler keeps one scale for each quality in a table, and the tweak changes the number for the chosen quality. It then chooses the next quality for two seconds and the old one again, because the engine sets its image sizes only when the choice changes;
-- `RX_RENDER_EFFECTS=0` turns off motion blur, depth of field, god rays, bloom, lens flares, chromatic aberration, film grain and dynamic shadows.
-
-Without these lines the tweak changes nothing. With `RX_RENDER_TRIALS=1` it tries them on its own. After five minutes, when a game has reached its title screen, it follows the objects from the main view and the main scene to the camera's components and to the upscaler, and writes the code of the upscaler's functions. It then tries a third, a quarter, and a quarter without the effects for 50 seconds each, with ten seconds between them, and puts the old values back after each. The picture can flicker for a moment when a trial starts and ends.
-
-The log says when each trial starts and ends, how often the game wrote another value during it, and which trials were left out.
+Without commands it writes the upscaler's and the effects' settings and stops. It changes nothing. Earlier versions of the tweak could make the picture smaller; the player does that now ([In-game menu](#in-game-menu-picture-settings)), and both must not run together.
 
 The tables have a fixed layout for versions 82 to 84, which the [REFramework](https://github.com/praydog/REFramework) project documents. Methods store the distance of their code from an unknown place. The tweak finds that place by trying every function start until the distances of 96 methods also lead to function starts.
 

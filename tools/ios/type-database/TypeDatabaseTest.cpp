@@ -1,6 +1,6 @@
 #include "TypeDatabase.hpp"
-#include "CodeSearch.hpp"
-#include "Trials.hpp"
+#include "SceneSettings.hpp"
+#include "RenderSwitches.hpp"
 #include "TypeDatabaseNames.hpp"
 
 #include <new>
@@ -41,7 +41,11 @@ struct Host {
     static int Function(uint64_t address) { return asked && functions.contains(address - reinterpret_cast<uint64_t>(image)); }
     static inline uint32_t* waitedFor = nullptr;
     static inline int waits = 0;
+    static inline std::atomic<bool> quiet{false};
+    static inline uint32_t* chosen = nullptr;
+    static inline uint32_t own = 0;
     static bool Wait(int) {
+        if (chosen != nullptr) *chosen = own;
         if (waitedFor != nullptr) *waitedFor = 7;
         return ++waits < 4;
     }
@@ -59,7 +63,10 @@ struct Host {
             }
             return *this;
         }
-        void Write() { lines.push_back(text_); text_.clear(); }
+        void Write() {
+            if (!quiet.load()) lines.push_back(text_);
+            text_.clear();
+        }
         static uint64_t Written() { return lines.size(); }
 
     private:
@@ -78,7 +85,6 @@ constexpr uint32_t UpscalerType = 2500;
 constexpr uint32_t OutputType = 2600;
 constexpr uint32_t RayTraceType = 2700;
 constexpr uint32_t ManagerType = 2800;
-constexpr uint32_t ViewType = 2900;
 constexpr uint32_t ComponentType = 2950;
 constexpr uint32_t ConfigBytes = 0x100;
 
@@ -319,92 +325,76 @@ void Run(Form form) {
     Check(Line("object", form == Form::Plain ? " holds at 0x120 via.render.RenderConfig" : " holds at 0x120 perhaps via.render.RenderConfig") != nullptr, "the configuration was not found");
     Check(Line("memory", " at 0x40 00000000000000000000803f") != nullptr, "the configuration is not shown");
     lines.clear();
-    std::vector<uint64_t> marks(64, 0), manager(64, 0), view(64, 0), holder(8, 0), output(16, 0), otherOutput(16, 0), rayTrace(8, 0);
-    const auto mark = [&](std::vector<uint64_t>& thing, uint32_t type, size_t place) {
-        thing[0] = reinterpret_cast<uint64_t>(&marks[place]);
-        put(typesAt + type * 80 + 0x40, thing[0]);
-    };
-    mark(view, ViewType, 0);
-    mark(holder, GameType, 8);
-    mark(output, OutputType, 16);
-    otherOutput[0] = output[0];
-    mark(rayTrace, RayTraceType, 24);
     const auto addressOf = [](const std::vector<uint64_t>& thing) { return reinterpret_cast<uint64_t>(thing.data()); };
-    put(global + 16, addressOf(manager));
-    manager[0x88 / 8] = addressOf(view);
-    view[5] = addressOf(holder);
-    holder[2] = addressOf(output);
-    holder[3] = addressOf(rayTrace);
-    output[2] = addressOf(holder);
-    rayTrace[4] = addressOf(otherOutput);
-    rayTrace[6] = 0xff01ff;
-    output[13] = 0xaaaaaaaa3f800000u;
-    otherOutput[13] = 0x3e000000u;
-    static constexpr const char* Wanted[] = {type_database::Trials<Host>::Output, type_database::Trials<Host>::RayTrace, nullptr};
     std::vector<uint64_t> scaler(16, 0);
     const auto scalerTable = table + 64;
     choice[7] = addressOf(scaler);
     scaler[0] = address(scalerTable);
     put(scalerTable + 0x120, address(scaleFunction));
-    type_database::Trials<Host> trials(image, reader);
-    trials.Show();
-    Check(Line("render scale 0x3f800000 upscaler enabled 0x1 algorithm unknown quality 0x3", "") != nullptr, "the settings are not shown");
-    Check(trials.FindUpscaler(), "the upscaler was not found");
-    type_database::Objects<Host> objects(reader, Wanted);
-    trials.Meet(objects);
-    Check(objects.Count() == 3 && Line("met via.render.RenderOutput", " value 0x3f800000") != nullptr && Line("met via.render.ExperimentalRayTrace", " value 0xff") != nullptr, "the camera's components were not met");
-    int looks = 0;
-    Host::waits = -100;
-    const auto until = [&](auto check) { return [&looks, check] { check(); return ++looks % 4 == 0; }; };
-    const auto scaleEntry = [&] {
-        float value = 0;
-        std::memcpy(&value, bytes + scalesAt + 8, sizeof(value));
-        return value;
-    };
-    bool seen = false;
-    Check(trials.Smaller(0.25f, false, until([&] { seen = seen || scaleEntry() == 0.25f; })) && seen && scaleEntry() == 0.5f && choice[2] == 3, "the picture was not made smaller and put back");
-    Check(Line("upscaler scales at", "step 3") != nullptr && Line("upscaler quality 3 chosen again, in between 2", "") != nullptr, "the upscaler did not choose its quality again");
-    Check(!trials.Smaller(0.6f, false, until([] {})) && scaleEntry() == 0.5f, "the picture was made larger");
-    object[0xd8 / 8] = 0xff00ff0101ffu;
-    seen = false;
-    Check(trials.FewerEffects(until([&] { seen = seen || object[0xd8 / 8] == 0xff00ff0000ffu; object[0xd8 / 8] |= 0x0100u; })) && seen && object[0xd8 / 8] == 0xff00ff0101ffu, "the effects were not turned off and on");
-    Check(Line("trial ends: fewer effects, stored 1 3 times", "") != nullptr, "corrections are not counted");
-    seen = false;
-    Check(trials.Smaller(0.25f, true, until([&] { seen = seen || (scaleEntry() == 0.25f && object[0xd8 / 8] == 0xff00ff0000ffu); })) && seen && scaleEntry() == 0.5f && object[0xd8 / 8] == 0xff00ff0101ffu, "a smaller picture with fewer effects was not tried");
-    using Settings = type_database::Trials<Host>;
+    using Settings = type_database::SceneSettings<Host>;
     Check(Settings::Scale("0.33") == 1.0f / 3.0f && Settings::Scale("0.25") == 0.25f && Settings::Scale(".5") == 0.5f && Settings::Scale("1") == 1.0f, "a scale was not read");
     Check(Settings::Scale(nullptr) == 0 && Settings::Scale("") == 0 && Settings::Scale("half") == 0 && Settings::Scale("0.1") == 0 && Settings::Scale("2") == 0 && Settings::Scale("0.2.5") == 0, "a wrong scale was accepted");
-    Check(Settings::Seconds("300", 240) == 300 && Settings::Seconds("0", 240) == 0 && Settings::Seconds(nullptr, 240) == 240 && Settings::Seconds("", 240) == 240 && Settings::Seconds("5m", 240) == 240 && Settings::Seconds("99999999999999999999", 240) == 240, "a start time was read wrongly");
-    lines.clear();
-    Host::waits = 0;
+    const auto entry = [&](uint32_t index) {
+        float value = 0;
+        std::memcpy(&value, bytes + scalesAt + index * 4, sizeof(value));
+        return value;
+    };
+    const auto own = [&] { return entry(0) == 0.77f && entry(1) == 0.67f && entry(2) == 0.5f && entry(3) == 0.4f && entry(4) == 1.0f; };
+    object[0xd8 / 8] = 0xff00ff0101ffu;
     Settings settings(image, reader);
-    settings.Hold(0.25f, true);
-    Check(scaleEntry() == 0.25f && choice[2] == 3 && object[0xd8 / 8] == 0xff00ff0000ffu, "the settings were not applied");
-    Check(Line("picture scale set, from 0x3f000000 to 0x3e800000", "") != nullptr && Line("effects turned off 2", "") != nullptr, "the applied settings were not reported");
-    choice[2] = 1;
-    Host::waits = 0;
-    settings.Hold(0.25f, false);
-    float first = 0;
-    std::memcpy(&first, bytes + scalesAt, sizeof(first));
-    Check(first == 0.25f && choice[2] == 1, "another quality did not get the scale");
+    Check(settings.Known(), "the settings were not found");
+    settings.Show();
+    Check(Line("upscaler enabled 0x1 quality 0x3 effects", "") != nullptr, "the settings are not shown");
+    Host::waits = -1000;
+    Check(settings.Apply(1.0f, true) && own() && object[0xd8 / 8] == 0xff00ff0101ffu && Line("picture scale", "") == nullptr && Line("upscaler quality", "") == nullptr, "the game's own settings were touched");
+    Host::chosen = reinterpret_cast<uint32_t*>(&choice[2]);
+    Host::own = 3;
+    Check(settings.Apply(0.25f, true) && entry(2) == 0.25f && entry(1) == 0.67f && choice[2] == 3, "the picture was not made smaller");
+    Check(Line("picture scale of quality 3 from 0x3f000000 to 0x3e800000", "") != nullptr && Line("upscaler quality 3 chosen again after ms 20", "") != nullptr, "the upscaler did not choose its quality again at once");
+    lines.clear();
+    Check(settings.Apply(0.25f, true) && lines.empty(), "a setting that is in place was applied again");
+    choice[2] = 2;
+    Host::own = 2;
+    Check(settings.Apply(0.25f, true) && entry(1) == 0.25f && entry(2) == 0.5f && choice[2] == 2, "another quality did not get the scale");
+    Host::chosen = nullptr;
+    Check(settings.Apply(0.25f, false) && object[0xd8 / 8] == 0xff00ff0000ffu, "the effects were not turned off");
+    object[0xd8 / 8] |= 0x0100u;
+    Check(settings.Apply(1.0f, false) && own() && choice[2] == 2 && object[0xd8 / 8] == 0xff00ff0000ffu, "the picture did not get its own size back while the effects stay off");
+    Check(settings.Apply(1.0f, true) && object[0xd8 / 8] == 0xff00ff0101ffu, "the effects were not turned on again");
+    Check(settings.Apply(0.7f, true) && own(), "the picture was made larger");
+    state[1] = 3;
+    Check(!settings.Apply(0.25f, true) && own(), "a game without its upscaler was changed");
+    state[1] = 3 | uint64_t{1} << 32;
     choice[2] = 3;
     lines.clear();
-    Host::waits = 0;
-    settings.Hold(0.5f, false);
-    Check(scaleEntry() == 0.25f && Line("picture scale", "") == nullptr, "a scale was made larger");
-    Host::waits = -100;
-    lines.clear();
-    type_database::CodeSearch<Host> search(image, reader);
-    Check(trials.Upscaler() == global + 8 && trials.RateField() == 0x2a0, "the places for the code search are wrong");
-    search.Around("via.render.RenderConfig");
-    search.Uses(trials.Upscaler());
-    search.Numbers(trials.RateField());
-    search.Callers();
-    search.Write();
-    Check(Line(hex("code", inner), "c5fa104748") != nullptr, "a function that the configuration calls is missing");
-    Check(Line(hex("code", functions[rate]), "RenderConfig::get_ImageQualityRate") != nullptr, "a caller is missing");
-    Check(Line(hex("code", functions[UpscalerType * MethodsPerType + 2]), "UpscalingInterface::get_UpscalingQualityCount") != nullptr, "a use of the upscaler is missing");
-    Check(Line(hex("code", functions[RendererType * MethodsPerType + 3]), "Renderer::get_ImageQualityRate") != nullptr, "a reader of the render scale is missing");
+    if (form == Form::Plain) {
+        Host::quiet = true;
+        auto* const switches = new rx::player::RenderSwitches<Host>();
+        const auto soon = [](const auto& done) {
+            for (int round = 0; round < 2000 && !done(); ++round) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            return done();
+        };
+        const auto scaleNow = [&] { return __atomic_load_n(reinterpret_cast<const uint32_t*>(bytes + scalesAt + 8), __ATOMIC_ACQUIRE); };
+        const auto effectsNow = [&] { return __atomic_load_n(&object[0xd8 / 8], __ATOMIC_ACQUIRE); };
+        Check(!switches->Offered() && !switches->SmallPicture() && switches->Effects(), "the switches start in the wrong place");
+        switches->Start(image, 0, std::chrono::milliseconds(1), std::chrono::milliseconds(5));
+        Check(switches->Offered(), "the switches are not offered");
+        switches->SetSmallPicture(true);
+        Check(soon([&] { return scaleNow() == 0x3e800000u; }), "the switch did not make the picture smaller");
+        switches->SetEffects(false);
+        Check(soon([&] { return effectsNow() == 0xff00ff0000ffu; }), "the switch did not turn the effects off");
+        __atomic_store_n(&object[0xd8 / 8], 0xff00ff0101ffu, __ATOMIC_RELEASE);
+        Check(soon([&] { return effectsNow() == 0xff00ff0000ffu; }), "the effects came back");
+        switches->SetSmallPicture(false);
+        switches->SetEffects(true);
+        Check(soon([&] { return scaleNow() == 0x3f000000u && effectsNow() == 0xff00ff0101ffu; }) && switches->Offered(), "the switches did not put the game's own settings back");
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        static std::vector<uint8_t> nothing(0x9000, 0);
+        auto* const unknown = new rx::player::RenderSwitches<Host>();
+        unknown->Start(type_database::Image{nothing.data(), Low, nothing.size()}, 0, std::chrono::milliseconds(1), std::chrono::milliseconds(5));
+        Check(soon([&] { return !unknown->Offered(); }), "the switches are offered for an unknown game");
+        Host::quiet = false;
+    }
     Host::waits = 0;
 }
 

@@ -2,8 +2,9 @@
 
 ## After the two switches for the title (2027-01-01)
 
-- Order the results of a storage image against the draws to a multisampled depth image over the same memory (`DepthSurface::PublishToGuest`, "publication over pending storage image writes"). Keep a mark of the last draw to the depth image and of the last write to the image. Store the older one first, and end the depth image when all its memory was written later. Test both orders, and a partial overlap. Then check the scenes before the title with `RX_RENDER_AFTER=0`.
-- Read how `RX_RENDER_SCALE=0.25` does when it applies from the start, and ask whether the wrong colors appear. If they do, compare with 0.33 and with `RX_RENDER_EFFECTS=0`. When one setting is good, move it from the `type-database` tweak into the player.
+- Order the results of a storage image against the draws to a multisampled depth image over the same memory (`DepthSurface::PublishToGuest`, "publication over pending storage image writes"). Keep a mark of the last draw to the depth image and of the last write to the image. Store the older one first, and end the depth image when all its memory was written later. Test both orders, and a partial overlap. Then check the scenes before the title with *Smaller picture* on.
+- In the next gameplay log look for "aside that hold only textures" after the title, and compare `[gpu-memory]`, `[working-set]` and `[draw-copies]` with the table of the newest entry in the status.
+- Find out why draw inputs are copied in gameplay at all (about 100 MiB per picture), and which imported game memory no shader reads. Imports are the largest part of the graphics memory.
 - Make the commit thread cheaper. With a small picture it works about 64 of 100 ms: about 95 draws of 240 to 690 us and 120 dispatches of 100 to 170 us per picture.
 - Try `APS5_ASSUME_STALE_ALIASES=1` and `APS5_INDIRECT_GPU_USES=32` one at a time. Compare `storage-upload` and `storage-writeback` in `[gputime]` and the wait of the mesh program in `[indirect-reads]` with `820e8cd6`, and look at the picture for wrong parts.
 - If the picture stays right without the copies, find out which of the programs in `[storage-pairs]` replace their whole image, and prove it in the recompiler. That throws away the shader cache, so it needs the user's agreement.

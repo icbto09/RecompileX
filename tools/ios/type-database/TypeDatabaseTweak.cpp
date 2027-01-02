@@ -1,5 +1,5 @@
 #include "TypeDatabase.hpp"
-#include "Trials.hpp"
+#include "SceneSettings.hpp"
 
 extern "C" {
 void* dlsym(void* handle, const char* name);
@@ -112,7 +112,7 @@ void* Look(void*) {
     constexpr unsigned Poll = 50000;
     constexpr long Settle = 30;
     Host::Out line;
-    line.Text("version 9, waiting for the game").Write();
+    line.Text("version 10, waiting for the game").Write();
     while (Value("rx_module_base") == nullptr || *Value("rx_module_base") == 0) usleep(Poll);
     const long loaded = time(nullptr);
     const auto waitUntil = [loaded](long seconds) {
@@ -137,52 +137,11 @@ void* Look(void*) {
     auto* const memory = Host::Allocate(sizeof(type_database::Reader<Host>));
     if (memory == nullptr) return nullptr;
     line.Text("reading").Write();
-    constexpr long First = 300;
-    constexpr long Trial = 50;
-    constexpr long Pause = 10;
-    constexpr float Third = 1.0f / 3.0f;
-    constexpr float Quarter = 0.25f;
     static constexpr const char* None[] = {nullptr};
-    static constexpr const char* Wanted[] = {type_database::Trials<Host>::Output, type_database::Trials<Host>::RayTrace, nullptr};
     auto* const reader = new (memory) type_database::Reader<Host>(image, None, None);
     if (!reader->Prepare()) return nullptr;
-    type_database::Trials<Host> trials(image, *reader);
-    trials.Show();
-    const char* const wantedScale = getenv("RX_RENDER_SCALE");
-    const char* const wantedEffects = getenv("RX_RENDER_EFFECTS");
-    const float scale = type_database::Trials<Host>::Scale(wantedScale);
-    const bool fewerEffects = wantedEffects != nullptr && wantedEffects[0] == '0' && wantedEffects[1] == 0;
-    if (wantedScale != nullptr && scale == 0) line.Text("RX_RENDER_SCALE is not a number from 0.2 to 1").Write();
-    if (scale != 0 || fewerEffects) {
-        constexpr long TitleScreen = 240;
-        const long start = type_database::Trials<Host>::Seconds(getenv("RX_RENDER_AFTER"), TitleScreen);
-        line.Text("the settings apply after seconds").Decimal(static_cast<uint64_t>(start)).Write();
-        waitUntil(start);
-        trials.Hold(scale, fewerEffects);
-        return nullptr;
-    }
-    if (const char* const wanted = getenv("RX_RENDER_TRIALS"); wanted == nullptr || wanted[0] != '1') {
-        line.Text("nothing to change").Write();
-        return nullptr;
-    }
-    long next = First;
-    const auto until = [&next, loaded] { return time(nullptr) - loaded >= next; };
-    waitUntil(next);
-    trials.Show();
-    trials.FindUpscaler();
-    type_database::Objects<Host> objects(*reader, Wanted);
-    trials.Meet(objects);
-    next += Trial;
-    trials.Smaller(Third, false, until);
-    next += Pause;
-    waitUntil(next);
-    next += Trial;
-    trials.Smaller(Quarter, false, until);
-    next += Pause;
-    waitUntil(next);
-    next += Trial;
-    trials.Smaller(Quarter, true, until);
-    trials.Show();
+    type_database::SceneSettings<Host> settings(image, *reader);
+    settings.Show();
     line.Text("finished").Write();
     return nullptr;
 }
