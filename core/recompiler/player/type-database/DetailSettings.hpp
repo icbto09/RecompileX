@@ -7,7 +7,7 @@ namespace type_database {
 template <class Host>
 class DetailSettings {
 public:
-    static constexpr const char* Rules = "StreamingTextureLoadLevelBias>2;TextureQuality=lowest;StreamingResidentTextureTargetSize*0.5;MeshQuality=lowest;StreamingMeshLoadLODBias>1;StreamingMeshMinimumLOD>1;ShadowQuality=lowest;DefaultShadowLodBias+1;TessellationFactorMultiplier*0.5;SmallObjectCullingEnable=1;SmallObjectCullingRatio*4;RayTracingQuality=lowest;RayTracingGIEnable=0;RayTracingReflectionEnable=0;RayTracingShadowEnable=0;RayTracingTransparentEnable=0";
+    static constexpr const char* Rules = "StreamingTextureLoadLevelBias>2;TextureQuality=lowest;StreamingResidentTextureTargetSize*0.5;MeshQuality=lowest;StreamingMeshLoadLODBias>1;StreamingMeshMinimumLOD>1;ShadowQuality=lowest;DefaultShadowLodBias+1;TessellationFactorMultiplier*0.5;SmallObjectCullingEnable=1;SmallObjectCullingRatio*4;RayTracingGIEnable=0;RayTracingReflectionEnable=0;RayTracingShadowEnable=0;RayTracingTransparentEnable=0";
 
     DetailSettings(const Image& image, const Reader<Host>& reader, const char* changes) : image_(image), reader_(reader) {
         Parse(Rules);
@@ -61,9 +61,11 @@ private:
         Path path;
         uint32_t type = 0;
         uint32_t constant = 0;
+        uint32_t none = 0;
         uint32_t own = 0;
         uint32_t rewritten = 0;
         bool named = false;
+        bool hasNone = false;
         bool changed = false;
     };
 
@@ -182,6 +184,7 @@ private:
             return false;
         }
         if (!setting.named) return true;
+        setting.hasNone = SameWord(setting.word, Lowest[0]) && reader_.ConstantNamed(setting.type, "none", setting.path.bytes, setting.none);
         if (reader_.ConstantNamed(setting.type, setting.word, setting.path.bytes, setting.constant)) return true;
         if (SameWord(setting.word, Lowest[0]))
             for (const char* word : Lowest)
@@ -193,7 +196,7 @@ private:
     }
 
     static uint32_t Wanted(const Setting& setting, uint32_t own) {
-        if (setting.named) return setting.constant;
+        if (setting.named) return setting.hasNone && own == setting.none ? own : setting.constant;
         const bool byte = setting.path.bytes == 1;
         const double before = setting.path.real ? double{__builtin_bit_cast(float, own)} : byte ? static_cast<double>(own) : static_cast<double>(static_cast<int32_t>(own));
         double wanted = setting.number;

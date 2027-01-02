@@ -294,6 +294,11 @@ bool SnapshotDraws(AgcDriver::VulkanDevice& device, GuestBuffer& pixels) {
     const auto second = recorder.OpenKeptBytes();
     Require(second == first, "a second draw reusing the batch's snapshot raised its kept bytes from " + Bytes(first) + " to " + Bytes(second));
     device.WaitIdle();
+    Draw(device, pixels, vertices);
+    Require(recorder.Recording(), "recorded kept bytes: the snapshot draw of the next batch was not left in the open batch");
+    const auto later = recorder.OpenKeptBytes();
+    Require(later < BufferBytes, "a draw reusing the snapshot of a finished batch counted " + Bytes(later) + " as new memory of its own batch");
+    device.WaitIdle();
     return true;
 }
 

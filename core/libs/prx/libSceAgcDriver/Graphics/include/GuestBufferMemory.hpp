@@ -577,7 +577,7 @@ public:
     static bool ComparesSnapshots();
     std::size_t CopiedBytes() const {
         std::size_t bytes = 0;
-        for (const auto& region : regions) if (region.buffer != nullptr) bytes += static_cast<std::size_t>((region.bufferEnd != 0 ? region.bufferEnd : region.end) - region.begin);
+        for (const auto& region : regions) if (region.buffer != nullptr && !region.sharedCopy) bytes += static_cast<std::size_t>((region.bufferEnd != 0 ? region.bufferEnd : region.end) - region.begin);
         return bytes;
     }
     // Every uploaded region as [begin, end) when all of them are served by host imports, in place or
@@ -616,6 +616,7 @@ private:
         // the caller keeps the whole resources: a throw between the two would otherwise return it to
         // the pool under an unsubmitted copy command.
         std::shared_ptr<Buffer> buffer;
+        bool sharedCopy = false;
         // Guest bytes as uploaded; write-back only stores bytes the GPU changed.
         std::vector<std::byte> uploaded {};
         std::uint64_t uploadedBegin = 0;

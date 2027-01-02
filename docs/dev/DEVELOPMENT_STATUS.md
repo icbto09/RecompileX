@@ -1,5 +1,33 @@
 # RecompileX development status
 
+## Copies that gameplay does not need (2027-01-02)
+
+Player `6a2411e7` ran PRAGMATA for 20 minutes, 16 of them in gameplay, with *Smaller picture* and *Low detail* on and *Shadows and effects* off. It is the longest run so far. Gameplay had mostly 1 to 2.6 pictures per second, with a few stops of some seconds; in the run before it was 0.1 to 0.9. All thirteen settings of *Low detail* were applied and the game did not write one of them again.
+
+**What limits gameplay now.** Not the GPU: it is busy for 1.7 to 3.3 of 10 seconds. The commit thread is busy for 7.8 to 9.2 of 10 seconds, and much of that is avoidable:
+
+| Cause | Cost |
+| --- | --- |
+| Three partly mapped heaps of about 12, 7 and 2 MiB are copied for about 340 draws in ten seconds, never reused | 0.9 to 1.9 s, 4.5 to 13.7 GB read |
+| Waits for the GPU when a batch reaches its limit of 32 MiB kept memory, 370 to 1,700 submissions | 1.4 s |
+| Copies of the buffers of reused draws, 390 to 1,006 MiB kept in 86 to 324 copies | memory, and most of that limit |
+| Draws built anew because a buffer moved that is too large to copy | up to 3,000 draws of 0.7 ms |
+
+The copies protect a draw from a later store of the processor. They were made for graphics cards with their own memory.
+
+**The change.**
+
+- On a GPU that shares the processor's memory, a draw reads buffers above 1 MiB where they are. `APS5_DRAW_SNAPSHOT_MAX_MIB=64` in a game's *Options* brings the copies back.
+- A reused draw whose buffer moved reads the new place through the host import when it is over that limit. Before, the draw was built anew.
+- The copy of a partly mapped heap is reused while its mapped pages stay the same. Only blocks of 64 KiB that were written since are compared. This was there as an option; it compared whole ranges, and only when they were not write-watched. `APS5_NO_COMPARE_SPARSE_UPLOADS` turns it off.
+- The memory limit of a batch counts a copy when it is made, and no longer each time a later batch uses it.
+
+**Low detail** no longer changes a quality that the game has set to `NONE`. PRAGMATA's ray tracing quality was `NONE` and the switch set `LOWEST`; the four ray tracing switches were off all the same.
+
+**Still unknown.** In the heaviest scene about 5,500 draws in ten seconds cannot use the cache of draw resources and are built anew for 1.6 s. `[rescache] draws` names the reason now. `[drawmove]` and `[sparse-copies]` show what the changes do.
+
+Validation: `agc_driver_upload_cache_read_only_flush_tests` proves with the compare hook that an unchanged heap is neither copied nor compared, that a store of equal bytes compares one block, and that a changed heap gets its own copy while the old one keeps its bytes. `agc_driver_recorder_tests` covers the limit on both kinds of GPU and the moved buffers, and `agc_driver_recorded_kept_bytes_tests` the count of a reused copy. The driver tests give the same results as before in two configurations. Nothing of this has run on a phone yet.
+
 ## A switch for low detail (2027-01-01)
 
 Player `15f1cb03` ran PRAGMATA with the switches of the entry below. They work, and the run did not stop by itself. Gameplay stays at 0.1 to 0.9 pictures per second.

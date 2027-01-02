@@ -221,13 +221,15 @@ void Run(Form form) {
     data.Put(0, 0, uint32_t{0});
     for (const uint32_t word : {1u, 1u, 2u, 0u, 0u, 1u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u}) data.Put(static_cast<uint32_t>(data.bytes.size() / 4), 0, word);
     const auto qualityList = static_cast<uint32_t>(data.bytes.size());
-    for (const uint32_t word : {0u, 3u, 0u, 0u, 0u, 0u, 0u, 0u, 4u, 0u}) data.Put(static_cast<uint32_t>(data.bytes.size() / 4), 0, word);
+    for (const uint32_t word : {0u, 3u, 0u, 0u, 0u, 0u, 0u, 0u, 4u, 0u, 5u}) data.Put(static_cast<uint32_t>(data.bytes.size() / 4), 0, word);
     constexpr uint32_t ConstantCount = 1400;
     constexpr uint32_t LowestConstant = 1 + (5u << 6) + (1u << 10);
     constexpr uint32_t HighestConstant = 2;
+    constexpr uint32_t NoneConstant = 3;
     constants.Put(ConstantCount - 1, 0, int32_t{-1});
     constants.Put(LowestConstant, 0, qualityList + 32);
     constants.Put(HighestConstant, 0, qualityList + 36);
+    constants.Put(NoneConstant, 0, qualityList + 40);
     for (uint32_t type = 0; type < TypeCount; ++type) {
         const uint32_t detail = (type * 7) % TypeCount;
         const char* const known = type == ConfigType ? "RenderConfig" : type == RendererType ? "Renderer" : type == UpscalerType ? "UpscalingInterface" : type == OutputType ? "RenderOutput" : type == RayTraceType ? "ExperimentalRayTrace" : type == ManagerType ? "SceneManager" : nullptr;
@@ -252,8 +254,8 @@ void Run(Form form) {
     fields.Put(3, 0, ConfigType | uint64_t{2} << 19 | uint64_t{5} << 38);
     fieldDetails.Put(2, 4, 0x48u | 0xfc000000u);
     fieldDetails.Put(2, 8, strings.Add("_ImageQualityRate") | 0x70000000u);
-    const std::pair<const char*, uint32_t> qualities[] = {{"HIGHEST", HighestConstant}, {"LOW_EST", LowestConstant}, {"value__", 0u}};
-    for (uint32_t index = 0; index < 3; ++index) {
+    const std::pair<const char*, uint32_t> qualities[] = {{"HIGHEST", HighestConstant}, {"LOW_EST", LowestConstant}, {"value__", 0u}, {"NONE", NoneConstant}};
+    for (uint32_t index = 0; index < 4; ++index) {
         const auto& [name, constant] = qualities[index];
         fields.Put(4 + index, 0, QualityType | uint64_t{3 + index} << 19 | uint64_t{QualityType} << 38 | uint64_t{constant >> 10} << 57);
         fieldDetails.Put(3 + index, 4, constant << 26);
@@ -277,7 +279,7 @@ void Run(Form form) {
         const auto toGlobal = static_cast<int32_t>(static_cast<int64_t>(global + whichGlobal * 8) - static_cast<int64_t>(at + 4));
         std::memcpy(bytes + at, &toGlobal, 4);
     }
-    const std::pair<uint32_t, uint32_t> counts[] = {{0, 0x00424454}, {4, 83}, {8, TypeCount}, {0x14, MethodCount}, {0x18, 7}, {0x1c, TypeCount}, {0x20, 6}, {0x24, MethodCount}, {0x34, 4}, {0x3c, ConstantCount},
+    const std::pair<uint32_t, uint32_t> counts[] = {{0, 0x00424454}, {4, 83}, {8, TypeCount}, {0x14, MethodCount}, {0x18, 8}, {0x1c, TypeCount}, {0x20, 7}, {0x24, MethodCount}, {0x34, 4}, {0x3c, ConstantCount},
         {0x58, static_cast<uint32_t>(strings.pool.size())}, {0x5c, static_cast<uint32_t>(data.bytes.size())}};
     for (const auto& [field, value] : counts) std::memcpy(bytes + database + field, &value, 4);
     const auto put = [&](uint64_t at, uint64_t value) { std::memcpy(bytes + at, &value, 8); };
@@ -420,9 +422,12 @@ void Run(Form form) {
         Detail detail(image, reader, nullptr);
         Check(detail.Known() && Line("detail TextureQuality has no lowest among", "") != nullptr && Line("detail ShadowQuality not found", "") != nullptr && Line("detail rule", "") == nullptr, "the detail settings were not looked up");
         detail.Show();
-        Check(Line("detail MeshQuality 0x0, low 0x4 of HIGHEST 0x0 LOW_EST 0x4", "") != nullptr, "the names of a quality were not read");
+        Check(Line("detail MeshQuality 0x0, low 0x4 of HIGHEST 0x0 LOW_EST 0x4 NONE 0x5", "") != nullptr, "the names of a quality were not read");
         Check(Line("detail SmallObjectCullingRatio 0x3f000000 real, low 0x40000000", "") != nullptr && Line("detail StreamingResidentTextureTargetSize 0xbb9, low 0x5dc", "") != nullptr && isOwn(), "the detail settings are not shown");
         Check(detail.Apply(false) && isOwn(), "the game's own detail was touched");
+        set(inConfig(0x54), uint32_t{5});
+        Check(detail.Apply(true) && word(inConfig(0x54)) == 5 && detail.Apply(false), "a quality that was off was turned on by low detail");
+        detailOwn();
         lines.clear();
         Check(detail.Apply(true) && isLow() && lines.size() == 6 && Line("detail MeshQuality from 0x0 to 0x4", "") != nullptr, "the detail was not lowered");
         lines.clear();

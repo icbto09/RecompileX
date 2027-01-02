@@ -401,17 +401,67 @@ void CheckSparseAddressReads(const AgcDriver::Graphics::Context& context) {
     std::puts("sparse address snapshot readbacks passed");
 }
 
+std::size_t comparedBytes = 0;
+
+void CheckTrackedSparseAddressReads(const AgcDriver::Graphics::Context& context) {
+    using AgcDriver::Graphics::GuestBufferMemory;
+    constexpr std::size_t page = 65536;
+    constexpr std::size_t extent = BlockBytes + page;
+    GuestBlock block(true, extent);
+    const auto address = block.Address();
+    auto* gap = block.Data() + page;
+    GuestAllocations::Mutation().Protect(gap, page, false, false, false, [&] {
+#ifdef _WIN32
+        DWORD prior = 0;
+        Require(VirtualProtect(gap, page, PAGE_NOACCESS, &prior) != 0, "cannot protect the gap of a tracked sparse range");
+#else
+        Require(mprotect(gap, page, PROT_NONE) == 0, "cannot protect the gap of a tracked sparse range");
+#endif
+    });
+    const auto committed = AgcDriver::GuestMemory::DescribeCommitted(address, extent);
+    Require(committed.ranges.size() == 2, "the tracked sparse range needs two mapped pieces");
+    for (const auto& [first, last] : committed.ranges) {
+        if (AgcDriver::GuestMemory::CollectWritesUncached(first, static_cast<std::size_t>(last - first)) != 0) continue;
+        std::puts("the mapped pieces are not write-watched: reuse of tracked sparse copies is not tested");
+        return;
+    }
+    const auto upload = [&](GuestBufferMemory& memory) {
+        memory.AddReadable(address, extent);
+        memory.Upload(true);
+        std::uint32_t adjustment = 0;
+        return memory.Descriptor(address, sizeof(std::uint32_t), adjustment).buffer;
+    };
+    const auto last = BlockBytes - page;
+    GuestBufferMemory first(context), second(context), touched(context), changed(context), after(context);
+    const auto original = upload(first);
+    AgcDriver::GuestMemory::SetCompareMappedHook([](std::uint64_t, std::size_t bytes) { comparedBytes += bytes; });
+    struct Unhook {
+        ~Unhook() { AgcDriver::GuestMemory::SetCompareMappedHook(nullptr); }
+    } const unhook;
+    Require(upload(second) == original && comparedBytes == 0, "an unchanged tracked sparse range was copied or compared again (" + std::to_string(comparedBytes) + " bytes compared)");
+    Require(first.CopiedBytes() >= BlockBytes - page && second.CopiedBytes() == 0, "a reused copy counts as new memory");
+    auto* word = reinterpret_cast<volatile std::uint32_t*>(block.Data() + last);
+    *word = *word;
+    Require(upload(touched) == original && comparedBytes != 0 && comparedBytes <= page, "a store of the same bytes into one block compared " + std::to_string(comparedBytes) + " bytes or made another copy");
+    *word = Second;
+    const auto replacement = upload(changed);
+    Require(replacement != original, "a changed tracked sparse range reused its old copy");
+    Require(ReadUploaded(context, changed, address + last, sizeof(Second)).front() == Second && ReadUploaded(context, first, address + last, sizeof(Second)).front() != Second, "the copies of a tracked sparse range mixed their bytes");
+    Require(ReadUploaded(context, changed, address + page, sizeof(Second)).front() == 0, "the gap of a tracked sparse range does not read as zero");
+    comparedBytes = 0;
+    Require(upload(after) == replacement && comparedBytes == 0, "the new copy of a tracked sparse range was not reused");
+    std::puts("tracked sparse copies passed");
+}
+
 }
 
 int main() {
     try {
 #ifdef _WIN32
         _putenv_s("APS5_NO_LEASE_MIRROR", "1");
-        _putenv_s("APS5_COMPARE_SPARSE_UPLOADS", "1");
         _putenv_s("APS5_UPLOAD_CACHE_MIB", "512");
 #else
         setenv("APS5_NO_LEASE_MIRROR", "1", 1);
-        setenv("APS5_COMPARE_SPARSE_UPLOADS", "1", 1);
         setenv("APS5_UPLOAD_CACHE_MIB", "512", 1);
 #endif
         const auto device = OpenVulkanTestDevice();
@@ -431,6 +481,7 @@ int main() {
 
         auto context = AgcDriver::VulkanDeviceTestAccess::ContextOf(*device);
         context.hostImportAlignment = 0;
+        context.integratedGpu = true;
         SparsePendingWrite(*device, context);
         ReplaySparseLayout(context, {{0, 65536}, {131072, 131072}});
         if (const auto path = std::getenv("APS5_SPARSE_FIXTURE_LAYOUT")) {
@@ -465,7 +516,10 @@ int main() {
             Require(std::find(uploaded.begin(), uploaded.end(), Second) != uploaded.end(), "the second build reused the stale upload");
             memory.WriteBack();
         }
-        if (context.bufferDeviceAddress) CheckSparseAddressReads(context);
+        if (context.bufferDeviceAddress) {
+            CheckSparseAddressReads(context);
+            CheckTrackedSparseAddressReads(context);
+        }
         std::puts("upload cache read-only flush tests passed");
         return 0;
     } catch (const std::exception& error) {

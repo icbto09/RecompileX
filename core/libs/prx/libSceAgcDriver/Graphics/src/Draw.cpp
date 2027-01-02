@@ -1001,6 +1001,10 @@ struct DrawProfile {
     std::uint64_t cacheMisses = 0;
     std::uint64_t cacheInvalidated = 0;
     std::uint64_t uncacheable = 0;
+    std::uint64_t notRecordable = 0;
+    std::uint64_t withoutVariant = 0;
+    std::uint64_t storingByAddress = 0;
+    std::uint64_t neverReusable = 0;
     // Shader validation memo (see CachedFragmentOutputs).
     std::uint64_t validateHits = 0;
     std::uint64_t validateMisses = 0;
@@ -1181,7 +1185,7 @@ void reportDraw(const std::array<double, PhaseCount>& us, const ShaderResources:
         n += std::snprintf(line + n, sizeof(line) - static_cast<std::size_t>(n), " %s %llu", DrawRecipeMissName(static_cast<DrawRecipeMiss>(i)), static_cast<unsigned long long>(profile.recipeMisses[i]));
     }
     AgcDriver::ProfilePrint_nid_no_patch("%s\n", line);
-    AgcDriver::ProfilePrint_nid_no_patch("[rescache] draws: %llu hits, %llu misses, %llu invalidated, %llu uncacheable; validation memo %llu hits / %llu misses (which key words the misses differ in: the miss churn line)\n", static_cast<unsigned long long>(profile.cacheHits), static_cast<unsigned long long>(profile.cacheMisses), static_cast<unsigned long long>(profile.cacheInvalidated), static_cast<unsigned long long>(profile.uncacheable), static_cast<unsigned long long>(profile.validateHits), static_cast<unsigned long long>(profile.validateMisses));
+    AgcDriver::ProfilePrint_nid_no_patch("[rescache] draws: %llu hits, %llu misses, %llu invalidated, %llu uncacheable (not recordable %llu, no variant number %llu, stores through addresses %llu, other %llu); validation memo %llu hits / %llu misses (which key words the misses differ in: the miss churn line)\n", static_cast<unsigned long long>(profile.cacheHits), static_cast<unsigned long long>(profile.cacheMisses), static_cast<unsigned long long>(profile.cacheInvalidated), static_cast<unsigned long long>(profile.uncacheable), static_cast<unsigned long long>(profile.notRecordable), static_cast<unsigned long long>(profile.withoutVariant), static_cast<unsigned long long>(profile.storingByAddress), static_cast<unsigned long long>(profile.neverReusable), static_cast<unsigned long long>(profile.validateHits), static_cast<unsigned long long>(profile.validateMisses));
     if (const auto reads = IndirectReads().Take(); !reads.empty()) AgcDriver::ProfilePrint_nid_no_patch("[indirect-reads] programs whose draws read their arguments on the CPU (10 s): %s\n", reads.c_str());
     if (const auto refusals = ShaderResources::TakeSpaceRefusals(true); !refusals.empty()) AgcDriver::ProfilePrint_nid_no_patch("[rescache] address-based draws not kept for reuse (10 s), because of: %s\n", refusals.c_str());
     const auto address = AddressDrawReuseCounters();
@@ -1213,7 +1217,7 @@ void reportDraw(const std::array<double, PhaseCount>& us, const ShaderResources:
     profile.lookupUs = 0;
     profile.kindUs.fill(0);
     profile.kindCounts.fill(0);
-    profile.cacheHits = profile.cacheMisses = profile.cacheInvalidated = profile.uncacheable = 0;
+    profile.cacheHits = profile.cacheMisses = profile.cacheInvalidated = profile.uncacheable = profile.notRecordable = profile.withoutVariant = profile.storingByAddress = profile.neverReusable = 0;
     profile.validateHits = profile.validateMisses = 0;
     profile.recipeHits = 0;
     profile.recipeMisses.fill(0);
@@ -3073,6 +3077,7 @@ ResolvedResources resolveDrawResources(const Context& context, const State& stat
         }
     } else {
         countCache(&DrawProfile::uncacheable);
+        countCache(!recordable ? &DrawProfile::notRecordable : !plan.candidate ? &DrawProfile::withoutVariant : address == AddressStages::Storing ? &DrawProfile::storingByAddress : &DrawProfile::neverReusable);
     }
     timer.phase(PhaseLookup);
     if (resolved.resources == nullptr) {
@@ -3503,7 +3508,7 @@ void keepRecordedDraw(Recorder& recorder, const std::shared_ptr<ShaderResources>
     for (const auto& buffer : inputs.vertexBuffers) recorder.Retain(buffer);
     if (scratchOwner != nullptr) recorder.Keep(std::move(scratchOwner));
     for (const auto& target : residents) recorder.Retain(target);
-    if (resources != nullptr) recorder.KeepBytes(resources.get(), resources->CopiedBytes());
+    if (resources != nullptr) recorder.KeepBytes(resources.get(), resources->TakeCopiedBytes());
     if (checkRecords) recorder.OnComplete(std::move(checkRecords));
     // Counted for the [address-sync] line: a lease released by the completion (the pin waiter
     // finishes the recorder up to the open batch, which holds the kept resources and gets the

@@ -3170,6 +3170,11 @@ BufferWriteCounters& BufferWrites() {
 struct MovedInPlaceCounters {
     std::atomic<std::uint64_t> taken{0};
     std::atomic<std::uint64_t> refused{0};
+    std::atomic<std::uint64_t> large{0};
+    std::atomic<std::uint64_t> largeBytes{0};
+    std::atomic<std::uint64_t> copied{0};
+    std::atomic<std::uint64_t> copiedBytes{0};
+    std::array<std::atomic<std::uint64_t>, static_cast<std::size_t>(ShaderResources::MoveRefusal::Count)> refusals{};
 };
 
 MovedInPlaceCounters& MovedInPlace() {
@@ -9271,16 +9276,21 @@ ShaderResources::DrawBindings::~DrawBindings() {
 std::optional<std::vector<ShaderResources::MovedBuffer>> ShaderResources::MovedReadOnlyBuffers(std::span<const CompiledShader> shaders, Recorder& recorder, const ColorTarget* target) const {
     std::vector<MovedBuffer> moved;
     std::size_t movedBytes = 0;
+    auto& counters = MovedInPlace();
+    const auto refuse = [&](MoveRefusal why) {
+        counters.refusals[static_cast<std::size_t>(why)].fetch_add(1, std::memory_order_relaxed);
+        return std::nullopt;
+    };
     if ((_set == VK_NULL_HANDLE && fragment.set == VK_NULL_HANDLE) || (usesBda && !spaceReuse)) return moved;
     for (const auto& shader : shaders) {
-        if (shader.program == nullptr) return std::nullopt;
+        if (shader.program == nullptr) return refuse(MoveRefusal::Shape);
         for (const auto& binding : shader.program->bindings) {
             if (DataRole(binding.role)) {
                 const auto kept = std::find_if(bindings.begin(), bindings.end(), [&](const Binding& item) { return item.layout.binding == binding.binding; });
-                if (kept == bindings.end() || kept->allocations.size() != 1) return std::nullopt;
+                if (kept == bindings.end() || kept->allocations.size() != 1) return refuse(MoveRefusal::Shape);
                 const auto index = kept->allocations.front();
                 const auto& item = allocations[index];
-                if (item.guest || item.buffer == nullptr || item.size != binding.guestDescriptor.size() * sizeof(std::uint32_t)) return std::nullopt;
+                if (item.guest || item.buffer == nullptr || item.size != binding.guestDescriptor.size() * sizeof(std::uint32_t)) return refuse(MoveRefusal::Shape);
                 const bool same = !item.dataWords.empty() ? item.dataWords == binding.guestDescriptor : dataBufferHolds(index, binding.guestDescriptor);
                 if (same) continue;
                 if (moved.empty()) moved.reserve(allocations.size());
@@ -9289,7 +9299,7 @@ std::optional<std::vector<ShaderResources::MovedBuffer>> ShaderResources::MovedR
             }
             if (binding.role != ShaderRecompiler::DescriptorRole::GuestBuffers) continue;
             const auto kept = std::find_if(bindings.begin(), bindings.end(), [&](const Binding& item) { return item.layout.binding == binding.binding; });
-            if (kept == bindings.end() || kept->allocations.size() != binding.count || binding.guestDescriptor.size() != static_cast<std::size_t>(binding.count) * 4u) return std::nullopt;
+            if (kept == bindings.end() || kept->allocations.size() != binding.count || binding.guestDescriptor.size() != static_cast<std::size_t>(binding.count) * 4u) return refuse(MoveRefusal::Shape);
             for (std::uint32_t element = 0; element < binding.count; ++element) {
                 const auto* words = binding.guestDescriptor.data() + static_cast<std::size_t>(element) * 4u;
                 const ShaderRecompiler::ShaderBufferResource descriptor{{words[0], words[1], words[2], words[3]}};
@@ -9301,21 +9311,29 @@ std::optional<std::vector<ShaderResources::MovedBuffer>> ShaderResources::MovedR
                 const bool empty = size == 0 || address == 0;
                 if (!item.guest) {
                     if (empty) continue;
-                    return std::nullopt;
+                    return refuse(MoveRefusal::NotGuest);
                 }
                 if (item.address == address && item.size == size) continue;
-                if (written || empty || item.written || size > context.limits.maxStorageBufferRange) return std::nullopt;
+                if (written || empty || item.written) return refuse(MoveRefusal::Written);
+                if (size > context.limits.maxStorageBufferRange) return refuse(MoveRefusal::Limit);
                 const auto begin = address - item.adjustment;
                 const auto bytes = static_cast<std::size_t>(GuestBufferMemory::ViewBytes(size, item.adjustment));
-                if (bytes > maxDrawSnapshotBytes - movedBytes) return std::nullopt;
-                if (!GuestMemory::Accessible(reinterpret_cast<const void*>(begin), bytes)) return std::nullopt;
-                if (guestMemory.WritesOverlap(begin, bytes) || PendingStorageOverlaps(begin, bytes, nullptr) || AnyShadowedOverlaps(begin, bytes)) return std::nullopt;
+                if (!GuestMemory::Accessible(reinterpret_cast<const void*>(begin), bytes)) return refuse(MoveRefusal::Inaccessible);
+                if (guestMemory.WritesOverlap(begin, bytes) || PendingStorageOverlaps(begin, bytes, nullptr) || AnyShadowedOverlaps(begin, bytes)) return refuse(MoveRefusal::Overlap);
                 MovedBuffer entry{index, address, static_cast<std::size_t>(size)};
                 const bool pending = recorder.PendingWriteOverlaps(begin, bytes);
-                if (pending && !movedInPlace(recorder, item, address, size, entry)) return std::nullopt;
+                const bool large = !pending && bytes > maxDrawSnapshotBytes - movedBytes;
+                if ((pending || large) && !movedInPlace(recorder, item, address, size, entry, pending)) return refuse(pending ? MoveRefusal::Overlap : MoveRefusal::Limit);
                 if (moved.empty()) moved.reserve(allocations.size());
                 moved.push_back(entry);
-                if (!pending) movedBytes += bytes;
+                if (large) {
+                    counters.large.fetch_add(1, std::memory_order_relaxed);
+                    counters.largeBytes.fetch_add(bytes, std::memory_order_relaxed);
+                } else if (!pending) {
+                    movedBytes += bytes;
+                    counters.copied.fetch_add(1, std::memory_order_relaxed);
+                    counters.copiedBytes.fetch_add(bytes, std::memory_order_relaxed);
+                }
             }
         }
     }
@@ -9468,9 +9486,9 @@ bool ShaderResources::MovedInputsPending(const CompiledShader& shader) const {
     return false;
 }
 
-std::size_t ShaderResources::MaxDrawSnapshotBytes() {
+std::size_t ShaderResources::MaxDrawSnapshotBytes(const Context& context) {
     const char* text = std::getenv("APS5_DRAW_SNAPSHOT_MAX_MIB");
-    const auto mib = text != nullptr ? std::strtoull(text, nullptr, 10) : 64ull;
+    const auto mib = text != nullptr ? std::strtoull(text, nullptr, 10) : context.integratedGpu && context.hostImportAlignment != 0 ? 1ull : 64ull;
     return static_cast<std::size_t>(mib * 1024ull * 1024ull);
 }
 
@@ -9528,7 +9546,7 @@ std::shared_ptr<ShaderResources::DrawBindings> ShaderResources::PrepareDrawBindi
                     if (toldInData(entry, index) && allocations[entry.allocation].dataByte < size) slice.bytes[allocations[entry.allocation].dataByte] = static_cast<std::byte>(entry.adjustment);
                 }
             }
-            keep({index, 0, std::move(slice.buffer), slice.offset, size});
+            keep({index, 0, std::move(slice.buffer), slice.offset, size, VK_NULL_HANDLE, true});
             continue;
         }
         if (override != moved.end() && override->inPlace != VK_NULL_HANDLE) {
@@ -9564,6 +9582,7 @@ std::shared_ptr<ShaderResources::DrawBindings> ShaderResources::PrepareDrawBindi
             stamped = true;
         }
         VkDeviceSize offset = 0;
+        bool made = false;
         auto buffer = recorder.UnwrittenDrawSnapshot(begin, bytes, stamp, &offset);
         static const bool verifySnapshots = std::getenv("APS5_VERIFY_DRAW_SNAPSHOTS") != nullptr;
         if (verifySnapshots && buffer != nullptr) {
@@ -9582,6 +9601,7 @@ std::shared_ptr<ShaderResources::DrawBindings> ShaderResources::PrepareDrawBindi
                 std::memcpy(slice.bytes, reinterpret_cast<const void*>(begin), bytes);
                 buffer = std::move(slice.buffer);
                 offset = slice.offset;
+                made = true;
             } else {
                 const auto generation = GuestMemory::CollectWrites(begin, bytes);
                 buffer = recorder.ReusableDrawSnapshot(begin, bytes, Recorder::SnapshotUse::Storage, nullptr, generation, &offset);
@@ -9589,12 +9609,13 @@ std::shared_ptr<ShaderResources::DrawBindings> ShaderResources::PrepareDrawBindi
                     buffer = std::make_shared<Buffer>(context, bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
                     std::memcpy(buffer->Bytes().data(), reinterpret_cast<const void*>(begin), bytes);
                     recorder.KeepDrawSnapshot(begin, bytes, generation, registryGeneration, buffer);
+                    made = true;
                 }
             }
             if (GuestMemory::TrackerGeneration() != stamp[0]) stamped = false;
             else if (!uploaded || stamp[1] != 0) recorder.NoteUnwrittenDrawSnapshot(begin, bytes, stamp, buffer, offset);
         }
-        keep({index, begin, std::move(buffer), offset, bytes});
+        keep({index, begin, std::move(buffer), offset, bytes, VK_NULL_HANDLE, made});
         totalSnapshotBytes += bytes;
         CaptureTrace::Log("draw-snapshot batch=%llu address=%llx bytes=%zu", static_cast<unsigned long long>(recorder.Submissions() + 1), static_cast<unsigned long long>(begin), bytes);
     }
@@ -9603,7 +9624,7 @@ std::shared_ptr<ShaderResources::DrawBindings> ShaderResources::PrepareDrawBindi
     writeDrawSets(*result, faultRecord);
     recorder.Keep(result);
     for (const auto& snapshot : result->snapshots) {
-        if (snapshot.buffer != nullptr) recorder.KeepBytes(snapshot.buffer.get(), snapshot.buffer->Bytes().size());
+        if (snapshot.made) recorder.KeepBytes(snapshot.buffer.get(), snapshot.buffer->Bytes().size());
     }
     return result;
 }
@@ -9899,6 +9920,13 @@ void ShaderResources::MarkGpuWrites(Recorder& recorder, const DrawBindings* draw
     const auto readOnly = counters.readOnly.load();
     AgcDriver::ProfilePrint_nid_no_patch("[buffers] descriptor elements bound (cumulative): %llu total, %llu written, %llu read-only; %llu pending-write notes skipped\n", static_cast<unsigned long long>(elements), static_cast<unsigned long long>(elements - readOnly), static_cast<unsigned long long>(readOnly), static_cast<unsigned long long>(counters.notesSkipped.load()));
     AgcDriver::ProfilePrint_nid_no_patch("[buffers] moved read-only elements under a recorded GPU write (cumulative): %llu read in place on a cached set, %llu refused and rebuilt\n", static_cast<unsigned long long>(MovedInPlace().taken.load()), static_cast<unsigned long long>(MovedInPlace().refused.load()));
+    auto& moved = MovedInPlace();
+    std::string refusals;
+    for (std::size_t why = 0; why < moved.refusals.size(); ++why) {
+        const auto count = moved.refusals[why].exchange(0, std::memory_order_relaxed);
+        if (count != 0) refusals += std::string(refusals.empty() ? "" : ", ") + MoveRefusalName(static_cast<MoveRefusal>(why)) + " " + std::to_string(count);
+    }
+    AgcDriver::ProfilePrint_nid_no_patch("[drawmove] moved read-only elements of reused draws (10 s): %llu read in place above the copy limit (%.1f MiB), %llu below it (%.1f MiB); refused: %s\n", static_cast<unsigned long long>(moved.large.exchange(0)), static_cast<double>(moved.largeBytes.exchange(0)) / 1048576.0, static_cast<unsigned long long>(moved.copied.exchange(0)), static_cast<double>(moved.copiedBytes.exchange(0)) / 1048576.0, refusals.empty() ? "none" : refusals.c_str());
 }
 
 void ShaderResources::CheckFaults() const {

@@ -7204,11 +7204,11 @@ void VulkanDevice::recordDispatch(RecordedDispatch& record) {
         recorder.Keep(record.spaceKeep);
         resources.NoteDrawUse(recorder, record.use.get());
     }
-    if (record.resources != nullptr) recorder.KeepBytes(record.resources.get(), record.resources->CopiedBytes());
+    if (record.resources != nullptr) recorder.KeepBytes(record.resources.get(), record.resources->TakeCopiedBytes());
     if (record.bindings != nullptr) {
         recorder.Keep(record.bindings);
         for (const auto& snapshot : record.bindings->snapshots) {
-            if (snapshot.buffer != nullptr) recorder.KeepBytes(snapshot.buffer.get(), snapshot.buffer->Bytes().size());
+            if (snapshot.made) recorder.KeepBytes(snapshot.buffer.get(), snapshot.buffer->Bytes().size());
         }
     }
     recordStep(PhaseRecordKeeps);

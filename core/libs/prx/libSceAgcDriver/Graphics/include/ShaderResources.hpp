@@ -365,6 +365,7 @@ public:
             VkDeviceSize offset = 0;
             std::size_t bytes = 0;
             VkBuffer handle = VK_NULL_HANDLE;
+            bool made = false;
             std::span<std::byte> Bytes() const { return buffer->Bytes().subspan(static_cast<std::size_t>(offset), bytes); }
         };
         DescriptorCache* cache = nullptr;
@@ -410,7 +411,7 @@ public:
     static const char* MoveRefusalName(MoveRefusal refusal);
     std::optional<std::vector<MovedBuffer>> MovedDispatchBuffers(const CompiledShader& shader, Recorder* recorder, std::size_t maxBytes, MoveProof& proof) const;
     bool MovedInputsPending(const CompiledShader& shader) const;
-    static std::size_t MaxDrawSnapshotBytes();
+    static std::size_t MaxDrawSnapshotBytes(const Context& context);
     static std::size_t DrawUploadLimit();
     void WriteBack();
     // Deferred completion: MarkGpuWrites registers the results the recorded work leaves on the GPU
@@ -445,7 +446,7 @@ public:
     bool UsesAddressTable() const { return usesBda; }
     std::span<const std::byte> AddressTableBytes() const;
     bool AddressTableGuardCurrent();
-    std::size_t CopiedBytes() const { return guestMemory.CopiedBytes(); }
+    std::size_t TakeCopiedBytes() { return std::exchange(copiesKept, true) ? 0 : guestMemory.CopiedBytes(); }
     bool WritesOverlap(std::uint64_t address, std::size_t bytes) const { return guestMemory.WritesOverlap(address, bytes); }
     bool CopiedWritesOverlap(std::uint64_t address, std::size_t bytes) const { return guestMemory.CopiedWritesOverlap(address, bytes); }
     std::vector<std::pair<std::uint64_t, std::uint64_t>> CopiedWriteRanges() const { return guestMemory.CopiedWriteRanges(); }
@@ -894,7 +895,8 @@ private:
     std::vector<std::uint32_t> layoutKey;
     GuestBufferMemory guestMemory;
     std::shared_ptr<ShaderResources> afterRunSelf;
-    std::size_t maxDrawSnapshotBytes = MaxDrawSnapshotBytes();
+    std::size_t maxDrawSnapshotBytes = MaxDrawSnapshotBytes(context);
+    bool copiesKept = false;
     std::unique_ptr<BdaResources> bda;
     std::vector<BdaResources::SrtGuardFaults> srtGuardFaults;
     bool usesBda = false;

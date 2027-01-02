@@ -7148,6 +7148,30 @@ void drawSnapshotCapTests(const Device& device, Recorder& recorder) {
         Require(setenv("APS5_DRAW_SNAPSHOT_MAX_MIB", "1", 1) == 0, "cannot restore snapshot cap");
 #endif
     }
+    {
+#ifdef _WIN32
+        Require(_putenv_s("APS5_DRAW_SNAPSHOT_MAX_MIB", "") == 0, "cannot remove snapshot cap");
+#else
+        Require(unsetenv("APS5_DRAW_SNAPSHOT_MAX_MIB") == 0, "cannot remove snapshot cap");
+#endif
+        for (const bool integrated : {false, true}) {
+            auto snapshotContext = context;
+            snapshotContext.integratedGpu = integrated;
+            DescriptorCache cache(snapshotContext);
+            snapshotContext.descriptorCache = &cache;
+            Recorder snapshotRecorder(snapshotContext);
+            snapshotRecorder.Activate();
+            ShaderResources resources(snapshotContext, compute);
+            const auto bindings = resources.PrepareDrawBindings(snapshotRecorder);
+            Require(bindings != nullptr && bindings->snapshots.size() == (integrated ? 1u : 2u), integrated ? "a GPU that shares the memory of the processor copied a large draw input" : "a large draw input was not copied for a GPU with its own memory");
+            snapshotRecorder.Sync();
+        }
+#ifdef _WIN32
+        Require(_putenv_s("APS5_DRAW_SNAPSHOT_MAX_MIB", "1") == 0, "cannot restore snapshot cap");
+#else
+        Require(setenv("APS5_DRAW_SNAPSHOT_MAX_MIB", "1", 1) == 0, "cannot restore snapshot cap");
+#endif
+    }
     const auto firstAddress = address + 4096;
     constexpr std::size_t firstBytes = 600 * 1024;
     const auto secondAddress = address + 600 * 1024 + 8192;
@@ -7217,11 +7241,20 @@ void drawSnapshotCapTests(const Device& device, Recorder& recorder) {
         ShaderResources largeResources(snapshotContext, largeCompute);
         const auto largeMovedProgram = movedProgram(largeProgram, 0u - static_cast<std::uint64_t>(1024 * 1024 + 4096));
         const std::array largeMoved{CompiledShader{ShaderRecompiler::ShaderStage::Compute, &largeMovedProgram, 0}};
-        Require(!largeResources.MovedReadOnlyBuffers(largeMoved, snapshotRecorder, nullptr).has_value(), "a moved input exceeding the draw snapshot cap was moved and would be snapshotted");
+        const bool inPlace = std::getenv("APS5_NO_MOVED_BUFFERS_IN_PLACE") == nullptr;
+        const auto largeMove = largeResources.MovedReadOnlyBuffers(largeMoved, snapshotRecorder, nullptr);
+        Require(largeMove.has_value() == inPlace, inPlace ? "a moved input exceeding the draw snapshot cap was left to a build" : "APS5_NO_MOVED_BUFFERS_IN_PLACE moved an input exceeding the draw snapshot cap");
+        if (inPlace) {
+            Require(largeMove->size() == 1 && largeMove->front().inPlace != VK_NULL_HANDLE, "a moved input exceeding the draw snapshot cap would be snapshotted");
+            const auto largeBindings = largeResources.PrepareDrawBindings(snapshotRecorder, *largeMove);
+            Require(largeBindings != nullptr && largeBindings->snapshots.size() == 1 && largeBindings->snapshots[0].buffer == nullptr && largeBindings->snapshots[0].handle == largeMove->front().inPlace && !largeBindings->snapshots[0].made, "a moved input exceeding the draw snapshot cap was copied");
+        }
         ShaderResources cumulativeResources(snapshotContext, cumulativeCompute);
         const auto cumulativeMovedProgram = movedProgram(cumulativeProgram, 4096);
         const std::array cumulativeMoved{CompiledShader{ShaderRecompiler::ShaderStage::Compute, &cumulativeMovedProgram, 0}};
-        Require(!cumulativeResources.MovedReadOnlyBuffers(cumulativeMoved, snapshotRecorder, nullptr).has_value(), "moved inputs exceeding the draw snapshot cap together were moved and would be snapshotted");
+        const auto cumulativeMove = cumulativeResources.MovedReadOnlyBuffers(cumulativeMoved, snapshotRecorder, nullptr);
+        Require(cumulativeMove.has_value() == inPlace, "moved inputs exceeding the draw snapshot cap together were not told apart");
+        if (inPlace) Require(cumulativeMove->size() == 2 && cumulativeMove->front().inPlace == VK_NULL_HANDLE && cumulativeMove->back().inPlace != VK_NULL_HANDLE, "of two moved inputs the one that exceeds the draw snapshot cap is not read in place");
         snapshotRecorder.Sync();
     }
     recorder.Activate();
@@ -19222,7 +19255,7 @@ bool vertexTargetRangeTests(const Device& device, Recorder& recorder, bool impor
         check(24);
         vertex.vertexAttributes = {attributeFor(address, 16, fetchIndex)};
         auto indirect = draw;
-        indirect.indirect = AgcDriver::Pm4::DrawParameters::IndirectDraw{};
+        indirect.indirect.emplace();
         reject([&] { Draw(context, consumer, indirect, shaders); }, "vertex buffer aliases the render target");
         if (fetchIndex == 0) {
             const std::array<std::uint16_t, 3> indices{0, 1, 2};

@@ -1,5 +1,14 @@
 # Development tasks
 
+## After removing needless copies (2027-01-02)
+
+- In the next gameplay log compare with `6a2411e7`: `[draw-copies]` should fall from 390 to 1,006 MiB to a small part of that, `kept-byte-limit` in the submission reasons from 370 to 1,700 to few, and `[buffers] ... guest read` should grow by less than 0.2 s in ten seconds.
+- Read `[sparse-copies]`. "other bytes" means that something writes to the heaps between draws; find the writer then. "not comparable" means a heap without holes that was not imported.
+- Read the reason after "uncacheable" in `[rescache] draws`. Those draws cost 1.6 s in ten seconds in the heaviest scene.
+- Keep draws that read a shared copy of a partly mapped heap. They are still built anew (about 340 in ten seconds), because `SpacePartsInPlace` accepts only parts that are read in place. A reuse has to prove that the copy is still current.
+- The packet thread waits for queued draws to read four bytes that earlier programs write: `0x77298f7c8c` and `0x77271bd800` from dispatches, and `0x7737000000` from a storing draw, 5 to 80 ms each. Find out whether the value decides anything for the draw.
+- One `indirect` item and one dispatch (`0x7511c2f100`) take tens to hundreds of milliseconds on the commit thread in some pictures.
+
 ## After the switch for low detail (2027-01-01)
 
 - In the next gameplay log read the `detail` lines: which settings were found, the names of the quality values, and how often the game wrote a setting again. Compare `[gpu-memory]`, `[working-set]`, the free memory of the phone and the draws per picture with the entry for `15f1cb03` in the status.

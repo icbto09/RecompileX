@@ -3516,38 +3516,61 @@ std::shared_ptr<Buffer> findUploaded(const Context& context, std::uint64_t begin
     return found->second.buffer;
 }
 
+struct SparseCopyCounts {
+    enum Outcome : std::size_t { Reused, First, Layout, Changed, Untried, Count };
+    std::array<std::atomic<std::uint64_t>, Count> outcomes{};
+    std::atomic<std::uint64_t> reusedBytes{0};
+    std::atomic<std::uint64_t> comparedBytes{0};
+    std::atomic<std::uint64_t> copiedBytes{0};
+    std::atomic<std::int64_t> reported{0};
+};
+
+SparseCopyCounts& SparseCopies() {
+    static SparseCopyCounts counts;
+    return counts;
+}
+
+void noteSparseCopy(SparseCopyCounts::Outcome outcome, std::uint64_t bytes) {
+    static const bool profile = std::getenv("APS5_PROFILE_DRAW") != nullptr;
+    if (!profile) return;
+    auto& counts = SparseCopies();
+    counts.outcomes[outcome].fetch_add(1, std::memory_order_relaxed);
+    (outcome == SparseCopyCounts::Reused ? counts.reusedBytes : counts.copiedBytes).fetch_add(bytes, std::memory_order_relaxed);
+    const auto now = static_cast<std::int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+    auto last = counts.reported.load(std::memory_order_relaxed);
+    if (now - last < 10000 || !counts.reported.compare_exchange_strong(last, now, std::memory_order_relaxed)) return;
+    const auto take = [&](SparseCopyCounts::Outcome which) { return static_cast<unsigned long long>(counts.outcomes[which].exchange(0, std::memory_order_relaxed)); };
+    const auto mebibytes = [](std::atomic<std::uint64_t>& value) { return static_cast<double>(value.exchange(0, std::memory_order_relaxed)) / 1048576.0; };
+    const auto reused = take(SparseCopyCounts::Reused);
+    const auto first = take(SparseCopyCounts::First);
+    const auto layout = take(SparseCopyCounts::Layout);
+    const auto changed = take(SparseCopyCounts::Changed);
+    const auto untried = take(SparseCopyCounts::Untried);
+    AgcDriver::ProfilePrint_nid_no_patch("[sparse-copies] (10 s): copies of partly mapped ranges reused %llu (%.1f MiB) after comparing %.1f MiB; copied %.1f MiB: no copy kept %llu, other pages mapped %llu, other bytes %llu, not comparable %llu\n", reused, mebibytes(counts.reusedBytes), mebibytes(counts.comparedBytes), mebibytes(counts.copiedBytes), first, layout, changed, untried);
+}
+
 void observeSparseSpans(const UploadCopies::Pieces& pieces, UploadCopies::Spans& spans) {
-    constexpr std::uint64_t blockBytes = 64 * 1024;
     spans.clear();
     for (const auto& [first, last] : pieces) {
-        const auto generation = GuestMemory::CollectWritesUncached(first, last - first);
-        if (generation || last - first <= blockBytes || !GuestMemory::WriteWatched()) {
-            spans.push_back({first, last, generation});
-            continue;
-        }
-        for (auto address = first; address < last;) {
-            const auto bytes = std::min(blockBytes - address % blockBytes, last - address);
-            const auto stamp = GuestMemory::CollectWritesUncached(address, bytes);
-            if (address != first && (spans.back().generation == 0) == (stamp == 0)) {
-                spans.back().last = address + bytes;
-                spans.back().generation = std::min(spans.back().generation, stamp);
-            } else {
-                spans.push_back({address, address + bytes, stamp});
-            }
-            address += bytes;
-        }
+        static_cast<void>(GuestMemory::CollectWritesUncached(first, static_cast<std::size_t>(last - first)));
+        spans.push_back({first, last, GuestMemory::TrackerGeneration()});
     }
 }
 
-std::shared_ptr<Buffer> refreshSparseUpload(const Context& context, const UploadCopies::Key& key, const UploadCopies::Pieces& pieces, UploadCopies::Spans& spans) {
+std::shared_ptr<Buffer> refreshSparseUpload(const Context& context, const UploadCopies::Key& key, const UploadCopies::Pieces& pieces, UploadCopies::Spans& spans, SparseCopyCounts::Outcome& outcome) {
     auto& copies = UploadCopyCache();
     std::shared_ptr<Buffer> buffer;
     bool exclusive = false;
+    outcome = SparseCopyCounts::First;
     {
         std::lock_guard lock(copies.mutex);
         if (copies.device != context.device) return nullptr;
         const auto found = copies.entries.find(key);
-        if (found == copies.entries.end() || !found->second.sparseSpans || found->second.pieces != pieces) return nullptr;
+        if (found == copies.entries.end() || !found->second.sparseSpans) return nullptr;
+        if (found->second.pieces != pieces) {
+            outcome = SparseCopyCounts::Layout;
+            return nullptr;
+        }
         spans = *found->second.sparseSpans;
         exclusive = (std::get<2>(key) & VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT) == 0 && found->second.buffer.use_count() == 1;
         buffer = found->second.buffer;
@@ -3561,41 +3584,39 @@ std::shared_ptr<Buffer> refreshSparseUpload(const Context& context, const Upload
     const GuestMemory::ReadSiteScope site(GuestMemory::ReadSite::BufferUpload);
     const auto target = buffer->Bytes();
     const auto begin = std::get<0>(key);
-    const bool copyUntracked = exclusive && std::none_of(spans.begin(), spans.end(), [](const auto& span) { return span.generation != 0; });
-    if (!copyUntracked) {
-        for (const auto& [first, last] : pieces) {
-            GuestMemory::GuardRead(first, last - first);
-            GuestMemory::FlushGpuWrites(first, last - first);
-        }
+    for (const auto& [first, last] : pieces) {
+        GuestMemory::GuardRead(first, last - first);
+        GuestMemory::FlushGpuWrites(first, last - first);
     }
     std::size_t compared = 0, copied = 0, tracked = 0;
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> changed;
     for (auto& [first, last, generation] : spans) {
         const auto size = static_cast<std::size_t>(last - first);
-        const auto previous = generation;
-        if (copyUntracked) {
-            generation = GuestMemory::CollectWritesUncached(first, size);
-            GuestMemory::Read(first, target.subspan(first - begin, size));
-            copied += size;
-            continue;
-        }
-        generation = GuestMemory::CollectWritesUncached(first, size);
-        if (previous && generation && GuestMemory::UnchangedSince(first, size, previous)) {
-            tracked += size;
-            continue;
-        }
-        constexpr std::size_t refreshBytes = 256 * 1024;
-        for (auto address = first; address < last;) {
-            const auto count = exclusive ? std::min<std::uint64_t>(refreshBytes, last - address) : last - address;
-            const auto chunk = target.subspan(address - begin, count);
-            compared += count;
-            if (GuestMemory::CompareMapped(address, chunk) != GuestMemory::Compare::Equal) {
-                if (!exclusive) return nullptr;
-                GuestMemory::Read(address, chunk);
-                copied += count;
+        generation = GuestMemory::ChangedSince(first, size, generation, changed);
+        if (generation == 0 && changed.empty()) changed.emplace_back(first, last);
+        tracked += size;
+        for (const auto& [from, to] : changed) {
+            constexpr std::uint64_t refreshBytes = 256 * 1024;
+            tracked -= static_cast<std::size_t>(to - from);
+            for (auto address = from; address < to;) {
+                const auto count = std::min(refreshBytes, to - address);
+                const auto chunk = target.subspan(static_cast<std::size_t>(address - begin), static_cast<std::size_t>(count));
+                compared += count;
+                if (GuestMemory::CompareMapped(address, chunk) != GuestMemory::Compare::Equal) {
+                    if (!exclusive) {
+                        outcome = SparseCopyCounts::Changed;
+                        SparseCopies().comparedBytes.fetch_add(compared, std::memory_order_relaxed);
+                        return nullptr;
+                    }
+                    GuestMemory::Read(address, chunk);
+                    copied += count;
+                }
+                address += count;
             }
-            address += count;
         }
     }
+    outcome = SparseCopyCounts::Reused;
+    SparseCopies().comparedBytes.fetch_add(compared, std::memory_order_relaxed);
     static const bool trace = std::getenv("APS5_TRACE_BIGBUF") != nullptr;
     if (trace) std::fprintf(stderr, "[sparse-refresh] begin=%llx bytes=%zu exclusive=%d tracked=%zu compared=%zu copied=%zu\n", static_cast<unsigned long long>(std::get<0>(key)), std::get<1>(key), exclusive, tracked, compared, copied);
     return buffer;
@@ -8623,7 +8644,12 @@ void GuestBufferMemory::copyRegion(Region& region, bool addressable) {
     const bool written = writtenBegin < writtenEnd;
     const bool cacheable = region.buffer == nullptr && (region.hostBacked || region.writable) && !written;
     std::uint64_t uploadGeneration = 0;
-    if (cacheable) {
+    static const bool comparesAnywhere = std::getenv("APS5_COMPARE_SPARSE_UPLOADS") != nullptr;
+    static const bool comparesNowhere = std::getenv("APS5_NO_COMPARE_SPARSE_UPLOADS") != nullptr;
+    const bool fullyBacked = region.backed.size() == 1 && region.backed.front().first == region.begin && region.backed.front().second == region.begin + allocated;
+    const bool compares = (comparesAnywhere || (context.integratedGpu && !comparesNowhere)) && cacheable && region.sparse && !region.backed.empty() && allocated <= uploadCacheBudget() &&
+        (!addressable || (!fullyBacked && !addressWritable(region) && !WritesOverlap(region.begin, static_cast<std::size_t>(bytes))));
+    if (cacheable && !compares) {
         if (auto cached = findUploaded(context, region.begin, region.sparse, region.backed, static_cast<std::size_t>(allocated), usage, uploadGeneration)) {
             bool unchanged = true;
             {
@@ -8639,6 +8665,7 @@ void GuestBufferMemory::copyRegion(Region& region, bool addressable) {
             }
             if (unchanged) {
                 region.buffer = std::move(cached);
+                region.sharedCopy = true;
                 region.snapshot.clear();
                 static std::atomic<std::uint64_t> hits{0}, hitBytes{0};
                 const auto hit = hits.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -8654,20 +8681,21 @@ void GuestBufferMemory::copyRegion(Region& region, bool addressable) {
     } else if (written) {
         forgetUploaded(context, region.begin, static_cast<std::size_t>(allocated), usage);
     }
-    static const bool compareSparse = std::getenv("APS5_COMPARE_SPARSE_UPLOADS") != nullptr;
-    const bool fullyBacked = region.backed.size() == 1 && region.backed.front().first == region.begin && region.backed.front().second == region.begin + allocated;
     std::shared_ptr<UploadCopies::Spans> sparseSpans;
-    if (compareSparse && cacheable && region.sparse && !region.backed.empty() && !uploadGeneration && allocated <= uploadCacheBudget() &&
-        (!addressable || (!fullyBacked && !addressWritable(region) && !WritesOverlap(region.begin, static_cast<std::size_t>(bytes))))) {
+    auto sparseOutcome = SparseCopyCounts::Untried;
+    if (compares) {
         sparseSpans = std::make_shared<UploadCopies::Spans>();
-        if (auto cached = refreshSparseUpload(context, {region.begin, allocated, usage}, region.backed, *sparseSpans)) {
+        if (auto cached = refreshSparseUpload(context, {region.begin, allocated, usage}, region.backed, *sparseSpans, sparseOutcome)) {
             region.buffer = std::move(cached);
+            region.sharedCopy = true;
+            noteSparseCopy(sparseOutcome, allocated);
             region.snapshot.clear();
             insertUploaded(context, region.begin, region.backed, allocated, usage, region.buffer, 0, std::move(sparseSpans));
             return;
         }
         observeSparseSpans(region.backed, *sparseSpans);
     }
+    if (region.sparse && (region.hostBacked || region.writable)) noteSparseCopy(sparseOutcome, allocated);
     // A buffer made by UploadPrepare for a GPU copy that fell back here (its import went) is kept.
     const bool shared = region.buffer == nullptr && !region.hostBacked && !region.writable && !region.sparse && region.bufferEnd == 0 && region.snapshot.size() == bytes;
     if (shared) region.buffer = snapshotCopy(context, region.begin, region.snapshot, usage);
@@ -8710,7 +8738,7 @@ void GuestBufferMemory::copyRegion(Region& region, bool addressable) {
     uploadCopiedBytes.fetch_add(readBytes, std::memory_order_relaxed);
     if (sparseSpans) insertUploaded(context, region.begin, region.backed, allocated, usage, region.buffer, 0, std::move(sparseSpans));
     region.snapshot.clear();
-    if (uploadGeneration != 0 && uploadUnchanged(region.begin, region.sparse, region.backed, static_cast<std::size_t>(allocated), uploadGeneration)) insertUploaded(context, region.begin, region.backed, static_cast<std::size_t>(allocated), usage, region.buffer, uploadGeneration);
+    if (sparseSpans == nullptr && uploadGeneration != 0 && uploadUnchanged(region.begin, region.sparse, region.backed, static_cast<std::size_t>(allocated), uploadGeneration)) insertUploaded(context, region.begin, region.backed, static_cast<std::size_t>(allocated), usage, region.buffer, uploadGeneration);
     if (profile) readUs.fetch_add(microsecondsSince(readStart), std::memory_order_relaxed);
     if (profile) {
         static AgcDriver::Mutex reasonsMutex;

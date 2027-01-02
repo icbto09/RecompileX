@@ -1765,7 +1765,7 @@ Three switches in the three-finger menu change how an RE Engine game renders. Th
 
 - *Smaller picture* renders a quarter of the output's width and height before the game's own upscaler makes it larger. `RX_RENDER_SCALE` in the game's *Options* changes the size that the switch uses: numbers from 0.2 to 1, rounded so that the sizes are whole numbers, 0.33 is a third. It never makes the picture larger than the game's own choice. The upscaler keeps one scale for each quality in a table, and the player changes the number for the chosen quality. It then chooses another quality for a moment, because the engine sets its image sizes only when the choice changes.
 - *Shadows and effects* turns dynamic shadows, motion blur, depth of field, god rays, bloom, lens flares, chromatic aberration and film grain off and on. Only effects that the game had switched on come back.
-- *Low detail* asks the engine for smaller textures, simpler models and shadows, fewer small objects and no ray tracing. It saves the game's own values and puts them back when it is switched off. Textures and models that are already loaded may stay until the game loads them again, so switch it on before a level loads.
+- *Low detail* asks the engine for smaller textures, simpler models and shadows, fewer small objects and no ray tracing. A quality that the game has set to `NONE` stays off. It saves the game's own values and puts them back when it is switched off. Textures and models that are already loaded may stay until the game loads them again, so switch it on before a level loads.
 
 PRAGMATA's scenes before the title screen can stop in the driver with the smaller picture, so switch it on at the title screen or later.
 
