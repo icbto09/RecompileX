@@ -1275,6 +1275,25 @@ void IdleRelease() {
         const auto attempts = mock.attempts;
         { Buffer again(context, 4 * MiB, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT); }
         Expect(mock.attempts == attempts + 1, "a released size cannot be allocated again");
+        {
+            AgcDriver::Graphics::TextureAsideSchedule aside;
+            constexpr auto Worth = AgcDriver::Graphics::TextureAsideSchedule::WorthReturning;
+            const auto waits = [&](std::chrono::seconds from, std::uint64_t kept, bool urgent, std::chrono::seconds wait) {
+                aside.Done(start + from, kept, urgent);
+                Expect(!aside.Due(start + from + wait - 1s) && aside.Due(start + from + wait), "memory of textures is set aside again at the wrong time");
+            };
+            Expect(aside.Due(start), "memory of textures is not set aside at once");
+            waits(0s, Worth, false, 10s);
+            waits(20s, 0, false, 20s);
+            waits(60s, 0, false, 40s);
+            waits(120s, 0, false, 80s);
+            waits(220s, 0, false, 160s);
+            waits(400s, 0, false, 160s);
+            waits(600s, 0, true, 10s);
+            waits(620s, 0, true, 10s);
+            waits(640s, Worth, true, 2s);
+            waits(650s, Worth - 1, true, 10s);
+        }
         AgcDriver::Graphics::ProcessMemoryTrim trim;
         std::lock_guard gpu(AgcDriver::GuestMemory::GpuMutex());
         AgcDriver::Graphics::OverrideProcessMemoryLeftForTest(4096ull * MiB);

@@ -39,6 +39,7 @@ constexpr auto EmptyInterval = std::chrono::seconds(10);
 constexpr auto LongestEmptyInterval = std::chrono::seconds(160);
 constexpr auto CriticalInterval = std::chrono::seconds(2);
 constexpr std::uint64_t WorthReturning = 64ull << 20u;
+constexpr std::uint64_t ShortGpuRoom = 256ull << 20u;
 
 bool memoryLow() {
     const auto left = ProcessMemoryLeft();
@@ -50,6 +51,11 @@ bool memoryCritical() {
     return left && *left < CriticalProcessMemory;
 }
 
+bool gpuMemoryShort(const Context& context) {
+    const auto set = ReadGpuWorkingSet(context.memoryProperties2, context.physical, context.memory);
+    return set && WorkingSetRoom::Spare(*set) < ShortGpuRoom;
+}
+
 std::uint64_t idlePresents(std::uint64_t left) {
     if (left < CriticalProcessMemory) return CriticalIdlePresents;
     return left < ShortProcessMemory ? ShortIdlePresents : StorageTexture::CapIdlePresents;
@@ -57,12 +63,23 @@ std::uint64_t idlePresents(std::uint64_t left) {
 
 }
 
+void TextureAsideSchedule::Done(Clock::time_point now, std::uint64_t kept, bool urgent) {
+    interval = kept != 0 || urgent || interval == Clock::duration{} ? Interval : std::min<Clock::duration>(interval * 2, LongestInterval);
+    next = now + (kept >= WorthReturning && urgent ? UrgentInterval : interval);
+}
+
 std::uint64_t ProcessMemoryTrim::ReleaseIdle(const Context& context, std::chrono::steady_clock::time_point now) {
     if (now - idleReleased < IdleInterval) return 0;
     const auto measured = ProcessMemoryLeft();
     if (context.bufferPool != nullptr) context.bufferPool->LimitRetained(measured && *measured < ScarceProcessMemory);
     if (measured && (*measured < CriticalProcessMemory || *measured >= PlanRestoreMemory)) ShaderRecompiler::LimitResourcePlans(*measured < CriticalProcessMemory);
-    if (!measured || *measured >= LowProcessMemory) return 0;
+    if (!measured || *measured >= LowProcessMemory) {
+        if (aside.Due(now) && now - gpuChecked >= IdleInterval) {
+            gpuChecked = now;
+            if (gpuMemoryShort(context)) setTexturesAside(now, true);
+        }
+        return 0;
+    }
     idleReleased = now;
     ReportDepthSurfaceMemory();
     const auto left = *measured;
@@ -73,7 +90,7 @@ std::uint64_t ProcessMemoryTrim::ReleaseIdle(const Context& context, std::chrono
     std::uint64_t buffers = ReleaseIdleUploadCopies(CopyIdleRounds) + BdaResources::ReleaseIdleFaultSlots(context.device);
     if (context.bufferPool != nullptr) buffers += left < ScarceProcessMemory ? context.bufferPool->ReleaseRetained(WorthReturning) : context.bufferPool->ReleaseIdle(left < CriticalProcessMemory ? CriticalBufferIdle : BufferIdle, now);
     returnEmpty(now);
-    setTexturesAside(now);
+    setTexturesAside(now, memoryCritical() || (aside.Due(now) && gpuMemoryShort(context)));
     imageBytes += images;
     bufferBytes += buffers;
     if (imageBytes + bufferBytes != 0 && now - reported >= ReportInterval) {
@@ -96,14 +113,13 @@ std::uint64_t ProcessMemoryTrim::returnEmpty(std::chrono::steady_clock::time_poi
     return returned;
 }
 
-std::uint64_t ProcessMemoryTrim::setTexturesAside(std::chrono::steady_clock::time_point now) {
+std::uint64_t ProcessMemoryTrim::setTexturesAside(std::chrono::steady_clock::time_point now, bool urgent) {
     static const bool disabled = std::getenv("APS5_NO_TEXTURE_MEMORY_ASIDE") != nullptr;
-    if (disabled || now < asideNext || !UnusedMemoryActive()) return 0;
+    if (disabled || !aside.Due(now) || !UnusedMemoryActive()) return 0;
     const auto kept = SetMemoryAside(SampledSurfaceSpans(), [] {
         if (auto* recorder = Recorder::Active(); recorder != nullptr) recorder->Sync();
     });
-    asideInterval = kept != 0 || asideInterval == std::chrono::steady_clock::duration{} ? EmptyInterval : std::min<std::chrono::steady_clock::duration>(asideInterval * 2, LongestEmptyInterval);
-    asideNext = std::chrono::steady_clock::now() + (kept >= WorthReturning && memoryCritical() ? CriticalInterval : asideInterval);
+    aside.Done(std::chrono::steady_clock::now(), kept, urgent);
     return kept;
 }
 
