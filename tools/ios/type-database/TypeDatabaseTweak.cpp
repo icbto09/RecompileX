@@ -1,5 +1,4 @@
 #include "TypeDatabase.hpp"
-#include "CodeSearch.hpp"
 #include "Trials.hpp"
 
 extern "C" {
@@ -113,7 +112,7 @@ void* Look(void*) {
     constexpr unsigned Poll = 50000;
     constexpr long Settle = 30;
     Host::Out line;
-    line.Text("version 6, waiting for the game").Write();
+    line.Text("version 7, waiting for the game").Write();
     while (Value("rx_module_base") == nullptr || *Value("rx_module_base") == 0) usleep(Poll);
     const long loaded = time(nullptr);
     const auto waitUntil = [loaded](long seconds) {
@@ -143,18 +142,12 @@ void* Look(void*) {
     constexpr long Pause = 10;
     constexpr float Third = 1.0f / 3.0f;
     constexpr float Quarter = 0.25f;
-    constexpr float Spread = 0.12f;
     static constexpr const char* None[] = {nullptr};
     static constexpr const char* Wanted[] = {type_database::Trials<Host>::Output, type_database::Trials<Host>::RayTrace, nullptr};
     auto* const reader = new (memory) type_database::Reader<Host>(image, None, None);
     if (!reader->Prepare()) return nullptr;
     type_database::Trials<Host> trials(image, *reader);
     trials.Show();
-    {
-        type_database::CodeSearch<Host> search(image, *reader);
-        if (const uint32_t rate = trials.RateField(); rate != 0) search.Numbers(rate);
-        search.Write();
-    }
     long next = First;
     const auto until = [&next, loaded] { return time(nullptr) - loaded >= next; };
     waitUntil(next);
@@ -163,15 +156,15 @@ void* Look(void*) {
     type_database::Objects<Host> objects(*reader, Wanted);
     trials.Meet(objects);
     next += Trial;
-    trials.Smaller(Third, Third + Spread, until);
+    trials.Smaller(Third, false, until);
     next += Pause;
     waitUntil(next);
     next += Trial;
-    trials.Smaller(Quarter, Quarter + Spread / 2, until);
+    trials.Smaller(Quarter, false, until);
     next += Pause;
     waitUntil(next);
     next += Trial;
-    trials.FewerEffects(until);
+    trials.Smaller(Quarter, true, until);
     trials.Show();
     line.Text("finished").Write();
     return nullptr;

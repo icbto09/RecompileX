@@ -105,32 +105,39 @@ public:
             line.Text("upscaler function").Hex(index * 8).Text(" code").Hex(code).Write();
             reader_.WriteCode(code, Most);
         }
-        if (!reader_.IsFunction(image_.Offset(functions[ScaleFunction / 8]))) return false;
-        scaleFunction_ = {};
-        scaleFunction_.known = true;
-        scaleFunction_.start = table + ScaleFunction;
-        scaleFunction_.bytes = 8;
+        const uint64_t scales = ScaleTable(image_.Offset(functions[ScaleFunction / 8]));
+        uint32_t step = 0;
+        if (scales == 0 || !Read(quality_, step) || step == 0 || step > Steps) return false;
+        line.Text("upscaler scales at").Hex(scales).Text(" step").Decimal(step);
+        for (uint32_t index = 0; index < Steps; ++index) line.Hex(Load<uint32_t>(image_.At(scales + index * 4)));
+        line.Write();
+        scale_ = {};
+        scale_.known = true;
+        scale_.start = scales + (step - 1) * 4;
+        scale_.bytes = 4;
         return true;
     }
 
     template <class Until>
-    bool Smaller(float wanted, float largest, const Until& until) {
+    bool Smaller(float scale, bool fewerEffects, const Until& until) {
         changes_ = 0;
-        uint64_t before = 0;
-        const uint64_t function = FindNumberFunction(wanted, largest);
-        const uint64_t address = Resolve<Host>(image_, scaleFunction_);
-        if (function == 0 || address == 0 || !Host::Read(address, &before, sizeof(before))) return Refuse("a smaller picture");
-        Add(scaleFunction_, before, reinterpret_cast<uint64_t>(image_.base) + function);
-        return Keep("a smaller picture", until);
+        uint32_t before = 0;
+        if (!Read(scale_, before)) return Refuse("a smaller picture");
+        const auto now = __builtin_bit_cast(float, before);
+        if (!(now > scale && now <= 1.0f)) return Refuse("a smaller picture");
+        Add(scale_, before, __builtin_bit_cast(uint32_t, scale));
+        if (fewerEffects) AddEffects();
+        Host::Store(Resolve<Host>(image_, scale_), &changes[0].wanted, scale_.bytes);
+        ChooseAgain();
+        const bool kept = Keep(fewerEffects ? "a smaller picture with fewer effects" : "a smaller picture", until);
+        ChooseAgain();
+        return kept;
     }
 
     template <class Until>
     bool FewerEffects(const Until& until) {
         changes_ = 0;
-        for (uint32_t index = 0; index < effectCount_; ++index) {
-            uint32_t value = 0;
-            if (Read(effects_[index], value) && value == 1) Add(effects_[index], value, 0);
-        }
+        AddEffects();
         if (changes_ == 0) return Refuse("fewer effects");
         return Keep("fewer effects", until);
     }
@@ -144,6 +151,7 @@ private:
     static constexpr uint32_t QualityField = 0x10;
     static constexpr uint32_t ScalerField = 0x38;
     static constexpr uint32_t ScaleFunction = 0x120;
+    static constexpr uint32_t Steps = 5;
     static constexpr int Interval = 200;
 
     struct Change {
@@ -166,7 +174,7 @@ private:
     Path effects_[MostChanges];
     uint32_t effectCount_ = 0;
     Path enabledFlag_;
-    Path scaleFunction_;
+    Path scale_;
     uint32_t outputType_ = 0;
     uint32_t rayTraceType_ = 0;
     Change changes[MostChanges];
@@ -184,34 +192,38 @@ private:
         return path;
     }
 
-    uint64_t NumberOf(uint64_t function) const {
-        const uint8_t* code = image_.At(function);
-        uint32_t skip = 0;
-        if (code[0] == 0x55 && code[1] == 0x48 && code[2] == 0x89 && code[3] == 0xe5) skip = 4;
-        code += skip;
-        if (code[0] != 0xc5 || code[1] != 0xfa || code[2] != 0x10 || code[3] != 0x05) return 0;
-        if (skip == 0 ? code[8] != 0xc3 : code[8] != 0x5d || code[9] != 0xc3) return 0;
-        const uint64_t number = function + skip + 8 + static_cast<uint64_t>(int64_t{Load<int32_t>(code + 4)});
-        return image_.Holds(number, 4) ? number : 0;
+    uint64_t ScaleTable(uint64_t function) const {
+        constexpr uint32_t Size = 64;
+        if (!reader_.IsFunction(function) || !image_.Holds(function, Size + 16)) return 0;
+        for (uint32_t at = 0; at < Size; ++at) {
+            const uint8_t* const code = image_.At(function + at);
+            if (code[0] != 0x48 || code[1] != 0x8d || code[2] != 0x0d || code[7] != 0xc5 || code[8] != 0xfa || code[9] != 0x10 || code[11] != 0x81) continue;
+            const uint64_t table = function + at + 7 + static_cast<uint64_t>(int64_t{Load<int32_t>(code + 3)});
+            return image_.Holds(table, Steps * 4) ? table : 0;
+        }
+        return 0;
     }
 
-    uint64_t FindNumberFunction(float wanted, float largest) const {
-        uint64_t best = 0;
-        float distance = largest - wanted;
-        for (uint64_t at = (image_.low + 15) / 16 * 16; image_.Holds(at, 16); at += 16) {
-            const uint64_t number = NumberOf(at);
-            if (number == 0 || !reader_.IsFunction(at)) continue;
-            const auto value = Load<float>(image_.At(number));
-            const float away = value < wanted ? wanted - value : value - wanted;
-            if (!(away < distance)) continue;
-            distance = away;
-            best = at;
+    void AddEffects() {
+        for (uint32_t index = 0; index < effectCount_; ++index) {
+            uint32_t value = 0;
+            if (Read(effects_[index], value) && value == 1) Add(effects_[index], value, 0);
         }
+    }
+
+    void ChooseAgain() const {
+        constexpr int Moment = 2000;
+        uint32_t step = 0;
+        const uint64_t address = Resolve<Host>(image_, quality_);
+        if (address == 0 || !Read(quality_, step) || step < 2) return;
+        const uint32_t other = step - 1;
+        Host::Store(address, &other, sizeof(other));
+        Host::Wait(Moment);
+        uint32_t now = 0;
+        Read(quality_, now);
+        Host::Store(address, &step, sizeof(step));
         Out line;
-        line.Text("number function").Hex(best);
-        if (best != 0) line.Text(" returns").Hex(Load<uint32_t>(image_.At(NumberOf(best))));
-        line.Write();
-        return best;
+        line.Text("upscaler quality").Decimal(step).Text(" chosen again, in between").Decimal(now).Write();
     }
 
     bool Read(const Path& path, uint32_t& value, uint64_t object = 0) const {

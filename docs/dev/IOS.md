@@ -1765,9 +1765,11 @@ If the log ends without any report, something outside the app closed it. iOS usu
 
 After five minutes, when a game has reached its title screen, it follows the objects from the main view and the main scene to the camera's components and to the upscaler, and writes the code of the upscaler's functions. It then tries three changes of 50 seconds each, with ten seconds between them, and puts the old values back after each:
 
-1. a picture of about a third of the output's width and height. The upscaler asks a virtual function for its scale, and the tweak puts a function of the game that returns a number close to one third in its place;
-2. the same with about a quarter;
-3. no motion blur, depth of field, god rays, bloom, lens flares, chromatic aberration, film grain and dynamic shadows.
+1. a picture of a third of the output's width and height. The upscaler keeps one scale for each quality in a table, and the tweak changes the number for the chosen quality. It then chooses the next better quality for two seconds and the old one again, because the engine sets its image sizes only when the choice changes;
+2. the same with a quarter;
+3. a quarter, without motion blur, depth of field, god rays, bloom, lens flares, chromatic aberration, film grain and dynamic shadows.
+
+The picture can flicker for a moment when a trial starts and ends.
 
 The log says when each trial starts and ends, how often the game wrote another value during it, and which trials were left out.
 

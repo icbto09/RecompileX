@@ -184,21 +184,14 @@ void Run(Form form) {
     getter(ComponentType, 1, "get_Enabled", {0xf6, 0x46, 0x30, 0x01, 0x0f, 0x95, 0xc0, 0xc3}, 0);
     getter(ConfigType, 5, "get_BloomEnable", {0x55, 0x48, 0x89, 0xe5, 0x48, 0x89, 0xf7, 0x0f, 0xb6, 0x87, 0xd9, 0, 0, 0, 0x5d, 0xc3}, 0);
     getter(ConfigType, 6, "get_GodRayEnable", {0x8a, 0x86, 0xda, 0, 0, 0, 0xc3}, 0);
-    const float numbers[] = {0.25f, 0.35f, 0.6f};
-    const auto numbersAt = builder.Place(numbers, sizeof(numbers));
-    std::vector<uint64_t> numberFunctions;
-    for (uint32_t index = 0; index < 3; ++index) {
-        std::vector<uint8_t> code{0xc5, 0xfa, 0x10, 0x05, 0, 0, 0, 0, 0xc3};
-        if (index == 1) code = {0x55, 0x48, 0x89, 0xe5, 0xc5, 0xfa, 0x10, 0x05, 0, 0, 0, 0, 0x5d, 0xc3};
-        const uint32_t place = index == 1 ? 8 : 4;
-        const auto at = Function(builder, code);
-        const auto toNumber = static_cast<int32_t>(static_cast<int64_t>(numbersAt + index * 4) - static_cast<int64_t>(at + place + 4));
-        std::memcpy(builder.bytes.data() + at + place, &toNumber, 4);
-        numberFunctions.push_back(at);
-        Host::functions.insert(at);
-    }
     getter(ManagerType, 1, "get_MainView", {0x48, 0x8b, 0x05, 0, 0, 0, 0, 0x48, 0x8b, 0x80, 0x88, 0, 0, 0, 0xc3}, 2);
     getter(ManagerType, 2, "get_MainScene", {0x48, 0x8b, 0x05, 0, 0, 0, 0, 0x48, 0x8b, 0x80, 0x90, 0, 0, 0, 0xc3}, 2);
+    const auto scaleFunction = Function(builder, {0x8b, 0x47, 0x0c, 0xff, 0xc8, 0x48, 0x8d, 0x0d, 0, 0, 0, 0, 0xc5, 0xfa, 0x10, 0x04, 0x81, 0xc3});
+    const float scales[] = {0.77f, 0.67f, 0.5f, 0.4f, 1.0f};
+    const auto scalesAt = builder.Place(scales, sizeof(scales));
+    const auto toScales = static_cast<int32_t>(static_cast<int64_t>(scalesAt) - static_cast<int64_t>(scaleFunction + 12));
+    std::memcpy(builder.bytes.data() + scaleFunction + 8, &toScales, 4);
+    Host::functions.insert(scaleFunction);
     for (const auto function : functions) Host::functions.insert(function);
     Host::functions.insert(inner);
     Host::functions.insert(instance);
@@ -352,7 +345,7 @@ void Run(Form form) {
     const auto scalerTable = table + 64;
     choice[7] = addressOf(scaler);
     scaler[0] = address(scalerTable);
-    put(scalerTable + 0x120, address(functions[7]));
+    put(scalerTable + 0x120, address(scaleFunction));
     type_database::Trials<Host> trials(image, reader);
     trials.Show();
     Check(Line("render scale 0x3f800000 upscaler enabled 0x1 algorithm unknown quality 0x3", "") != nullptr, "the settings are not shown");
@@ -364,18 +357,20 @@ void Run(Form form) {
     Host::waits = -100;
     const auto until = [&](auto check) { return [&looks, check] { check(); return ++looks % 4 == 0; }; };
     const auto scaleEntry = [&] {
-        uint64_t value = 0;
-        std::memcpy(&value, bytes + scalerTable + 0x120, sizeof(value));
+        float value = 0;
+        std::memcpy(&value, bytes + scalesAt + 8, sizeof(value));
         return value;
     };
     bool seen = false;
-    Check(trials.Smaller(1.0f / 3.0f, 0.45f, until([&] { seen = seen || scaleEntry() == address(numberFunctions[1]); })) && seen && scaleEntry() == address(functions[7]), "the picture was not made smaller and put back");
-    Check(Line("number function", hex("", numberFunctions[1]) + "returns 0x3eb33333") != nullptr, "the wrong number function was chosen");
-    Check(!trials.Smaller(0.1f, 0.15f, until([] {})) && scaleEntry() == address(functions[7]), "a number that is too far away was chosen");
+    Check(trials.Smaller(0.25f, false, until([&] { seen = seen || scaleEntry() == 0.25f; })) && seen && scaleEntry() == 0.5f && choice[2] == 3, "the picture was not made smaller and put back");
+    Check(Line("upscaler scales at", "step 3") != nullptr && Line("upscaler quality 3 chosen again, in between 2", "") != nullptr, "the upscaler did not choose its quality again");
+    Check(!trials.Smaller(0.6f, false, until([] {})) && scaleEntry() == 0.5f, "the picture was made larger");
     object[0xd8 / 8] = 0xff00ff0101ffu;
     seen = false;
     Check(trials.FewerEffects(until([&] { seen = seen || object[0xd8 / 8] == 0xff00ff0000ffu; object[0xd8 / 8] |= 0x0100u; })) && seen && object[0xd8 / 8] == 0xff00ff0101ffu, "the effects were not turned off and on");
     Check(Line("trial ends: fewer effects, stored 1 3 times", "") != nullptr, "corrections are not counted");
+    seen = false;
+    Check(trials.Smaller(0.25f, true, until([&] { seen = seen || (scaleEntry() == 0.25f && object[0xd8 / 8] == 0xff00ff0000ffu); })) && seen && scaleEntry() == 0.5f && object[0xd8 / 8] == 0xff00ff0101ffu, "a smaller picture with fewer effects was not tried");
     lines.clear();
     type_database::CodeSearch<Host> search(image, reader);
     Check(trials.Upscaler() == global + 8 && trials.RateField() == 0x2a0, "the places for the code search are wrong");
