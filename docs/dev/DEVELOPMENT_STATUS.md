@@ -17,7 +17,11 @@ The driver now accepts writes over planes that a proven full clear replaced:
 
 Writes over a separate stencil plane that the HTILE does not clear, and over samples that were drawn and not cleared, are refused as before. This is a general rule of the driver and depends on no title.
 
-Validation: `CheckReuseAfterClear` in `agc_driver_native_multisample_depth_tests` covers depth with and without stencil, 4 and 8 samples, fills that are queued or stored, and writes to the plane that are direct, queued or landed, to the HTILE and to both. On the old code it stops with the first message above. The other modes give the same results as before; expectations of the old refusal in four modes were replaced by checks of the new rule. The 121 driver programs give the same results as before, with and without the switches that the phone uses. The fix has not run on a phone yet.
+Validation: `CheckReuseAfterClear` in `agc_driver_native_multisample_depth_tests` covers depth with and without stencil, 4 and 8 samples, fills that are queued or stored, and writes to the plane that are direct, queued or landed, to the HTILE and to both. On the old code it stops with the first message above. The other modes give the same results as before; expectations of the old refusal in four modes were replaced by checks of the new rule. The 121 driver programs give the same results as before, with and without the switches that the phone uses.
+
+**On the phone.** Player `1b495176` stopped about 50 seconds into the run, with `native multisample depth publication over pending storage image writes is not implemented`. A compute shader used the memory of the depth image while another image over the same memory still had results that were not stored. Results from before the depth image was created are stored when it is created, so these came later. The driver does not know whether they are newer than the last draw to the depth image, and storing both in the wrong order would damage one of them. The log does not show whether the run used the new rule, because "ended at a publication: it was cleared" does not appear in it.
+
+The size works on the title screen, which does not use such a depth image. The ninth version of the tweak therefore applies the settings four minutes after the title was loaded. In the last logs the title screen appeared after 120 to 165 seconds. `RX_RENDER_AFTER` changes the time. Scenes after the title may use such a depth image again and stop in the same way.
 
 ## Two switches to try on the title, and a reader for its settings (2027-01-01)
 

@@ -127,6 +127,18 @@ public:
         return static_cast<float>(static_cast<int>(value * Parts + 0.5f)) / Parts;
     }
 
+    static long Seconds(const char* text, long otherwise) {
+        constexpr long Most = 3600;
+        if (text == nullptr || *text == 0) return otherwise;
+        long value = 0;
+        for (; *text != 0; ++text) {
+            if (*text < '0' || *text > '9') return otherwise;
+            value = value * 10 + (*text - '0');
+            if (value > Most) return otherwise;
+        }
+        return value;
+    }
+
     void Hold(float scale, bool fewerEffects) {
         constexpr int Moment = 1000;
         Out line;

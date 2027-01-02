@@ -374,6 +374,7 @@ void Run(Form form) {
     using Settings = type_database::Trials<Host>;
     Check(Settings::Scale("0.33") == 1.0f / 3.0f && Settings::Scale("0.25") == 0.25f && Settings::Scale(".5") == 0.5f && Settings::Scale("1") == 1.0f, "a scale was not read");
     Check(Settings::Scale(nullptr) == 0 && Settings::Scale("") == 0 && Settings::Scale("half") == 0 && Settings::Scale("0.1") == 0 && Settings::Scale("2") == 0 && Settings::Scale("0.2.5") == 0, "a wrong scale was accepted");
+    Check(Settings::Seconds("300", 240) == 300 && Settings::Seconds("0", 240) == 0 && Settings::Seconds(nullptr, 240) == 240 && Settings::Seconds("", 240) == 240 && Settings::Seconds("5m", 240) == 240 && Settings::Seconds("99999999999999999999", 240) == 240, "a start time was read wrongly");
     lines.clear();
     Host::waits = 0;
     Settings settings(image, reader);

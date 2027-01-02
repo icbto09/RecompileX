@@ -112,7 +112,7 @@ void* Look(void*) {
     constexpr unsigned Poll = 50000;
     constexpr long Settle = 30;
     Host::Out line;
-    line.Text("version 8, waiting for the game").Write();
+    line.Text("version 9, waiting for the game").Write();
     while (Value("rx_module_base") == nullptr || *Value("rx_module_base") == 0) usleep(Poll);
     const long loaded = time(nullptr);
     const auto waitUntil = [loaded](long seconds) {
@@ -154,6 +154,10 @@ void* Look(void*) {
     const bool fewerEffects = wantedEffects != nullptr && wantedEffects[0] == '0' && wantedEffects[1] == 0;
     if (wantedScale != nullptr && scale == 0) line.Text("RX_RENDER_SCALE is not a number from 0.2 to 1").Write();
     if (scale != 0 || fewerEffects) {
+        constexpr long TitleScreen = 240;
+        const long start = type_database::Trials<Host>::Seconds(getenv("RX_RENDER_AFTER"), TitleScreen);
+        line.Text("the settings apply after seconds").Decimal(static_cast<uint64_t>(start)).Write();
+        waitUntil(start);
         trials.Hold(scale, fewerEffects);
         return nullptr;
     }
