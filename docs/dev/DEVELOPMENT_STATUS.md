@@ -43,11 +43,26 @@ The log also shows that a faster GPU alone does not help. For about a minute the
 
 The complete code of `0xb9ba40` explains the first result. The function compares the wanted scale with the current one and sets the output's size again only when they differ. While the upscaler is on, both numbers come from the upscaler, so they always agree. Several functions also read the scale directly from a table (`0xa556974`, one number for each quality) when the upscaler's own function is in place. The upscaler looks at the chosen quality in `0x8fc7720` and marks itself as changed when it differs from its copy.
 
-The seventh version therefore writes the smaller scale into that table, and then chooses the next better quality for two seconds and the old one again, so that the upscaler notices a change. It tries a third, a quarter, and a quarter without the optional effects. The last one makes both the GPU and the processor side cheaper. Whether the engine then sets its sizes again is not proved by the code read so far.
+The seventh version therefore writes the smaller scale into that table, and then chooses the next better quality for two seconds and the old one again, so that the upscaler notices a change. It tries a third, a quarter, and a quarter without the optional effects. The last one makes both the GPU and the processor side cheaper.
+
+**The smaller picture works.** The engine set its sizes again in each trial and went back to 1920x1080 after each:
+
+| Title screen | Picture | GPU time per picture, slow clock | Draws per picture | Pictures per second |
+| --- | --- | --- | --- | --- |
+| before | 1920x1080 | 143 to 166 ms | 85 | 4.6 to 5.8 |
+| a third | 1280x720 | 94 to 96 ms | 85 to 90 | 7.3 to 8.0, at first 9.1 |
+| a quarter | 960x540 | 72 to 73 ms | 85 | 9.4 to 10.2, at first 11.1 |
+| a quarter, fewer effects | 960x540 | 60 to 66 ms | 36 | 9.2 to 10.3 |
+
+The user saw the difference, and wrong colors in one of the trials; which one is not known. The log has no error that appears only in one of them. The engine's own lowest quality is a third, so a quarter is outside the range it was made for.
+
+With the quarter size the processor side is the limit. In the minutes with the fast GPU clock the GPU needs 28 to 30 ms, but a picture still takes about 100 ms. A detailed picture from the trial with a third shows the commit thread at work for 64 of 100 ms, and the packet thread waiting 35 ms for that thread's queue. Turning the effects off halves the draws but each remaining one costs more (480 to 690 instead of 240 to 260 us), so the thread is not done sooner. One mesh program still waits 84 to 88 ms per second for its records, which `APS5_INDIRECT_GPU_USES` is meant to avoid.
+
+The eighth version of the tweak makes the size a setting. `RX_RENDER_SCALE` and `RX_RENDER_EFFECTS` in the game's *Options* apply as soon as the engine has its upscaler, and stay. The timed trials only run with `RX_RENDER_TRIALS=1`.
 
 On the title, draws take 67 ms of about 158 ms of GPU time per picture, image copies 23 ms and compute programs most of the rest.
 
-Validation: `agc_driver_queued_image_overwrite_aliases` stores to an image on top of a smaller pending one with and without proof and requires that memory holds no texel of the smaller one. `agc_driver_indirect_draw_raised_gpu_uses` draws twelve times per picture with records that the GPU is still writing. The 121 driver programs give the same results as before in each combination of switches, and with the phone's switches also when both experiments are on, except for the known timing failure of `agc_driver_depth_expand_review_tests`. The tweak builds for iOS. Its reader and the trials pass tests on a made-up database with the same layout, on damaged data and with the address and undefined behaviour checks. The getter decoder also gives the right places for the getters of the title. The seventh version's trials have not run on a phone yet. Its search for the table finds `0xa556974` in the title's logged code.
+Validation: `agc_driver_queued_image_overwrite_aliases` stores to an image on top of a smaller pending one with and without proof and requires that memory holds no texel of the smaller one. `agc_driver_indirect_draw_raised_gpu_uses` draws twelve times per picture with records that the GPU is still writing. The 121 driver programs give the same results as before in each combination of switches, and with the phone's switches also when both experiments are on, except for the known timing failure of `agc_driver_depth_expand_review_tests`. The tweak builds for iOS. Its reader and the trials pass tests on a made-up database with the same layout, on damaged data and with the address and undefined behaviour checks. The getter decoder also gives the right places for the getters of the title. The eighth version has not run on a phone yet.
 
 ## Images that a queued dispatch replaces are no longer copied (2026-12-31)
 

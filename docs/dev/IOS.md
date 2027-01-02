@@ -1763,13 +1763,12 @@ If the log ends without any report, something outside the app closed it. iOS usu
 
 `tools/ios/type-database` is a second LiveContainer tweak. RE Engine games keep a database of their types, methods and fields in the game's image, marked `TDB`. The tweak waits until the game runs, finds getters by their names and reads from the code of each getter where its value is stored. It writes the code that works out the render size to `player.log`, each line starting with `type-database:`.
 
-After five minutes, when a game has reached its title screen, it follows the objects from the main view and the main scene to the camera's components and to the upscaler, and writes the code of the upscaler's functions. It then tries three changes of 50 seconds each, with ten seconds between them, and puts the old values back after each:
+Two lines in a game's *Options* change how the game renders. They apply about half a minute after the game has loaded, and the tweak has to be switched on and signed:
 
-1. a picture of a third of the output's width and height. The upscaler keeps one scale for each quality in a table, and the tweak changes the number for the chosen quality. It then chooses the next better quality for two seconds and the old one again, because the engine sets its image sizes only when the choice changes;
-2. the same with a quarter;
-3. a quarter, without motion blur, depth of field, god rays, bloom, lens flares, chromatic aberration, film grain and dynamic shadows.
+- `RX_RENDER_SCALE=0.25` renders a quarter of the output's width and height before the game's own upscaler makes it larger. Numbers from 0.2 to 1 are accepted and rounded so that the sizes are whole numbers; 0.33 is a third. It only makes the picture smaller than the game's own choice, never larger. The upscaler keeps one scale for each quality in a table, and the tweak changes the number for the chosen quality. It then chooses the next quality for two seconds and the old one again, because the engine sets its image sizes only when the choice changes;
+- `RX_RENDER_EFFECTS=0` turns off motion blur, depth of field, god rays, bloom, lens flares, chromatic aberration, film grain and dynamic shadows.
 
-The picture can flicker for a moment when a trial starts and ends.
+Without these lines the tweak changes nothing. With `RX_RENDER_TRIALS=1` it tries them on its own. After five minutes, when a game has reached its title screen, it follows the objects from the main view and the main scene to the camera's components and to the upscaler, and writes the code of the upscaler's functions. It then tries a third, a quarter, and a quarter without the effects for 50 seconds each, with ten seconds between them, and puts the old values back after each. The picture can flicker for a moment when a trial starts and ends.
 
 The log says when each trial starts and ends, how often the game wrote another value during it, and which trials were left out.
 

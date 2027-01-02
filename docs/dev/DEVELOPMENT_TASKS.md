@@ -2,7 +2,8 @@
 
 ## After the two switches for the title (2027-01-01)
 
-- Read whether the seventh version of the `type-database` tweak changed the image sizes and the GPU time of the title ("upscaler scales at", "chosen again" and "trial" in the log). If the sizes stayed, log the setter `0x13fcb20` and its callers. If they changed, add lines for the game's *Options* that set what helped, found by the names of the engine's getters and off by default. The user agreed to the render size for PRAGMATA.
+- Read how `RX_RENDER_SCALE=0.25` does when it applies from the start, and ask whether the wrong colors appear. If they do, compare with 0.33 and with `RX_RENDER_EFFECTS=0`. When one setting is good, move it from the `type-database` tweak into the player.
+- Make the commit thread cheaper. With a small picture it works about 64 of 100 ms: about 95 draws of 240 to 690 us and 120 dispatches of 100 to 170 us per picture.
 - Try `APS5_ASSUME_STALE_ALIASES=1` and `APS5_INDIRECT_GPU_USES=32` one at a time. Compare `storage-upload` and `storage-writeback` in `[gputime]` and the wait of the mesh program in `[indirect-reads]` with `820e8cd6`, and look at the picture for wrong parts.
 - If the picture stays right without the copies, find out which of the programs in `[storage-pairs]` replace their whole image, and prove it in the recompiler. That throws away the shader cache, so it needs the user's agreement.
 - The GPU needs at least 60 ms per picture and the processor side about 100 ms in the first minutes. A smaller render size helps the first only.

@@ -88,13 +88,10 @@ public:
         constexpr uint32_t Functions = 48;
         constexpr uint32_t Most = 2048;
         uint64_t object = 0;
-        uint64_t table = 0;
         uint64_t functions[Functions];
-        const uint64_t quality = Resolve<Host>(image_, quality_);
+        const uint64_t table = ScalerTable(object);
         Out line;
-        if (quality < 0x10000 || !Host::Read(quality - QualityField + ScalerField, &object, sizeof(object)) || object < 0x10000 || !Host::Read(object, &table, sizeof(table))) return false;
-        table = image_.Offset(table);
-        if (!image_.Holds(table, sizeof(functions))) return false;
+        if (table == 0 || !image_.Holds(table, sizeof(functions))) return false;
         __builtin_memcpy(functions, image_.At(table), sizeof(functions));
         line.Text("upscaler object").Hex(object).Text(" table").Hex(table).Write();
         uint8_t bytes[96];
@@ -105,17 +102,47 @@ public:
             line.Text("upscaler function").Hex(index * 8).Text(" code").Hex(code).Write();
             reader_.WriteCode(code, Most);
         }
-        const uint64_t scales = ScaleTable(image_.Offset(functions[ScaleFunction / 8]));
+        if (!FindScale()) return false;
         uint32_t step = 0;
-        if (scales == 0 || !Read(quality_, step) || step == 0 || step > Steps) return false;
-        line.Text("upscaler scales at").Hex(scales).Text(" step").Decimal(step);
-        for (uint32_t index = 0; index < Steps; ++index) line.Hex(Load<uint32_t>(image_.At(scales + index * 4)));
+        Read(quality_, step);
+        line.Text("upscaler scales at").Hex(scales_).Text(" step").Decimal(step);
+        for (uint32_t index = 0; index < Steps; ++index) line.Hex(Load<uint32_t>(image_.At(scales_ + index * 4)));
         line.Write();
-        scale_ = {};
-        scale_.known = true;
-        scale_.start = scales + (step - 1) * 4;
-        scale_.bytes = 4;
         return true;
+    }
+
+    static float Scale(const char* text) {
+        constexpr float Parts = 120.0f;
+        constexpr float Least = 0.2f;
+        float value = 0;
+        float place = 0;
+        if (text == nullptr || *text == 0) return 0;
+        for (; *text != 0; ++text) {
+            if (*text == '.' && place == 0) place = 1;
+            else if (*text < '0' || *text > '9') return 0;
+            else if (place == 0) value = value * 10 + static_cast<float>(*text - '0');
+            else value += static_cast<float>(*text - '0') * (place /= 10);
+        }
+        if (value < Least || value > 1) return 0;
+        return static_cast<float>(static_cast<int>(value * Parts + 0.5f)) / Parts;
+    }
+
+    void Hold(float scale, bool fewerEffects) {
+        constexpr int Moment = 1000;
+        Out line;
+        do {
+            if (uint32_t before = 0; scale != 0 && FindScale() && Read(scale_, before) && __builtin_bit_cast(float, before) > scale) {
+                const auto wanted = __builtin_bit_cast(uint32_t, scale);
+                const bool stored = Host::Store(Resolve<Host>(image_, scale_), &wanted, sizeof(wanted));
+                line.Text(stored ? "picture scale set, from" : "picture scale not writable, from").Hex(before).Text(" to").Hex(wanted).Write();
+                if (!stored) return;
+                ChooseAgain();
+            }
+            changes_ = 0;
+            if (fewerEffects) AddEffects();
+            for (uint32_t index = 0; index < changes_; ++index) Host::Store(Resolve<Host>(image_, changes[index].path), &changes[index].wanted, changes[index].path.bytes);
+            if (changes_ != 0) line.Text("effects turned off").Decimal(changes_).Write();
+        } while (Host::Wait(Moment));
     }
 
     template <class Until>
@@ -175,6 +202,7 @@ private:
     uint32_t effectCount_ = 0;
     Path enabledFlag_;
     Path scale_;
+    uint64_t scales_ = 0;
     uint32_t outputType_ = 0;
     uint32_t rayTraceType_ = 0;
     Change changes[MostChanges];
@@ -190,6 +218,29 @@ private:
         line.Text(" bytes").Decimal(path.bytes).Write();
         if (path.bytes != bytes) path = {};
         return path;
+    }
+
+    uint64_t ScalerTable(uint64_t& object) const {
+        uint64_t table = 0;
+        const uint64_t quality = Resolve<Host>(image_, quality_);
+        if (quality < 0x10000 || !Host::Read(quality - QualityField + ScalerField, &object, sizeof(object)) || object < 0x10000 || !Host::Read(object, &table, sizeof(table))) return 0;
+        table = image_.Offset(table);
+        return image_.Holds(table, ScaleFunction + 8) ? table : 0;
+    }
+
+    bool FindScale() {
+        uint64_t object = 0;
+        uint32_t step = 0;
+        if (scales_ == 0) {
+            const uint64_t table = ScalerTable(object);
+            if (table != 0) scales_ = ScaleTable(image_.Offset(Load<uint64_t>(image_.At(table + ScaleFunction))));
+        }
+        if (scales_ == 0 || !Read(quality_, step) || step == 0 || step > Steps) return false;
+        scale_ = {};
+        scale_.known = true;
+        scale_.start = scales_ + (step - 1) * 4;
+        scale_.bytes = 4;
+        return true;
     }
 
     uint64_t ScaleTable(uint64_t function) const {
@@ -215,8 +266,8 @@ private:
         constexpr int Moment = 2000;
         uint32_t step = 0;
         const uint64_t address = Resolve<Host>(image_, quality_);
-        if (address == 0 || !Read(quality_, step) || step < 2) return;
-        const uint32_t other = step - 1;
+        if (address == 0 || !Read(quality_, step) || step == 0) return;
+        const uint32_t other = step == 1 ? step + 1 : step - 1;
         Host::Store(address, &other, sizeof(other));
         Host::Wait(Moment);
         uint32_t now = 0;
